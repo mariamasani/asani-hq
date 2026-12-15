@@ -102,7 +102,7 @@ export default function Overview() {
   return <>
     <div className="page-head">
       <div><div className="eyebrow">{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
-        <h1>{greeting()}{me.user.name ? `, ${me.user.name.split(' ')[0]}` : ''}</h1>
+        <h1 className="title-xl">{greeting()}{me.user.name ? `, ${me.user.name.split(' ')[0]}` : ''}</h1>
         {d && <p>{summary(d)}</p>}</div>
       <button className="btn ghost sm" onClick={() => editing ? saveLayout() : setEditing(true)}>{editing ? 'Save dashboard' : 'Customise'}</button>
     </div>

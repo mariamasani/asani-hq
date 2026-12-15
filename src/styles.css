@@ -3,10 +3,9 @@
    Colours are sampled from the Good Gloss label and the logo artwork.
    ════════════════════════════════════════════════════════════════ */
 
-/* Licensed brand fonts: drop the files in public/fonts with these names and they take over.
-   Until then the fallbacks below are used. */
-@font-face { font-family: "Asani Display"; src: url("/fonts/display.woff2") format("woff2"); font-display: swap; }
-@font-face { font-family: "Asani Display"; font-style: italic; src: url("/fonts/display-italic.woff2") format("woff2"); font-display: swap; }
+/* Brand fonts come from the Adobe Fonts kit linked in index.html (nui5azi):
+   Montserrat for text, Bookmania for headings, Rafaella only for the biggest titles (.title-xl).
+   The bundled Montserrat and Cormorant Garamond are fallbacks if the kit can't load. */
 
 :root {
   /* brand */
@@ -36,7 +35,8 @@
   --warn: #B07A2A;  --warn-50: #FAF0DF;
   --bad: #B4505F;   --bad-50: #FBECEE;
 
-  --font-display: "Asani Display", "rafaella", "bookmania", "Cormorant Garamond", Georgia, serif;
+  --font-title: "rafaella", "bookmania", "Cormorant Garamond", Georgia, serif;
+  --font-display: "bookmania", "Cormorant Garamond", Georgia, serif;
   --font-ui: "montserrat", "Montserrat", system-ui, -apple-system, sans-serif;
 
   --r: 8px;          /* cards */
@@ -56,11 +56,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--powder); outline-offset: 2px; }
 
 /* type */
-h1, h2, h3 { margin: 0; font-weight: 500; }
-.display { font-family: var(--font-display); font-weight: 500; letter-spacing: .005em; }
-h1 { font-family: var(--font-display); font-size: 36px; line-height: 1.08; }
-h2 { font-size: 15px; font-weight: 600; letter-spacing: .01em; }
-h3 { font-size: 13.5px; font-weight: 600; }
+h1, h2, h3 { margin: 0; font-weight: 400; font-family: var(--font-display); }
+.display { font-family: var(--font-display); font-weight: 400; letter-spacing: .005em; }
+h1 { font-size: 34px; line-height: 1.1; }
+.title-xl { font-family: var(--font-title); font-weight: 400; font-size: 44px; line-height: 1.1; letter-spacing: 0; }
+h2 { font-size: 17px; font-weight: 600; letter-spacing: 0; }
+h3 { font-size: 15px; font-weight: 600; }
 .eyebrow { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; font-weight: 600; color: var(--ink-3); }
 .muted { color: var(--ink-3); }
 .soft { color: var(--ink-2); }
@@ -205,7 +206,7 @@ table.t .r { text-align: right; }
 .drawer-scrim { position: fixed; inset: 0; background: rgba(43, 50, 69, .22); z-index: 70; }
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100%); background: var(--surface); z-index: 71; display: flex; flex-direction: column; box-shadow: var(--shadow-pop); }
 .drawer header { padding: 16px 22px; border-bottom: 1px solid var(--line-2); display: flex; align-items: center; gap: 10px; }
-.drawer header h2 { font-family: var(--font-display); font-size: 24px; font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer header h2 { font-family: var(--font-display); font-size: 24px; font-weight: 400; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer .body { padding: 20px 22px; overflow-y: auto; flex: 1; }
 .drawer footer { padding: 12px 22px; border-top: 1px solid var(--line-2); display: flex; gap: 10px; align-items: center; }
 .pop { position: absolute; z-index: 80; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow-pop); }

@@ -98,9 +98,12 @@ After adding or changing any secret, run `npm run deploy` and use **Settings > I
 
 The built-in logo in `public/brand/` was cut from your own logo artwork (not retyped). The palette at the top of `src/styles.css` was sampled from the Good Gloss label and logo files: powder blue #9BBFE2, blush #F3C6D0, champagne gold #C6A266.
 
-No font files were supplied, so headings use Cormorant Garamond and text uses Montserrat. Two ways to switch to your licensed fonts:
-- Drop web font files into `public/fonts/` as `display.woff2` and `display-italic.woff2` (if your licence allows web use), then deploy.
-- Or, for Adobe Fonts, add your admin domain to an Adobe web project and paste its kit ID into **Settings > Profile > Adobe Fonts kit ID**.
+Fonts come from your Adobe Fonts web kit (`nui5azi`, linked in `index.html`):
+- **Montserrat** for all body text, buttons and labels
+- **Bookmania** for headings
+- **Rafaella** only for the biggest titles: add the class `title-xl` to a heading to use it (today that's the Overview greeting)
+
+Adobe only serves the kit to websites listed in it. In fonts.adobe.com > My Adobe Fonts > Web Projects > your project, add `asani-house.pages.dev` (and your custom domain if you add one). If the kit can't load, the app falls back to the bundled Montserrat and Cormorant Garamond.
 
 ---
 
