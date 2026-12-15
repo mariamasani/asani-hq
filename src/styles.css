@@ -8,24 +8,25 @@
    The bundled Montserrat and Cormorant Garamond are fallbacks if the kit can't load. */
 
 :root {
-  /* brand */
+  /* brand palette (from Mariam): #FBF5EA #F9E6EA #F3C6D0 #C6A266 #E5EFFA #9BBFE2 */
+  --cream: #FBF5EA;
   --powder: #9BBFE2;        /* label border, "Tea at Four" */
   --powder-100: #E5EFFA;    /* label ground */
-  --powder-50: #F2F7FC;
+  --powder-50: #EEF4FB;     /* lighter step of #E5EFFA for hovers */
   --blush: #F3C6D0;         /* logo ground */
-  --blush-100: #F9E3E8;
-  --blush-50: #FDF4F6;
+  --blush-100: #F9E6EA;
+  --blush-50: #FCF1F3;      /* lighter step of #F9E6EA */
   --gold: #C6A266;          /* wordmark */
   --gold-deep: #A9844A;
-  --gold-50: #F8F2E8;
+  --gold-50: var(--cream);
   --white: #FFFFFF;
 
   /* neutrals */
-  --bg: #FAF8F5;
+  --bg: var(--cream);
   --surface: #FFFFFF;
-  --sunken: #F4F1EC;
-  --line: #ECE7DF;
-  --line-2: #F3EFE9;
+  --sunken: #F5ECDC;
+  --line: #EEE3D1;
+  --line-2: #F5EDE0;
   --ink: #2B3245;
   --ink-2: #555D70;
   --ink-3: #8A90A0;
@@ -79,7 +80,7 @@ h3 { font-size: 15px; font-weight: 600; }
 .nav a { display: flex; align-items: center; gap: 11px; padding: 8px 10px; border-radius: var(--r-sm); text-decoration: none; color: var(--ink-2); font-weight: 500; position: relative; }
 .nav a svg { color: var(--ink-3); flex: none; }
 .nav a:hover { background: var(--sunken); color: var(--ink); }
-.nav a.active { background: var(--powder-50); color: var(--ink); }
+.nav a.active { background: var(--blush-100); color: var(--ink); }
 .nav a.active svg { color: var(--gold-deep); }
 .nav a.active::before { content: ""; position: absolute; left: -14px; top: 8px; bottom: 8px; width: 2px; background: var(--gold); border-radius: 2px; }
 .side .foot { margin-top: auto; padding: 12px 0 0; border-top: 1px solid var(--line-2); }
@@ -266,7 +267,7 @@ table.t .r { text-align: right; }
 .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
 .cal .dow { padding: 8px 10px; font-size: 11px; color: var(--ink-3); font-weight: 600; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--surface); }
 .cal .day { min-height: 118px; padding: 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0; background: var(--surface); }
-.cal .day.other { background: #FCFBF9; }
+.cal .day.other { background: var(--cream); }
 .cal .day.other .n { color: #C2C5CE; }
 .cal .day.today .n { background: var(--ink); color: #fff; }
 .cal .day.drop { background: var(--powder-50); }
@@ -371,3 +372,11 @@ html[data-density="compact"] .content { padding-top: 20px; }
   .shell.collapsed .nav a { justify-content: center; padding: 9px 0; }
   .shell.collapsed .nav a.active::before { left: -10px; }
 }
+
+/* brand colour accents: cards take turns in gold, powder blue and blush */
+.kpi, .overview-card { border-top: 3px solid var(--accent, var(--gold)); }
+.grid > .kpi:nth-child(3n+2), .section-overview > .overview-card:nth-child(3n+2) { --accent: var(--powder); }
+.grid > .kpi:nth-child(3n), .section-overview > .overview-card:nth-child(3n) { --accent: var(--blush); }
+.topbar { background: color-mix(in srgb, var(--cream) 88%, transparent); }
+.side { background: linear-gradient(180deg, #FFFFFF 0%, var(--cream) 100%); }
+.seg { background: var(--blush-100); }

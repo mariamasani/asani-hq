@@ -100,3 +100,22 @@ describe('option names', () => {
     expect(src('src/ui.tsx')).toMatch(/Status = [^\n]*optionLabel\(v\)/);
   });
 });
+
+describe('brand colours', () => {
+  const v = (name: string) => css.match(new RegExp(`--${name}: ([^;]+);`))?.[1].trim();
+  it('uses the six brand hex codes', () => {
+    expect(v('cream')).toBe('#FBF5EA');
+    expect(v('blush-100')).toBe('#F9E6EA');
+    expect(v('blush')).toBe('#F3C6D0');
+    expect(v('gold')).toBe('#C6A266');
+    expect(v('powder-100')).toBe('#E5EFFA');
+    expect(v('powder')).toBe('#9BBFE2');
+  });
+  it('the page sits on the cream, and the brand colours show around the app', () => {
+    expect(v('bg')).toBe('var(--cream)');
+    expect(css).toContain('.nav a.active { background: var(--blush-100);');
+    expect(css).toMatch(/\.kpi, \.overview-card \{ border-top: 3px solid var\(--accent, var\(--gold\)\); \}/);
+    expect(css).toContain('--accent: var(--powder);');
+    expect(css).toContain('--accent: var(--blush);');
+  });
+});
