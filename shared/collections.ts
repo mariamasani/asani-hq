@@ -4,7 +4,8 @@
 export type FieldType =
   | 'text' | 'longtext' | 'number' | 'money' | 'date' | 'datetime'
   | 'select' | 'multiselect' | 'url' | 'user' | 'team' | 'relation' | 'relations' | 'checkbox'
-  | 'file' | 'category' | 'image';
+  | 'file' | 'category' | 'image'
+  | 'media';                   // upload an image or video, or paste a Drive / web link (previews inline)
 
 export interface Field {
   key: string;
@@ -54,6 +55,17 @@ export const PILLARS = ['product', 'education', 'behind the scenes', 'community'
 export const EXPENSE_CATEGORIES = ['manufacturing', 'packaging', 'compliance', 'marketing', 'advertising', 'influencer + pr', 'photography',
   'software', 'shipping + fulfilment', 'samples', 'professional fees', 'other'];
 
+// Values are stored lowercase; this is how they're shown. Brand names and acronyms keep their own spelling.
+const PROPER: Record<string, string> = {
+  instagram: 'Instagram', tiktok: 'TikTok', pinterest: 'Pinterest', youtube: 'YouTube', facebook: 'Facebook', shopify: 'Shopify', klaviyo: 'Klaviyo',
+  google: 'Google', drive: 'Drive', ugc: 'UGC', sms: 'SMS', pr: 'PR', cpsr: 'CPSR', pif: 'PIF', inci: 'INCI', scpn: 'SCPN', qc: 'QC', moq: 'MOQ', ok: 'OK',
+};
+export function optionLabel(v: string | null | undefined): string {
+  if (!v) return '';
+  const words = String(v).split(/(\s+|\+|\/|-)/);
+  return words.map((w, i) => PROPER[w.toLowerCase()] ?? (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w)).join('');
+}
+
 export const COLLECTIONS: Collection[] = [
   // ── Brand & Marketing ───────────────────────────────────────────
   {
@@ -61,7 +73,7 @@ export const COLLECTIONS: Collection[] = [
     fields: [
       { key: 'title', label: 'Title', type: 'text', required: true },
       { key: 'type', label: 'Type', type: 'select', options: ['brand strategy', 'brand guidelines', 'logo files', 'typography', 'colour palette', 'brand messaging', 'photography', 'packaging designs', 'creative assets'] },
-      { key: 'link', label: 'Google Drive link', type: 'url', help: 'Docs, Slides, Sheets, Drive files and folders preview here. Drive stays the home for the files.' },
+      { key: 'link', label: 'File or Drive link', type: 'media', help: 'Upload an image or video, or paste a Drive, Docs, Figma or Canva link. Links preview here.' },
       { key: 'thumb', label: 'Cover image', type: 'image' },
       { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
     ],
@@ -78,8 +90,8 @@ export const COLLECTIONS: Collection[] = [
       { key: 'format', label: 'Content format', type: 'select', options: ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'] },
       { key: 'pillar', label: 'Content pillar', type: 'select', options: PILLARS },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
-      { key: 'image', label: 'Cover image (for the grid)', type: 'image' },
-      { key: 'asset', label: 'Creative asset / Drive link', type: 'url' },
+      { key: 'image', label: 'Cover for the grid', type: 'media', help: 'Upload the image or video, or paste a Drive link. Shown in the Instagram feed preview.' },
+      { key: 'asset', label: 'Creative asset', type: 'media', help: 'Upload the final image or video, or paste a Drive link.' },
       { key: 'owner', label: 'Owner', type: 'user' },
       { key: 'caption', label: 'Caption', type: 'longtext', wide: true },
       { key: 'idea', label: 'From idea', type: 'relation', relation: 'ideas', system: true },
@@ -111,7 +123,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'products', label: 'Products involved', type: 'relations', relation: 'products' },
       { key: 'budget', label: 'Budget', type: 'money' },
       { key: 'channels', label: 'Marketing channels', type: 'multiselect', options: ['instagram', 'tiktok', 'email', 'sms', 'paid social', 'influencers', 'pr', 'website', 'events'] },
-      { key: 'assets', label: 'Creative assets (Drive link)', type: 'url' },
+      { key: 'assets', label: 'Creative assets', type: 'media', help: 'Upload an image or video, or paste a Drive folder link.' },
       { key: 'make_tasks', label: 'Create the key tasks in the Planner for me', type: 'checkbox', help: 'Adds brief, assets, email/SMS, scheduling, go-live and results tasks, dated from the start date. They move if the dates change.' },
       { key: 'brief', label: 'Brief', type: 'longtext', wide: true },
       { key: 'results', label: 'Results', type: 'longtext', wide: true },

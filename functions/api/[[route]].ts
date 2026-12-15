@@ -9,6 +9,7 @@ import {
   shopifyConfigured, klaviyoConfigured, googleConfigured, type Range,
 } from '../_lib/integrations';
 import { afterCreate, afterUpdate } from '../_lib/automations';
+import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentials, validDomain, withCredentials, writeCredentials } from '../_lib/credentials';
 import { LOGO_SLOTS, isLogoSlot, validateLogo, type BrandSettings } from '../_lib/brand';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -30,6 +31,12 @@ app.use('*', async (c, next) => {
   if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.req.header('x-asani') !== '1') {
     return c.json({ error: 'Bad request' }, 400);
   }
+  await next();
+});
+
+// integration keys saved in Settings > Integrations join the Cloudflare secrets
+app.use('*', async (c, next) => {
+  if (!c.req.path.startsWith('/api/brand/')) c.env = await withCredentials(c.env);
   await next();
 });
 
@@ -502,6 +509,64 @@ app.get('/admin/integrations', async c => {
     { key: 'drive', name: 'Google Drive', role: 'File storage. Links and previews, no connection needed', configured: true, linkOnly: true },
   ]);
 });
+// keys entered in Settings (Super Admin). Secrets are never sent back, only whether they're set.
+app.get('/admin/integrations/keys', async c => {
+  if (!can.superAdmin(c.get('user'))) return forbid(c, 'Only a Super Admin can change integration keys.');
+  const saved = await readCredentials(c.env);
+  return c.json({
+    googleRedirect: origin(c) + '/api/auth/google/callback',
+    providers: Object.fromEntries(Object.entries(PROVIDERS).map(([p, def]) => [p, def.fields.map(f => {
+      const v = saved[f.key] || (c.env as any)[f.key] || '';
+      return { key: f.key, label: f.label, placeholder: f.placeholder, secret: f.secret, required: f.required,
+        set: !!v, source: saved[f.key] ? 'settings' : v ? 'cloudflare' : null, value: f.secret ? mask(v) : v };
+    })])),
+  });
+});
+app.put('/admin/integrations/:p/keys', async c => {
+  const actor = c.get('user'); const p = c.req.param('p');
+  if (!can.superAdmin(actor)) return forbid(c, 'Only a Super Admin can change integration keys.');
+  if (!isProvider(p)) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<any>().catch(() => ({}));
+  const saved = await readCredentials(c.env);
+  const changed: string[] = [];
+  for (const f of PROVIDERS[p].fields) {
+    if (!(f.key in (body.values || {}))) continue;
+    const v = cleanValue(f.key, body.values[f.key]);
+    if (f.secret && !v && !body.clear?.includes?.(f.key)) continue; // blank secret = keep what's saved
+    if ((saved[f.key] || '') !== v) changed.push(f.label);
+    if (v) saved[f.key] = v; else delete saved[f.key];
+  }
+  const merged: any = { ...c.env, ...saved };
+  if (p === 'shopify') {
+    if (merged.SHOPIFY_STORE_DOMAIN && !validDomain(merged.SHOPIFY_STORE_DOMAIN)) return c.json({ error: 'The store address should look like yourstore.myshopify.com' }, 400);
+    if (!merged.SHOPIFY_STORE_DOMAIN || !(merged.SHOPIFY_ADMIN_TOKEN || (merged.SHOPIFY_CLIENT_ID && merged.SHOPIFY_CLIENT_SECRET)))
+      return c.json({ error: 'Shopify needs the store address, plus either the client ID and secret or an Admin API token.' }, 400);
+  } else {
+    const missing = PROVIDERS[p].fields.filter(f => f.required && !merged[f.key]).map(f => f.label);
+    if (missing.length) return c.json({ error: `Fill in: ${missing.join(', ')}.` }, 400);
+  }
+  if (!changed.length) return c.json({ ok: true, changed: [] });
+  await writeCredentials(c.env, saved);
+  await c.env.DB.prepare('DELETE FROM integration_status WHERE provider = ?').bind(p).run();
+  await c.env.DB.prepare('DELETE FROM cache WHERE key LIKE ?').bind(p + '%').run();
+  await audit(c.env, actor.id, 'config', 'integration', p, `Updated ${PROVIDERS[p].name} keys`, { fields: changed }, ip(c));
+  return c.json({ ok: true, changed });
+});
+app.delete('/admin/integrations/:p/keys', async c => {
+  const actor = c.get('user'); const p = c.req.param('p');
+  if (!can.superAdmin(actor)) return forbid(c, 'Only a Super Admin can change integration keys.');
+  if (!isProvider(p)) return c.json({ error: 'Not found' }, 404);
+  const saved = await readCredentials(c.env);
+  const had = PROVIDERS[p].fields.filter(f => saved[f.key]);
+  if (!had.length) return c.json({ ok: true });
+  for (const f of had) delete saved[f.key];
+  await writeCredentials(c.env, saved);
+  await c.env.DB.prepare('DELETE FROM integration_status WHERE provider = ?').bind(p).run();
+  await c.env.DB.prepare('DELETE FROM cache WHERE key LIKE ?').bind(p + '%').run();
+  await audit(c.env, actor.id, 'config', 'integration', p, `Disconnected ${PROVIDERS[p].name}`, { fields: had.map(f => f.label) }, ip(c));
+  return c.json({ ok: true });
+});
+
 app.post('/admin/integrations/:p/test', async c => {
   if (!can.manageUsers(c.get('user'))) return forbid(c);
   try { return c.json({ ok: true, message: await testIntegration(c.env, c.req.param('p'), c.get('user').id) }); }
@@ -518,7 +583,7 @@ function cleanData(collection: string, input: Record<string, any>) {
     let v = input[f.key];
     if (v === '' || v === undefined) v = null;
     if (v !== null && (f.type === 'number' || f.type === 'money')) { v = Number(v); if (isNaN(v)) v = null; }
-    if (v !== null && (f.type === 'url' || f.type === 'image') && !/^https:\/\//i.test(String(v)) && !String(v).startsWith('/api/files/')) v = 'https://' + String(v).replace(/^\w+:\/\//, '');
+    if (v !== null && (f.type === 'url' || f.type === 'image' || f.type === 'media') && !/^https:\/\//i.test(String(v)) && !String(v).startsWith('/api/files/')) v = 'https://' + String(v).replace(/^\w+:\/\//, '');
     if (v !== null && (f.type === 'multiselect' || f.type === 'relations') && !Array.isArray(v)) v = [v];
     if (f.type === 'checkbox') v = !!v;
     if (typeof v === 'string') v = v.slice(0, 20000);
@@ -853,10 +918,11 @@ app.get('/finance', async c => {
 // files ─────────────────────────────────────────────────────────
 
 // ═════════════════════════ files (R2) ═════════════════════════
+const MAX_UPLOAD = 95_000_000; // Cloudflare caps a request at 100 MB
 async function storeFile(c: any, f: File) {
   const id = newId('file');
   const key = `${id}/${f.name.replace(/[^\w.\-]+/g, '_')}`;
-  await c.env.FILES.put(key, f.stream(), { httpMetadata: { contentType: f.type || 'application/octet-stream' } });
+  await c.env.FILES.put(key, f, { httpMetadata: { contentType: f.type || 'application/octet-stream' } });
   await c.env.DB.prepare('INSERT INTO files (id, r2_key, name, mime, size, uploaded_by) VALUES (?,?,?,?,?,?)')
     .bind(id, key, f.name, f.type || 'application/octet-stream', f.size, c.get('user').id).run();
   return id;
@@ -868,27 +934,49 @@ app.post('/files', async c => {
   const form = await c.req.formData();
   const f = form.get('file') as unknown as File;
   if (!f || typeof f === 'string') return c.json({ error: 'No file' }, 400);
-  if (f.size > 50_000_000) return c.json({ error: 'Files must be under 50MB.' }, 400);
+  if (f.size > MAX_UPLOAD) return c.json({ error: 'Files must be under 95 MB. For bigger videos, paste a Drive link instead.' }, 400);
   const id = await storeFile(c, f);
   await audit(c.env, u.id, 'upload', 'file', id, `Uploaded ${f.name}`, { size: f.size }, ip(c));
-  return c.json({ id, name: f.name, url: `/api/files/${id}` });
+  // the name in the URL lets the app tell a video from an image
+  return c.json({ id, name: f.name, mime: f.type || null, url: `/api/files/${id}/${encodeURIComponent(f.name.replace(/[^\w.\-]+/g, '_'))}` });
 });
 
-app.get('/files/:id', async c => {
-  const f = await c.env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(c.req.param('id')).first<any>();
+const serveFile = async (c: any) => {
+  const f: any = await c.env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(c.req.param('id')).first();
   if (!f) return c.json({ error: 'Not found' }, 404);
-  const obj = await c.env.FILES.get(f.r2_key);
+  // videos need byte ranges to play and seek (Safari won't play them at all without)
+  const range = parseRange(c.req.header('range'), f.size);
+  const obj = await c.env.FILES.get(f.r2_key, range ? { range } : undefined);
   if (!obj) return c.json({ error: 'Not found' }, 404);
-  const inline = /^(image|application\/pdf)/.test(f.mime);
-  return new Response(obj.body, { headers: {
-    'Content-Type': f.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff',
-    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${f.name.replace(/"/g, '')}"`,
-  } });
-});
+  const inline = /^(image|video|audio)\//.test(f.mime) || f.mime === 'application/pdf';
+  const headers: Record<string, string> = {
+    'Content-Type': f.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes',
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${f.name.replace(/["\r\n]/g, '')}"`,
+  };
+  // an uploaded SVG or HTML file must never run script on our domain
+  if (f.mime !== 'application/pdf') headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox";
+  if (range) {
+    headers['Content-Range'] = `bytes ${range.offset}-${range.offset + range.length - 1}/${f.size}`;
+    headers['Content-Length'] = String(range.length);
+    return new Response(obj.body, { status: 206, headers });
+  }
+  return new Response(obj.body, { headers });
+};
+function parseRange(h: string | undefined, size: number) {
+  const m = h && /^bytes=(\d*)-(\d*)$/.exec(h.trim());
+  if (!m || !size || (!m[1] && !m[2])) return null;
+  let start: number, end: number;
+  if (!m[1]) { const n = Math.min(Number(m[2]), size); start = size - n; end = size - 1; }
+  else { start = Number(m[1]); end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1; }
+  if (start > end || start >= size) return null;
+  return { offset: start, length: end - start + 1 };
+}
+app.get('/files/:id', serveFile);
 
 app.get('/files/:id/meta', async c => {
   const f = await c.env.DB.prepare('SELECT id, name, mime, size, created_at FROM files WHERE id = ?').bind(c.req.param('id')).first();
   return f ? c.json(f) : c.json({ error: 'Not found' }, 404);
 });
+app.get('/files/:id/:name', serveFile);
 
 export const onRequest: PagesFunction<Env> = ctx => app.fetch(ctx.request, ctx.env, ctx as any);

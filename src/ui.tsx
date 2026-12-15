@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { optionLabel } from '../shared/collections';
 import { Link } from 'react-router-dom';
 import { initials, useSession } from './lib';
 
@@ -46,7 +47,7 @@ const TONE: Record<string, string> = {
   urgent: 'bad', missing: 'bad', expired: 'bad', disabled: 'bad', out: 'bad', overdue: 'bad', 'no post': 'bad',
   high: 'pink', 'love it': 'pink', reorder: 'warn',
 };
-export const Status = ({ v }: { v?: string | null }) => (v ? <span className={'badge ' + (TONE[v] || '')}>{v[0].toUpperCase() + v.slice(1)}</span> : null);
+export const Status = ({ v }: { v?: string | null }) => (v ? <span className={'badge ' + (TONE[v] || '')}>{optionLabel(v)}</span> : null);
 
 export function Drawer({ title, onClose, children, footer, actions }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; actions?: ReactNode }) {
   useEffect(() => {
@@ -66,6 +67,8 @@ export function Drawer({ title, onClose, children, footer, actions }: { title: R
 export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: any) => void; items: readonly { key: T; label: string }[] }) {
   return <div className="tabs" role="tablist">{items.map(i => <button role="tab" key={i.key} className={i.key === value ? 'on' : ''} onClick={() => onChange(i.key)}>{i.label}</button>)}</div>;
 }
+export const PageHead = ({ title, children }: { title: string; children?: ReactNode }) =>
+  <div className="page-head"><h1>{title}</h1>{children && <div className="row">{children}</div>}</div>;
 export function Seg<T extends string>({ value, onChange, items }: { value: T; onChange: (v: any) => void; items: readonly { key: T; label: string }[] }) {
   return <div className="seg">{items.map(i => <button key={i.key} className={i.key === value ? 'on' : ''} onClick={() => onChange(i.key)}>{i.label}</button>)}</div>;
 }
@@ -154,6 +157,50 @@ export function embedUrl(url?: string | null): string | null {
   } catch { /* not a url */ }
   return null;
 }
+// What a pasted or uploaded link is, so it can be shown the right way
+export type MediaKind = 'image' | 'video' | 'embed' | 'link';
+const VIDEO = /\.(mp4|m4v|mov|webm|ogv)$/i, IMAGE = /\.(png|jpe?g|gif|webp|avif|heic|svg)$/i;
+export function mediaKind(url?: string | null): MediaKind | null {
+  if (!url) return null;
+  const path = url.split(/[?#]/)[0];
+  if (VIDEO.test(path)) return 'video';
+  if (IMAGE.test(path)) return 'image';
+  if (embedUrl(url)) return 'embed';
+  if (path.startsWith('/api/files/')) return 'link';  // an uploaded document
+  return /^https?:\/\//.test(url) ? 'image' : 'link'; // a plain web address: try it as a picture
+}
+// Drive files have a thumbnail the viewer can see if they have access to the file
+export function driveThumb(url?: string | null) {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (u.hostname !== 'drive.google.com') return null;
+    const id = url.match(/\/file\/d\/([^/]+)/)?.[1] || u.searchParams.get('id');
+    return id ? `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w800` : null;
+  } catch { return null; }
+}
+// A small picture of an image, video or Drive file, for tiles like the feed preview
+export function Media({ src, alt = '', fallback = null }: { src?: string | null; alt?: string; fallback?: ReactNode }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  const kind = mediaKind(src);
+  const thumb = kind === 'embed' ? driveThumb(src) : null;
+  if (!src || failed) return <>{fallback}</>;
+  if (kind === 'video') return <video src={src + '#t=0.1'} muted playsInline preload="metadata" aria-label={alt} onError={() => setFailed(true)} />;
+  if (kind === 'image') return <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
+  if (thumb) return <img src={thumb} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  return <>{fallback}</>;
+}
+// Full preview: plays videos, shows images, embeds Drive / Docs / Figma / Canva
+export function MediaPreview({ src }: { src?: string | null }) {
+  const kind = mediaKind(src);
+  if (!src) return null;
+  if (kind === 'video') return <video className="media-preview" src={src} controls playsInline preload="metadata" />;
+  if (kind === 'image') return <img className="media-preview" src={src} alt="" />;
+  if (kind === 'embed') return <Embed url={src} />;
+  return <a className="btn ghost sm" href={src} target="_blank" rel="noreferrer">Open file {I.ext}</a>;
+}
+
 export function Embed({ url }: { url: string }) {
   const src = embedUrl(url);
   return src ? <iframe className="embed" src={src} title="Preview" allow="clipboard-write" loading="lazy" /> : null;

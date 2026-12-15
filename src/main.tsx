@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, StrictMode, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import '@fontsource/montserrat/400.css';
@@ -13,6 +13,7 @@ import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
 import { ago, api, logoSrc, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I } from './ui';
+import { SUBPAGES, currentTab, settingsPages, type SubPage } from './nav';
 import { Login, Setup, Invite } from './pages/Auth';
 import Overview from './pages/Overview';
 import Marketing from './pages/Marketing';
@@ -115,7 +116,7 @@ function Shell({ children }: { children: ReactNode }) {
   const [nav, setNav] = useState(false);
   const [search, setSearch] = useState(false);
   const loc = useLocation(); const go = useNavigate();
-  useEffect(() => setNav(false), [loc.pathname]);
+  useEffect(() => setNav(false), [loc.pathname, loc.search]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch(true); } };
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
@@ -133,8 +134,12 @@ function Shell({ children }: { children: ReactNode }) {
     {nav && <div className="scrim" onClick={() => setNav(false)} />}
     <nav className={'side' + (nav ? ' open' : '')} aria-label="Main">
       <Link to="/" className="brand"><img src={logo} alt="Aṣani" /><span>Headquarters</span></Link>
-      <div className="nav">{sections.map(s => <NavLink key={s.key} to={s.path} end={s.path === '/'}>{ICON[s.key]}{s.label}</NavLink>)}</div>
-      <div className="foot"><NavLink to="/settings" className="row nowrap small soft" style={{ textDecoration: 'none' }}>{I.settings} Settings</NavLink></div>
+      <div className="nav">{sections.map(s => <Fragment key={s.key}>
+        <NavLink to={s.path} end={s.path === '/'}>{ICON[s.key]}{s.label}</NavLink>
+        {s.path !== '/' && loc.pathname.startsWith(s.path) && <SubNav section={s.key} pages={SUBPAGES[s.key] || []} />}
+      </Fragment>)}</div>
+      <div className="foot nav"><NavLink to="/settings">{I.settings}Settings</NavLink>
+        {loc.pathname.startsWith('/settings') && <SubNav section="settings" pages={settingsPages(me.perms)} />}</div>
     </nav>
     <div className="main">
       <header className="topbar">
@@ -147,6 +152,14 @@ function Shell({ children }: { children: ReactNode }) {
     </div>
     {search && <Search onClose={() => setSearch(false)} />}
   </div>;
+}
+
+function SubNav({ section, pages }: { section: string; pages: SubPage[] }) {
+  const loc = useLocation();
+  const tab = currentTab(section, new URLSearchParams(loc.search).get('tab'), pages);
+  if (pages.length < 2) return null;
+  return <div className="subnav" aria-label="Pages in this section">{pages.map(p =>
+    <Link key={p.key} to={`${loc.pathname}?tab=${p.key}`} className={p.key === tab ? 'on' : ''} aria-current={p.key === tab ? 'page' : undefined}>{p.label}</Link>)}</div>;
 }
 
 function Guard({ section, children }: { section: string; children: ReactNode }) {

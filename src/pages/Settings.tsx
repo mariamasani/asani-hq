@@ -1,20 +1,14 @@
 import { Fragment, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
 import { api, ago, bumpLogo, download, fmtDate, toCsv, useApi, useSession } from '../lib';
-import { Avatar, Drawer, Empty, I, Status, Tabs } from '../ui';
+import { Avatar, Drawer, Empty, I, PageHead, Status } from '../ui';
+import { settingsPages, useTab } from '../nav';
 
 export default function Settings() {
   const { me } = useSession();
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') || 'profile';
-  const tabs = [{ key: 'profile', label: 'Profile' },
-    ...(me.perms.manageUsers ? [{ key: 'people', label: 'People' }, { key: 'teams', label: 'Teams' }, { key: 'permissions', label: 'Roles & permissions' },
-      { key: 'activity', label: 'Activity log' }, { key: 'integrations', label: 'Integrations' }, { key: 'workspace', label: 'Workspace' }] : []),
-    ...(me.perms.superAdmin ? [{ key: 'brand', label: 'Brand' }] : [])];
+  const tab = useTab('settings', settingsPages(me.perms));
   return <>
-    <div className="page-head"><div><div className="eyebrow">Settings</div><h1>Settings</h1></div></div>
-    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={tabs} />
+    <PageHead title="Settings" />
     {tab === 'profile' && <Profile />}
     {me.perms.manageUsers && tab === 'people' && <People />}
     {me.perms.manageUsers && tab === 'teams' && <Teams />}
@@ -246,22 +240,68 @@ function Activity() {
 }
 
 // ── integrations ──
+const HOWTO: Record<string, string[]> = {
+  shopify: ['In Shopify admin, go to Settings > Apps > Develop apps > Build apps in Dev Dashboard.',
+    'Create an app with the Admin API scopes read_orders, read_products and read_inventory (add read_all_orders for more than 60 days of history), then install it on your store.',
+    'Copy the Client ID and Client secret from the app settings into the boxes below.'],
+  klaviyo: ['In Klaviyo, go to Settings > API keys > Create private API key.', 'Give it read access to Campaigns, Flows and Metrics, then paste it below.'],
+  google: ['In console.cloud.google.com, create a project, turn on the Google Calendar API and set up the OAuth consent screen (Internal if you use Google Workspace).',
+    'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile.'],
+};
 function Integrations() {
   const list = useApi<any[]>('/admin/integrations');
   const { me } = useSession();
+  const keys = useApi<any>(me.perms.superAdmin ? '/admin/integrations/keys' : null);
+  const [editing, setEditing] = useState<string | null>(null);
   const [msg, setMsg] = useState<Record<string, { ok: boolean; message: string }>>({});
   const test = async (k: string) => { setMsg(m => ({ ...m, [k]: { ok: true, message: 'Testing…' } })); const r = await api(`/admin/integrations/${k}/test`, { method: 'POST' }); setMsg(m => ({ ...m, [k]: r })); list.reload(); };
+  const saved = async (k: string) => { setEditing(null); keys.reload(); await list.reload(); test(k); };
   return <div className="stack" style={{ gap: 14 }}>
-    <p className="small soft" style={{ margin: 0 }}>Keys are stored as encrypted Cloudflare secrets, never in the database or the browser. The setup guide shows where each one comes from.</p>
-    <div className="card flush">{(list.data || []).map(i => <div key={i.key} className="list-item" style={{ padding: '16px 18px', alignItems: 'center' }}>
-      <span className="swatch" style={{ width: 10, height: 10, background: i.linkOnly ? 'var(--powder)' : !i.configured ? 'var(--line)' : i.last_error ? 'var(--bad)' : i.last_sync ? 'var(--good)' : 'var(--gold)' }} />
-      <div style={{ flex: 1, minWidth: 0 }}><b>{i.name}</b> <span className="small muted">· {i.role}</span>
-        <div className="tiny muted">{i.linkOnly ? 'Paste Drive links anywhere in Aṣani HQ; Docs, Sheets, Slides, files and folders preview inline.' : !i.configured ? 'Not connected' : [i.detail, i.last_sync ? `Last sync ${ago(i.last_sync)}` : 'Not synced yet'].filter(Boolean).join(' · ')}</div>
-        {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
-        {msg[i.key] && <div className={'tiny ' + (msg[i.key].ok ? 'up' : 'down')}>{msg[i.key].message}</div>}</div>
-      {i.linkOnly ? <span className="badge blue">Links</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
-      {!i.linkOnly && i.configured && me.perms.manageUsers && <button className="btn ghost sm" onClick={() => test(i.key)}>Test</button>}
+    <p className="small soft" style={{ margin: 0 }}>{me.perms.superAdmin
+      ? 'Connect each app here. Keys are encrypted before they’re stored and are never shown again in full.'
+      : 'Ask a Super Admin to connect or change an integration.'}</p>
+    <div className="card flush">{(list.data || []).map(i => <div key={i.key} style={{ borderBottom: '1px solid var(--line-2)' }}>
+      <div className="list-item" style={{ padding: '16px 18px', alignItems: 'center', borderBottom: 0 }}>
+        <span className="swatch" style={{ width: 10, height: 10, background: i.linkOnly ? 'var(--powder)' : !i.configured ? 'var(--line)' : i.last_error ? 'var(--bad)' : i.last_sync ? 'var(--good)' : 'var(--gold)' }} />
+        <div style={{ flex: 1, minWidth: 0 }}><b>{i.name}</b> <span className="small muted">· {i.role}</span>
+          <div className="tiny muted">{i.linkOnly ? 'Paste Drive links anywhere in Aṣani HQ; Docs, Sheets, Slides, files and folders preview inline.' : !i.configured ? 'Not connected' : [i.detail, i.last_sync ? `Last sync ${ago(i.last_sync)}` : 'Not synced yet'].filter(Boolean).join(' · ')}</div>
+          {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
+          {msg[i.key] && <div className={'tiny ' + (msg[i.key].ok ? 'up' : 'down')}>{msg[i.key].message}</div>}</div>
+        {i.linkOnly ? <span className="badge blue">Links</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
+        {!i.linkOnly && i.configured && <button className="btn ghost sm" onClick={() => test(i.key)}>Test</button>}
+        {!i.linkOnly && keys.data?.providers?.[i.key] && <button className={'btn sm' + (i.configured ? ' ghost' : '')} onClick={() => setEditing(editing === i.key ? null : i.key)}>
+          {editing === i.key ? 'Close' : i.configured ? 'Edit keys' : 'Connect'}</button>}
+      </div>
+      {editing === i.key && keys.data && <KeyForm provider={i.key} name={i.name} fields={keys.data.providers[i.key]} redirect={keys.data.googleRedirect} onSaved={() => saved(i.key)} />}
     </div>)}</div>
+  </div>;
+}
+
+function KeyForm({ provider, name, fields, redirect, onSaved }: { provider: string; name: string; fields: any[]; redirect: string; onSaved: () => void }) {
+  const { toast } = useSession();
+  const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(fields.map(f => [f.key, f.secret ? '' : f.value])));
+  const [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { const r = await api(`/admin/integrations/${provider}/keys`, { method: 'PUT', body: { values: vals } }); toast(r.changed?.length ? `${name} keys saved` : 'Nothing changed'); onSaved(); }
+    catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const disconnect = async () => {
+    if (!confirm(`Remove the ${name} keys saved here?`)) return;
+    await api(`/admin/integrations/${provider}/keys`, { method: 'DELETE' }); toast(`${name} disconnected`); onSaved();
+  };
+  return <div className="key-form" data-provider={provider}>
+    <ol className="small soft">{HOWTO[provider]?.map((s, n) => <li key={n}>{s}</li>)}</ol>
+    {provider === 'google' && <div className="field">Redirect address to give Google<div className="row nowrap"><input className="input" readOnly value={redirect} onFocus={e => e.target.select()} />
+      <button type="button" className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(redirect); toast('Copied'); }}>Copy</button></div></div>}
+    <div className="form-grid">{fields.map(f => <label key={f.key} className="field">{f.label}{f.required && ' *'}
+      <input className="input" type={f.secret ? 'password' : 'text'} autoComplete="off" spellCheck={false} value={vals[f.key] || ''}
+        placeholder={f.secret && f.set ? `Saved (${f.value}). Leave blank to keep it.` : f.placeholder} onChange={e => setVals(v => ({ ...v, [f.key]: e.target.value }))} />
+      {f.source === 'cloudflare' && <span className="help">Currently set in Cloudflare. Anything you save here takes over.</span>}
+    </label>)}</div>
+    {err && <div className="error" style={{ marginTop: 10 }}>{err}</div>}
+    <div className="row" style={{ marginTop: 12 }}><button className="btn sm" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save and test'}</button>
+      {fields.some(f => f.source === 'settings') && <button className="btn ghost sm" onClick={disconnect}>Disconnect</button>}</div>
   </div>;
 }
 

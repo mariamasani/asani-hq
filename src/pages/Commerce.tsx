@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useTab } from '../nav';
 import { fmtDate, int, money, useApi } from '../lib';
-import { BarList, I, Kpi, LineChart, NotConnected, Spark, Status, Tabs } from '../ui';
+import { BarList, I, Kpi, LineChart, NotConnected, PageHead, Spark, Status } from '../ui';
 
 const RANGES = [{ key: 'today', label: 'Today' }, { key: 'yesterday', label: 'Yesterday' }, { key: 'this_week', label: 'This week' }, { key: 'last_week', label: 'Last week' },
   { key: 'this_month', label: 'This month' }, { key: 'last_month', label: 'Last month' }, { key: 'custom', label: 'Custom' }];
@@ -20,12 +20,9 @@ function useSales() {
 }
 
 export default function Commerce() {
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') || 'sales';
+  const tab = useTab('commerce');
   return <>
-    <div className="page-head"><div><div className="eyebrow">Commerce</div><h1>How the shop is doing</h1>
-      <p>Straight from Shopify, which stays the source of truth for orders, products and stock.</p></div></div>
-    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={[{ key: 'sales', label: 'Sales' }, { key: 'orders', label: 'Orders' }, { key: 'products', label: 'Product performance' }, { key: 'inventory', label: 'Inventory' }]} />
+    <PageHead title="Commerce" />
     {tab === 'sales' && <Sales />}
     {tab === 'orders' && <Orders />}
     {tab === 'products' && <ProductPerf />}

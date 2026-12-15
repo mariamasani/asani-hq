@@ -4,6 +4,7 @@ export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
   SETUP_EMAIL?: string;
+  APP_SECRET?: string;               // optional: encrypts keys saved in Settings > Integrations
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   SHOPIFY_STORE_DOMAIN?: string;     // yourstore.myshopify.com

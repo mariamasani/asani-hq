@@ -51,13 +51,11 @@ Open `https://asani-house.pages.dev/setup` (Cloudflare shows your exact address 
 
 ## 2. Connecting your apps
 
-Every key is stored as an encrypted Cloudflare secret, never in the code or the database. Add each one with:
+A Super Admin connects each app in **Settings > Integrations > Connect**: paste the keys, press **Save and test**. No Cloudflare dashboard or deploy needed. Each app's step-by-step is shown right there, and repeated below.
 
-```bash
-npx wrangler pages secret put NAME_OF_SECRET --project-name asani-house
-```
+Keys are encrypted before they're stored, and the full key is never shown again (only its last 4 characters). The encryption key lives in file storage, apart from the database, so a database backup on its own can't reveal them. For extra control you can set a Cloudflare secret called `APP_SECRET` before saving any keys, and it's used instead.
 
-then run `npm run deploy` once at the end.
+Keys set the old way, as Cloudflare secrets with the names below, still work. Anything saved in Settings takes over from them.
 
 ### Google (sign-in + Google Calendar)
 1. Go to console.cloud.google.com and create a project called "Aṣani HQ".
@@ -67,7 +65,7 @@ then run `npm run deploy` once at the end.
    - Click **Publish app** (move it out of Testing). In Testing mode Google signs people out of the calendar every 7 days. You'll see an "unverified app" screen once per person; that's fine for an internal tool.
 4. Credentials > Create credentials > OAuth client ID > Web application.
    - Authorised redirect URI: `https://YOUR-ADMIN-ADDRESS/api/auth/google/callback`
-5. Secrets: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+5. In Aṣani HQ: Settings > Integrations > Google > Connect, and paste the client ID and secret. (The redirect address to give Google is shown there too.)
 
 Only invited people can sign in with Google. Anyone else is turned away and the attempt is logged.
 
@@ -76,7 +74,7 @@ Since January 2026 new Shopify apps are made in the **Dev Dashboard**:
 1. Shopify admin > Settings > Apps > Develop apps > **Build apps in Dev Dashboard**.
 2. Create an app, give it Admin API access scopes `read_orders`, `read_products`, `read_inventory`, and install it on your store.
 3. Copy the Client ID and Client secret from the app's settings.
-4. Secrets: `SHOPIFY_STORE_DOMAIN` (e.g. `asani.myshopify.com`), `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`.
+4. In Aṣani HQ: Settings > Integrations > Shopify > Connect, and paste the store address (e.g. `asani.myshopify.com`), Client ID and Client secret.
 
 If you already have an older custom app with an `shpat_` token, you can set `SHOPIFY_ADMIN_TOKEN` instead.
 Shopify only shares the last 60 days of orders unless the app also has `read_all_orders`, so the "year to date" and "12 months" views need that scope.
@@ -84,14 +82,14 @@ Shopify only shares the last 60 days of orders unless the app also has `read_all
 ### Klaviyo (email + SMS performance)
 1. Klaviyo > Settings > API keys > Create private API key.
 2. Give it read access to Campaigns, Flows and Metrics.
-3. Secret: `KLAVIYO_PRIVATE_KEY`.
+3. In Aṣani HQ: Settings > Integrations > Klaviyo > Connect, and paste the key.
 
 Klaviyo limits reporting calls, so numbers refresh every 3 hours (or press refresh).
 
 ### Google Drive
 Drive needs no keys. Paste a Drive, Docs, Sheets, Slides, Figma or Canva link anywhere in Aṣani HQ and it previews inline (the person viewing must have access in Drive). A full Drive API connection was left out on purpose: Google classes Drive read access as a "restricted" scope that needs a paid security assessment, which isn't worth it while links do the job.
 
-After adding or changing any secret, run `npm run deploy` and use **Settings > Integrations > Test** to check the connection for real.
+Use **Settings > Integrations > Test** at any time to check a connection for real.
 
 ### Brand fonts and colours
 **Changing the logo:** a Super Admin can upload a new logo in **Settings > Brand**, no code change or deploy needed. There are two: the main logo (sidebar and loading screen) and the sign-in page logo. PNG, JPG or WebP under 2 MB; **Use original** goes back to the built-in one. Each change is in the activity log.

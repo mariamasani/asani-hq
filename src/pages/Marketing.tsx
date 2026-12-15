@@ -1,24 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { optionLabel } from '../../shared/collections';
+import { useTab } from '../nav';
 import { api, fmtDate, money, pct, useApi, useSession, int, logoSrc } from '../lib';
 import { useActions } from '../actions';
 import { CalNav, Calendar, type CalItem } from '../calendar';
 import { CollectionView, RecordBoard, RecordTable, useRecords, type Rec } from '../records';
-import { Empty, I, Kpi, NotConnected, Seg, Status, Tabs, embedUrl } from '../ui';
+import { Empty, I, Kpi, Media, NotConnected, PageHead, Seg, Status, embedUrl } from '../ui';
 
 export default function Marketing() {
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') || 'content';
+  const tab = useTab('marketing');
   return <>
-    <div className="page-head"><div><div className="eyebrow">Brand & Marketing</div><h1>The Aṣani world</h1>
-      <p>Brand library, social content, ideas, campaigns, email and SMS, and the people you work with.</p></div></div>
-    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={[
-      { key: 'content', label: 'Social content' }, { key: 'grid', label: 'Instagram grid' }, { key: 'ideas', label: 'Ideas' },
-      { key: 'campaigns', label: 'Campaigns' }, { key: 'email', label: 'Email & SMS' }, { key: 'creators', label: 'Influencer & PR' }, { key: 'library', label: 'Brand library' },
-    ]} />
+    <PageHead title="Brand & Marketing" />
     {tab === 'library' && <Library />}
     {tab === 'content' && <Content />}
-    {tab === 'grid' && <Grid />}
     {tab === 'ideas' && <Ideas />}
     {tab === 'campaigns' && <CollectionView collection="campaigns" defaults={{ status: 'planning', make_tasks: true }}
       intro="Open a campaign to see its posts, email and SMS sends, creators, expenses and tasks together. Tick “create the key tasks” and the Planner fills itself in." />}
@@ -38,7 +32,7 @@ function Library() {
   return <>
     <div className="row" style={{ marginBottom: 16 }}>
       <div className="chips"><button className={'chip' + (!type ? ' on' : '')} onClick={() => setType('')}>All</button>
-        {LIB_TYPES.map(t => <button key={t} className={'chip' + (type === t ? ' on' : '')} onClick={() => setType(t)}>{t[0].toUpperCase() + t.slice(1)}</button>)}</div>
+        {LIB_TYPES.map(t => <button key={t} className={'chip' + (type === t ? ' on' : '')} onClick={() => setType(t)}>{optionLabel(t)}</button>)}</div>
       <span className="spacer" />{can('marketing', 'create') && <button className="btn" onClick={() => create('library', { type: type || null })}>{I.plus} Add</button>}
     </div>
     <p className="small muted" style={{ marginTop: -6 }}>Files live in Google Drive. Paste the link here and it previews inside Aṣani HQ.</p>
@@ -46,18 +40,21 @@ function Library() {
       <div className="grid g4">{list.map(r => <div key={r.id} className="card flush" style={{ cursor: 'pointer' }} onClick={() => open('library', r.id)}>
         <div style={{ aspectRatio: '16 / 10', background: r.thumb && !embedUrl(r.thumb) ? `center / cover url("${r.thumb}")` : 'var(--powder-50)', display: 'grid', placeItems: 'center', borderBottom: '1px solid var(--line-2)' }}>
           {!(r.thumb && !embedUrl(r.thumb)) && <img src={logoSrc('main')} alt="" style={{ width: '38%', opacity: .35 }} />}</div>
-        <div style={{ padding: 14 }}><div className="eyebrow">{r.type || 'brand'}</div><div className="strong" style={{ marginTop: 4 }}>{r.title}</div>
+        <div style={{ padding: 14 }}><div className="eyebrow">{optionLabel(r.type) || 'Brand'}</div><div className="strong" style={{ marginTop: 4 }}>{r.title}</div>
           <div className="tiny muted" style={{ marginTop: 6 }}>{embedUrl(r.link) ? 'Previews from Drive' : r.link ? 'External link' : 'Notes only'}</div></div>
       </div>)}</div>}
   </>;
 }
 
+// Content calendar and Instagram feed preview side by side, sharing one list of posts:
+// drag a post to another day and the feed reorders; swap two tiles in the feed and their dates swap in the calendar.
 function Content() {
   const { can } = useSession();
   const { open, create, version } = useActions();
   const { rows, reload } = useRecords('posts');
   const [mode, setMode] = useState<'calendar' | 'table' | 'board'>('calendar');
   const [anchor, setAnchor] = useState(new Date());
+  const [hover, setHover] = useState<string | null>(null);
   useEffect(() => { reload(); }, [version]);
   const items: CalItem[] = useMemo(() => (rows || []).filter(r => r.date).map(r => ({ id: r.id, collection: 'posts', source: 'hq', title: r.title, start: r.date,
     category: 'content', status: r.status, done: r.status === 'published' })), [rows]);
@@ -66,45 +63,48 @@ function Content() {
     <div className="row">{mode === 'calendar' && <CalNav view="month" anchor={anchor} setAnchor={setAnchor} />}<span className="spacer" />
       <Seg value={mode} onChange={setMode} items={[{ key: 'calendar', label: 'Calendar' }, { key: 'table', label: 'Table' }, { key: 'board', label: 'Board' }]} />
       {can('marketing', 'create') && <button className="btn" onClick={() => create('posts', { status: 'idea', platform: ['instagram'] })}>{I.plus} New post</button>}</div>
-    {!rows ? <p className="small muted">Loading…</p>
-      : mode === 'calendar' ? <div className="card"><Calendar view="month" anchor={anchor} items={items} onItem={i => open('posts', i.id)} onSlot={slot} onMoved={reload} />
-        <p className="tiny muted" style={{ marginTop: 10 }}>Drag a post to another day to reschedule it. Scheduled posts also show in the Planner.</p></div>
-      : mode === 'table' ? <RecordTable collection="posts" rows={rows} onOpen={r => open('posts', r.id)} />
-      : <RecordBoard collection="posts" rows={rows} onOpen={r => open('posts', r.id)} onMoved={reload} />}
+    {!rows ? <p className="small muted">Loading…</p> : <div className="content-split">
+      <div className="card" style={{ minWidth: 0 }}>
+        {mode === 'calendar' ? <>{hover && <style>{`.ev[data-id="posts:${hover.replace(/[^\w-]/g, '')}"] { outline: 2px solid var(--gold); outline-offset: 1px; }`}</style>}
+          <Calendar view="month" anchor={anchor} items={items} onItem={i => open('posts', i.id)} onSlot={slot} onMoved={reload} />
+          <p className="tiny muted" style={{ marginTop: 10 }}>Drag a post to another day to reschedule it. The feed preview updates to match.</p></>
+        : mode === 'table' ? <RecordTable collection="posts" rows={rows} onOpen={r => open('posts', r.id)} />
+        : <RecordBoard collection="posts" rows={rows} onOpen={r => open('posts', r.id)} onMoved={reload} />}
+      </div>
+      <FeedPreview rows={rows} reload={reload} onHover={setHover} />
+    </div>}
   </div>;
 }
 
-function Grid() {
-  const { rows, reload } = useRecords('posts');
-  const { open, version } = useActions();
+export const feedPosts = (rows: Rec[], drafts: boolean) => rows
+  .filter(r => (r.platform || []).includes('instagram') && r.format !== 'story' && (drafts || ['scheduled', 'published', 'awaiting approval'].includes(r.status)))
+  .sort((a, b) => String(b.date || '9999').localeCompare(String(a.date || '9999')));
+
+function FeedPreview({ rows, reload, onHover }: { rows: Rec[]; reload: () => void; onHover: (id: string | null) => void }) {
+  const { open } = useActions();
   const { toast, can } = useSession();
   const [drafts, setDrafts] = useState(true);
   const [drag, setDrag] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  useEffect(() => { reload(); }, [version]);
-  const posts = (rows || []).filter(r => (r.platform || []).includes('instagram') && !['story'].includes(r.format) && (drafts || ['scheduled', 'published', 'awaiting approval'].includes(r.status)))
-    .sort((a, b) => String(b.date || '9999').localeCompare(String(a.date || '9999')));
-  // dropping one planned post on another swaps their dates, so the feed order changes
+  const posts = feedPosts(rows, drafts);
+  // dropping one planned post on another swaps their dates, so the calendar changes too
   const swap = async (a: Rec, b: Rec) => {
     if (a.id === b.id) return;
     if (a.status === 'published' || b.status === 'published') { toast('Published posts stay where they are'); return; }
     await Promise.all([api(`/records/posts/${a.id}`, { method: 'PATCH', body: { date: b.date || null } }), api(`/records/posts/${b.id}`, { method: 'PATCH', body: { date: a.date || null } })]);
     toast('Swapped'); reload();
   };
-  return <div className="grid g2 top">
-    <div className="card">
-      <div className="card-head"><h2>Feed preview</h2><label className="check small"><input type="checkbox" checked={drafts} onChange={e => setDrafts(e.target.checked)} />Include ideas + drafts</label></div>
-      {!posts.length ? <Empty title="No Instagram posts yet">Plan posts with a cover image to see the grid.</Empty> :
-        <div className="ig">{posts.map(p => <div key={p.id} className={'cell' + (p.image ? '' : ' ph') + (over === p.id ? ' over' : '') + (p.status === 'published' ? ' live' : '')}
-          draggable={p.status !== 'published' && can('marketing', 'edit', p._created_by)} onDragStart={() => setDrag(p.id)} onDragOver={e => { e.preventDefault(); setOver(p.id); }}
-          onDragLeave={() => setOver(null)} onDrop={() => { setOver(null); const a = posts.find(x => x.id === drag); if (a) swap(a, p); }} onClick={() => open('posts', p.id)}>
-          {p.image && !embedUrl(p.image) ? <img src={p.image} alt="" /> : <span>{p.title}</span>}
-          <span className="lbl">{p.date ? fmtDate(p.date) : 'No date'} · {p.status}</span>
-        </div>)}</div>}
-    </div>
-    <div className="card quiet"><h2>How it works</h2>
-      <p className="small soft">Newest sits top left, like your profile. Drag one planned post onto another to swap their dates and see how the feed flows. Published posts are fixed.</p>
-      <p className="small soft">Add a cover image to a post (upload or paste a link) to see it here. Stories and posts not tagged Instagram are left out.</p></div>
+  return <div className="card feed">
+    <div className="card-head"><h2>Instagram feed</h2><label className="check small"><input type="checkbox" checked={drafts} onChange={e => setDrafts(e.target.checked)} />Show drafts</label></div>
+    {!posts.length ? <Empty title="No Instagram posts yet">Plan a post for Instagram and add a cover to see your grid.</Empty> :
+      <div className="ig" onMouseLeave={() => onHover(null)}>{posts.map(p => <div key={p.id} className={'cell' + (p.image ? '' : ' ph') + (over === p.id ? ' over' : '') + (p.status === 'published' ? ' live' : '')}
+        draggable={p.status !== 'published' && can('marketing', 'edit', p._created_by)} onDragStart={() => setDrag(p.id)} onDragOver={e => { e.preventDefault(); setOver(p.id); }}
+        onDragLeave={() => setOver(null)} onDrop={() => { setOver(null); const a = posts.find(x => x.id === drag); if (a) swap(a, p); }}
+        onMouseEnter={() => onHover(p.date ? p.id : null)} onClick={() => open('posts', p.id)}>
+        <Media src={p.image} alt={p.title} fallback={<span>{p.title}</span>} />
+        <span className="lbl">{p.date ? fmtDate(p.date) : 'No date'} · {optionLabel(p.status)}</span>
+      </div>)}</div>}
+    <p className="tiny muted" style={{ marginTop: 10 }}>Newest top left, like your profile. Drag one tile onto another to swap their dates. Hover a tile to find it in the calendar.</p>
   </div>;
 }
 
@@ -139,7 +139,7 @@ function Email() {
         </div>
         <div className="card flush"><div className="card-head" style={{ padding: '16px 18px 0' }}><h2>Campaigns</h2></div><div className="table-wrap"><table className="t">
           <thead><tr><th>Campaign</th><th>Sent</th><th className="r">Recipients</th><th className="r">Open</th><th className="r">Click</th><th className="r">Conversion</th><th className="r">Unsub</th><th className="r">Revenue</th></tr></thead>
-          <tbody>{d.campaigns.map((c: any) => <tr key={c.id}><td><b>{c.name}</b><div className="tiny muted">{c.channel.toUpperCase()} · {c.status}</div></td><td className="small">{c.sendTime ? fmtDate(c.sendTime) : '–'}</td>
+          <tbody>{d.campaigns.map((c: any) => <tr key={c.id}><td><b>{c.name}</b><div className="tiny muted">{c.channel.toUpperCase()} · {optionLabel(c.status)}</div></td><td className="small">{c.sendTime ? fmtDate(c.sendTime) : '–'}</td>
             <td className="r num">{int(c.recipients)}</td><td className="r num">{c.channel === 'sms' ? '–' : pct(c.open_rate)}</td><td className="r num">{pct(c.click_rate)}</td><td className="r num">{pct(c.conversion_rate)}</td>
             <td className="r num">{pct(c.unsubscribe_rate, 2)}</td><td className="r num">{c.conversion_value != null ? money(c.conversion_value) : '–'}</td></tr>)}</tbody></table></div></div>
         <div className="card flush"><div className="card-head" style={{ padding: '16px 18px 0' }}><h2>Automated flows · last 90 days</h2></div>

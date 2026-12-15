@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { COLLECTION_MAP, type Field } from '../shared/collections';
+import { COLLECTION_MAP, optionLabel, type Field } from '../shared/collections';
 import { api, ago, download, fmtDate, gbp, toCsv, useSession } from './lib';
-import { Drawer, Empty, I, Person, Seg, Status, Embed, embedUrl } from './ui';
+import { Drawer, Empty, I, MediaPreview, Person, Seg, Status, Embed, embedUrl, mediaKind } from './ui';
 
 export type Rec = Record<string, any> & { id: string };
 
@@ -42,9 +42,10 @@ export function Cell({ f, v }: { f: Field; v: any }) {
     case 'user': return <Person id={v} />;
     case 'team': return <>{dir.teams.find(t => t.id === v)?.name || '–'}</>;
     case 'relation': case 'relations': return <RelationName collection={f.relation!} id={v} />;
-    case 'multiselect': return <span className="row" style={{ gap: 4 }}>{v.map((x: string) => <span key={x} className="badge">{x}</span>)}</span>;
-    case 'select': return f.key === 'status' || f.key === 'priority' ? <Status v={v} /> : <>{v}</>;
+    case 'multiselect': return <span className="row" style={{ gap: 4 }}>{v.map((x: string) => <span key={x} className="badge">{optionLabel(x)}</span>)}</span>;
+    case 'select': return f.key === 'status' || f.key === 'priority' ? <Status v={v} /> : <>{optionLabel(v)}</>;
     case 'category': { const c = me.categories.find(x => x.id === v); return <span className="row nowrap" style={{ gap: 6 }}><span className="swatch" style={{ background: c?.colour }} />{c?.label || v}</span>; }
+    case 'media': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{({ video: 'Video', image: 'Image', embed: 'Preview', link: 'Open' } as const)[mediaKind(v) || 'link']} {I.ext}</a>;
     case 'url': case 'image': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{embedUrl(v) ? 'preview' : 'open'} {I.ext}</a>;
     case 'checkbox': return <>{v ? 'Yes' : '–'}</>;
     case 'file': return <span className="badge blue">file</span>;
@@ -59,6 +60,7 @@ function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (f.relation) relationRows(f.relation).then(setRel); }, [f]);
   const upload = async (file: File, asImage: boolean) => {
+    if (file.size > 95_000_000) { alert('Files must be under 95 MB. For bigger videos, paste a Drive link instead.'); return; }
     setBusy(true);
     try { const fd = new FormData(); fd.append('file', file); const r = await api('/files', { form: fd }); onChange(asImage ? r.url : r.id); }
     catch (e: any) { alert(e.message); } finally { setBusy(false); }
@@ -69,10 +71,10 @@ function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v
     case 'number': case 'money': return <input className="input num" type="number" step="any" inputMode="decimal" value={v} onChange={e => onChange(e.target.value)} />;
     case 'date': return <input className="input" type="date" value={String(v).slice(0, 10)} onChange={e => onChange(e.target.value)} />;
     case 'datetime': return <input className="input" type="datetime-local" value={v ? toLocal(v) : ''} onChange={e => onChange(e.target.value ? new Date(e.target.value).toISOString() : '')} />;
-    case 'select': return <select className="select input" value={v} onChange={e => onChange(e.target.value)}><option value="">–</option>{f.options!.map(o => <option key={o} value={o}>{o[0].toUpperCase() + o.slice(1)}</option>)}</select>;
+    case 'select': return <select className="select input" value={v} onChange={e => onChange(e.target.value)}><option value="">–</option>{f.options!.map(o => <option key={o} value={o}>{optionLabel(o)}</option>)}</select>;
     case 'multiselect': {
       const arr: string[] = Array.isArray(value) ? value : [];
-      return <div className="chips">{f.options!.map(o => <button type="button" key={o} className={'chip' + (arr.includes(o) ? ' on' : '')} onClick={() => onChange(arr.includes(o) ? arr.filter(x => x !== o) : [...arr, o])}>{o}</button>)}</div>;
+      return <div className="chips">{f.options!.map(o => <button type="button" key={o} className={'chip' + (arr.includes(o) ? ' on' : '')} onClick={() => onChange(arr.includes(o) ? arr.filter(x => x !== o) : [...arr, o])}>{optionLabel(o)}</button>)}</div>;
     }
     case 'relations': {
       const arr: string[] = Array.isArray(value) ? value : [];
@@ -88,6 +90,12 @@ function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v
       <div className="row nowrap"><input className="input" value={v} placeholder="Paste an image or Drive link" onChange={e => onChange(e.target.value)} />
         <label className="btn ghost sm">{busy ? '…' : 'Upload'}<input hidden type="file" accept="image/*" onChange={e => e.target.files?.[0] && upload(e.target.files[0], true)} /></label></div>
       {v && !embedUrl(v) && <img src={v} alt="" style={{ maxWidth: 120, borderRadius: 6 }} />}
+    </div>;
+    case 'media': return <div className="stack media-field">
+      <div className="row nowrap"><input className="input" value={v} placeholder="Paste a Google Drive link, or upload" onChange={e => onChange(e.target.value)} />
+        <label className="btn ghost sm">{busy ? 'Uploading…' : 'Upload image or video'}<input hidden type="file" accept="image/*,video/*" disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) upload(file, true); }} /></label>
+        {v && <button type="button" className="btn ghost sm" onClick={() => onChange('')}>Remove</button>}</div>
+      {v && <MediaPreview src={v} />}
     </div>;
     case 'file': return <div className="row">
       {value ? <a className="btn ghost sm" href={`/api/files/${value}`} target="_blank" rel="noreferrer">View file {I.ext}</a> : <span className="small muted">No file</span>}
@@ -148,7 +156,8 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
     if (!rec || !confirm(`Delete this ${cd.singular}? An admin can restore it.`)) return;
     try { await api(`/records/${current.collection}/${rec.id}`, { method: 'DELETE' }); bust(current.collection); toast('Deleted'); onSaved(null); onClose(); } catch (e: any) { setErr(e.message); }
   };
-  const link = form.link || form.drive || form.asset || form.docs;
+  // media fields show their own preview, so only plain link fields get the one at the bottom
+  const link = ['link', 'drive', 'asset', 'docs'].filter(k => cd.fields.find(f => f.key === k)?.type === 'url').map(k => form[k]).find(Boolean);
   const fields = cd.fields.filter(f => !f.system);
   return <Drawer title={rec ? titleOf(current.collection, rec) : `New ${cd.singular}`} onClose={onClose}
     footer={canEdit ? <>
@@ -169,6 +178,9 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
         <div className="form-grid">
           {fields.map(f => f.type === 'checkbox'
             ? <div key={f.key} className="field wide"><FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />{f.help && <span className="help">{f.help}</span>}</div>
+            : f.type === 'media' ? <div key={f.key} className="field wide">{f.label}{f.required && ' *'}
+              <FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />
+              {f.help && <span className="help">{f.help}</span>}</div>
             : <label key={f.key} className={'field' + (f.wide || f.type === 'longtext' || f.type === 'multiselect' || f.type === 'relations' ? ' wide' : '')}>
               {f.label}{f.required && ' *'}
               <FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />
@@ -205,7 +217,7 @@ export function RecordTable({ collection, rows, onOpen, filter }: { collection: 
     <div className="row" style={{ padding: '12px 14px', borderBottom: '1px solid var(--line-2)' }}>
       <input className="input" style={{ maxWidth: 240 }} placeholder={`Filter ${def.label.toLowerCase()}`} value={q} onChange={e => setQ(e.target.value)} />
       {sf && <select className="select input" style={{ maxWidth: 190 }} value={status} onChange={e => setStatus(e.target.value)}>
-        <option value="">Any {sf.label.toLowerCase()}</option>{sf.options!.map(o => <option key={o} value={o}>{o[0].toUpperCase() + o.slice(1)}</option>)}</select>}
+        <option value="">Any {sf.label.toLowerCase()}</option>{sf.options!.map(o => <option key={o} value={o}>{optionLabel(o)}</option>)}</select>}
       <span className="spacer" /><span className="small muted">{list.length} of {rows.length}</span>
       <button className="btn ghost sm" onClick={exportCsv}>Export CSV</button>
     </div>
@@ -229,7 +241,7 @@ export function RecordBoard({ collection, rows, onOpen, onMoved, render }: { col
   return <div className="board">{groups.map(g => <div key={g.o} className={'col' + (over === g.o ? ' drop' : '')}
     onDragOver={e => { e.preventDefault(); setOver(g.o); }} onDragLeave={() => setOver(null)}
     onDrop={e => { setOver(null); const id = e.dataTransfer.getData('text/record'); if (id) move(id, g.o); }}>
-    <h4><span>{g.o || 'No status'}</span><span className="muted">{g.items.length}</span></h4>
+    <h4><span>{g.o ? optionLabel(g.o) : 'No status'}</span><span className="muted">{g.items.length}</span></h4>
     {g.items.map(r => <div key={r.id} className="tile" draggable={can(def.section, 'edit', r._created_by)} onDragStart={e => e.dataTransfer.setData('text/record', r.id)} onClick={() => onOpen(r)}>
       <div className="t">{titleOf(collection, r)}</div>
       {render ? render(r) : <div className="row small muted" style={{ gap: 8 }}>

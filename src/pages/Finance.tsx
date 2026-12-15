@@ -1,17 +1,15 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { optionLabel } from '../../shared/collections';
+import { useTab } from '../nav';
 import { money, useApi } from '../lib';
 import { useActions } from '../actions';
 import { CollectionView } from '../records';
-import { BarList, Kpi, NotConnected, Tabs } from '../ui';
+import { BarList, Kpi, NotConnected, PageHead } from '../ui';
 
 export default function Finance() {
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') || 'overview';
+  const tab = useTab('finance');
   return <>
-    <div className="page-head"><div><div className="eyebrow">Finance</div><h1>Where the money goes</h1>
-      <p>A light view of revenue, spending and budgets. Your accounting software is still the official record.</p></div></div>
-    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={[{ key: 'overview', label: 'Overview' }, { key: 'expenses', label: 'Expenses' }, { key: 'budgets', label: 'Budgets' }]} />
+    <PageHead title="Finance" />
     {tab === 'overview' && <Overview />}
     {tab === 'expenses' && <CollectionView collection="expenses" defaults={{ date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }}
       intro="Log spending as it happens. Link an expense to a campaign or launch and it counts against that budget. Monthly and yearly ones repeat automatically." />}
@@ -51,7 +49,7 @@ function Overview() {
         <div className="card"><div className="card-head"><h2>Monthly spending</h2></div>
           <BarList rows={d.trend.map((t: any) => ({ label: new Date(t.month + '-15').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }), value: t.spent }))} fmt={n => money(n)} /></div>
         <div className="card"><div className="card-head"><h2>By category</h2></div>
-          {Object.keys(d.byCategory).length ? <BarList rows={Object.entries(d.byCategory).sort((a: any, b: any) => b[1] - a[1]).map(([k, v]: any) => ({ label: k[0].toUpperCase() + k.slice(1), value: v }))} fmt={n => money(n)} />
+          {Object.keys(d.byCategory).length ? <BarList rows={Object.entries(d.byCategory).sort((a: any, b: any) => b[1] - a[1]).map(([k, v]: any) => ({ label: optionLabel(k), value: v }))} fmt={n => money(n)} />
             : <p className="small muted" style={{ margin: 0 }}>No expenses logged for {label}.</p>}</div>
       </div>
       <div className="grid g3 top">

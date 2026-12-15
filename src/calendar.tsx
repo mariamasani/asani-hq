@@ -49,7 +49,7 @@ export async function moveItem(i: CalItem, day: string, hour?: number) {
 function Ev({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   const colour = useColour();
   const c = colour(i.category);
-  return <span className={`ev ${i.source}${i.done ? ' done' : ''}`} title={`${i.title} · ${sourceLabel(i.collection)}`} draggable={i.source === 'hq'}
+  return <span className={`ev ${i.source}${i.done ? ' done' : ''}`} data-id={`${i.collection}:${i.id}`} title={`${i.title} · ${sourceLabel(i.collection)}`} draggable={i.source === 'hq'}
     style={{ ['--evc' as any]: c, ['--evc-bg' as any]: c + '26' }} onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify(i))}
     onClick={e => { e.stopPropagation(); onItem(i); }}>
     {i.source === 'google' && <span className="g-mark">G</span>}<span>{i.allDay || i.start.length <= 10 ? '' : itemTime(i) + ' '}{i.title}</span>

@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useTab } from '../nav';
 import { api, dayKey, fmtDate, useSession } from '../lib';
 import { useActions } from '../actions';
 import { Agenda, CalNav, Calendar, Legend, itemDay, useCalendar, type CalItem, type View } from '../calendar';
 import { QuickCapture } from '../capture';
 import { CollectionView, useRecords, type Rec } from '../records';
-import { Empty, I, Person, Seg, Status, Tabs } from '../ui';
+import { Empty, I, PageHead, Person, Seg, Status } from '../ui';
 
 export default function Planner() {
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') || 'today';
+  const tab = useTab('planner');
   return <>
-    <div className="page-head"><div><div className="eyebrow">Planner</div><h1>Plan the work</h1>
-      <p>Meetings from Google Calendar alongside tasks, content, campaigns and product milestones.</p></div></div>
-    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={[{ key: 'today', label: 'Today' }, { key: 'calendar', label: 'Calendar' }, { key: 'tasks', label: 'Tasks' }, { key: 'projects', label: 'Projects' }]} />
+    <PageHead title="Planner" />
     {tab === 'today' && <Today />}
     {tab === 'calendar' && <CalendarTab />}
     {tab === 'tasks' && <Tasks />}

@@ -1,21 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useTab } from '../nav';
 import { COMPLIANCE_TYPES } from '../../shared/collections';
 import { api, fmtDate, money, useSession } from '../lib';
 import { useActions } from '../actions';
 import { CollectionView, RecordBoard, useRecords, type Rec } from '../records';
-import { Empty, I, Status, Tabs, embedUrl } from '../ui';
+import { Empty, I, PageHead, Status, embedUrl } from '../ui';
 
 export default function Products() {
-  const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') || 'products';
+  const tab = useTab('products');
   return <>
-    <div className="page-head"><div><div className="eyebrow">Products</div><h1>From concept to counter</h1>
-      <p>Products, manufacturers, development, compliance paperwork, costing and launches.</p></div></div>
-    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={[
-      { key: 'products', label: 'Products' }, { key: 'development', label: 'Development' }, { key: 'compliance', label: 'Compliance' },
-      { key: 'launches', label: 'Launches' }, { key: 'costing', label: 'Costing' }, { key: 'manufacturers', label: 'Manufacturers' },
-    ]} />
+    <PageHead title="Products" />
     {tab === 'products' && <ProductCards />}
     {tab === 'development' && <Development />}
     {tab === 'compliance' && <Compliance />}

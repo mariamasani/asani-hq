@@ -100,7 +100,7 @@ export default function Overview() {
   // one "connect Shopify" note is enough; the other sales widgets wait until it's connected
   const visible = layout.filter(w => w.on).map(w => WIDGETS.find(x => x.id === w.id)!).filter(w => w && allowedW(w) && !(shopifyOff && ['chart', 'bestsellers', 'stock'].includes(w.id)));
   return <>
-    <div className="page-head">
+    <div className="page-head hero">
       <div><div className="eyebrow">{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
         <h1 className="title-xl">{greeting()}{me.user.name ? `, ${me.user.name.split(' ')[0]}` : ''}</h1>
         {d && <p>{summary(d)}</p>}</div>
