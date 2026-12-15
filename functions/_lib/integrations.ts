@@ -1,0 +1,368 @@
+import { cached, getSetting, markSync, type Env } from './core';
+
+// Nothing here ever invents numbers. If an integration is not connected the API says so
+// and the screens show a "connect" state instead of sample data.
+
+const DAY = 86400000;
+const TZ = 'Europe/London';
+
+// ═════════════════════════════ dates (UK time) ═════════════════════════════
+function tzOffsetMs(t: number) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    .formatToParts(new Date(t)).map(x => [x.type, x.value]));
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t;
+}
+function ukMidnight(y: number, m: number, d: number) { const g = Date.UTC(y, m, d); return new Date(g - tzOffsetMs(g)); }
+function ukParts(t = Date.now()) { const d = new Date(t + tzOffsetMs(t)); return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), dow: (d.getUTCDay() + 6) % 7 }; }
+
+export type Range = 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'custom';
+export function rangeBounds(range: Range, from?: string, to?: string) {
+  const n = ukParts();
+  const today = ukMidnight(n.y, n.m, n.d);
+  let start: Date, end: Date;
+  switch (range) {
+    case 'today': start = today; end = new Date(); break;
+    case 'yesterday': start = ukMidnight(n.y, n.m, n.d - 1); end = today; break;
+    case 'this_week': start = ukMidnight(n.y, n.m, n.d - n.dow); end = new Date(); break;
+    case 'last_week': start = ukMidnight(n.y, n.m, n.d - n.dow - 7); end = ukMidnight(n.y, n.m, n.d - n.dow); break;
+    case 'this_month': start = ukMidnight(n.y, n.m, 1); end = new Date(); break;
+    case 'last_month': start = ukMidnight(n.y, n.m - 1, 1); end = ukMidnight(n.y, n.m, 1); break;
+    case 'custom': {
+      const [fy, fm, fd] = (from || '').split('-').map(Number), [ty, tm, td] = (to || '').split('-').map(Number);
+      if (!fy || !ty) throw new Error('Choose a start and end date');
+      start = ukMidnight(fy, fm - 1, fd); end = ukMidnight(ty, tm - 1, td + 1); break;
+    }
+  }
+  const len = end.getTime() - start.getTime();
+  let prevStart: Date, prevEnd: Date;
+  if (range === 'this_month' || range === 'last_month') {
+    const s = ukParts(start.getTime() + 3600000); prevStart = ukMidnight(s.y, s.m - 1, 1); prevEnd = new Date(prevStart.getTime() + len);
+  } else { prevEnd = start; prevStart = new Date(start.getTime() - Math.max(len, DAY)); }
+  const days = len / DAY;
+  const bucket: 'hour' | 'day' | 'week' | 'month' = days <= 1.01 ? 'hour' : days <= 62 ? 'day' : days <= 200 ? 'week' : 'month';
+  return { start, end, prevStart, prevEnd, bucket };
+}
+
+function bucketIndex(t: number, start: Date, bucket: string) {
+  if (bucket === 'hour') return Math.floor((t - start.getTime()) / 3600000);
+  if (bucket === 'day') return Math.floor((t - start.getTime()) / DAY);
+  if (bucket === 'week') return Math.floor((t - start.getTime()) / (7 * DAY));
+  const a = ukParts(t), b = ukParts(start.getTime() + 3600000); return (a.y - b.y) * 12 + a.m - b.m;
+}
+function bucketLabels(start: Date, end: Date, bucket: string) {
+  const out: string[] = [];
+  const f = (t: number, o: Intl.DateTimeFormatOptions) => new Date(t).toLocaleDateString('en-GB', { timeZone: TZ, ...o });
+  if (bucket === 'hour') { const h = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / 3600000)); for (let i = 0; i < Math.min(24, h); i++) out.push(`${String(i).padStart(2, '0')}:00`); }
+  else if (bucket === 'day') for (let t = start.getTime(); t < end.getTime(); t += DAY) out.push(f(t + 3600000, { day: 'numeric', month: 'short' }));
+  else if (bucket === 'week') for (let t = start.getTime(); t < end.getTime(); t += 7 * DAY) out.push('w/c ' + f(t + 3600000, { day: 'numeric', month: 'short' }));
+  else { const s = ukParts(start.getTime() + 3600000); for (let i = 0; ukMidnight(s.y, s.m + i, 1) < end; i++) out.push(f(ukMidnight(s.y, s.m + i, 1).getTime() + 3600000, { month: 'short', year: '2-digit' })); }
+  return out;
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+// ═════════════════════════════ shopify ═════════════════════════════
+export const shopifyConfigured = (env: Env) =>
+  !!env.SHOPIFY_STORE_DOMAIN && (!!env.SHOPIFY_ADMIN_TOKEN || (!!env.SHOPIFY_CLIENT_ID && !!env.SHOPIFY_CLIENT_SECRET));
+const notConnected = (what: string) => ({ connected: false, message: `${what} isn't connected yet. A super admin can connect it in Settings > Integrations.` });
+
+async function shopifyToken(env: Env): Promise<string> {
+  if (env.SHOPIFY_ADMIN_TOKEN) return env.SHOPIFY_ADMIN_TOKEN;
+  // Dev Dashboard apps (2026+): client credentials are swapped for a token that lasts ~24h
+  const t = await cached(env, 'shopify:token', 60 * 60 * 20, async () => {
+    const res = await fetch(`https://${env.SHOPIFY_STORE_DOMAIN}/admin/oauth/access_token`, {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.SHOPIFY_CLIENT_ID!, client_secret: env.SHOPIFY_CLIENT_SECRET! }),
+    });
+    if (!res.ok) throw new Error(`Shopify sign-in failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    return { token: ((await res.json()) as any).access_token as string };
+  });
+  return t.token;
+}
+
+async function shopifyGql(env: Env, query: string, variables: Record<string, unknown> = {}) {
+  try {
+    const res = await fetch(`https://${env.SHOPIFY_STORE_DOMAIN}/admin/api/${env.SHOPIFY_API_VERSION || '2026-07'}/graphql.json`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': await shopifyToken(env) },
+      body: JSON.stringify({ query, variables }),
+    });
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok || j.errors) throw new Error('Shopify: ' + JSON.stringify(j.errors || res.status).slice(0, 300));
+    await markSync(env, 'shopify');
+    return j.data;
+  } catch (e: any) { await markSync(env, 'shopify', e.message); throw e; }
+}
+
+const storeHandle = (env: Env) => (env.SHOPIFY_STORE_DOMAIN || '').replace('.myshopify.com', '');
+const orderLink = (env: Env, gid: string) => `https://admin.shopify.com/store/${storeHandle(env)}/orders/${gid.split('/').pop()}`;
+
+interface Line { title: string; sku: string | null; qty: number; gross: number; net: number }
+interface Order { id: string; name: string; createdAt: string; total: number; gross: number; discounts: number; refunds: number; currency: string;
+  financial: string; fulfilment: string; customer: string; lines: Line[] }
+
+async function fetchOrders(env: Env, since: Date, until: Date) {
+  const q = `query($q: String!, $after: String) {
+    orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id name createdAt cancelledAt test displayFinancialStatus displayFulfillmentStatus
+        currentTotalPriceSet { shopMoney { amount currencyCode } }
+        totalDiscountsSet { shopMoney { amount } }
+        totalRefundedSet { shopMoney { amount } }
+        customer { displayName }
+        lineItems(first: 15) { nodes { title sku quantity originalTotalSet { shopMoney { amount } } discountedTotalSet { shopMoney { amount } } } } } } }`;
+  const orders: Order[] = [];
+  let after: string | null = null, pages = 0, truncated = false;
+  do {
+    const d: any = await shopifyGql(env, q, { q: `created_at:>='${since.toISOString()}' AND created_at:<'${until.toISOString()}'`, after });
+    for (const o of d.orders.nodes) {
+      if (o.test || o.cancelledAt) continue;
+      const lines: Line[] = o.lineItems.nodes.map((l: any) => ({ title: l.title, sku: l.sku, qty: l.quantity, gross: +l.originalTotalSet.shopMoney.amount, net: +l.discountedTotalSet.shopMoney.amount }));
+      orders.push({
+        id: o.id, name: o.name, createdAt: o.createdAt, currency: o.currentTotalPriceSet.shopMoney.currencyCode,
+        total: +o.currentTotalPriceSet.shopMoney.amount, discounts: +o.totalDiscountsSet.shopMoney.amount, refunds: +o.totalRefundedSet.shopMoney.amount,
+        gross: lines.reduce((a, l) => a + l.gross, 0), financial: o.displayFinancialStatus, fulfilment: o.displayFulfillmentStatus,
+        customer: o.customer?.displayName || 'Guest', lines,
+      });
+    }
+    after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
+    if (++pages >= 40 && after) { truncated = true; break; }
+  } while (after);
+  return { orders, truncated };
+}
+
+function totals(orders: Order[]) {
+  const gross = orders.reduce((a, o) => a + o.gross, 0), discounts = orders.reduce((a, o) => a + o.discounts, 0), refunds = orders.reduce((a, o) => a + o.refunds, 0);
+  const total = orders.reduce((a, o) => a + o.total, 0);
+  return { totalSales: r2(total), grossSales: r2(gross), discounts: r2(discounts), refunds: r2(refunds), netSales: r2(gross - discounts - refunds),
+    orders: orders.length, aov: orders.length ? r2(total / orders.length) : 0, units: orders.reduce((a, o) => a + o.lines.reduce((b, l) => b + l.qty, 0), 0) };
+}
+
+export async function salesSummary(env: Env, range: Range, from?: string, to?: string, force = false) {
+  if (!shopifyConfigured(env)) return notConnected('Shopify');
+  const { start, end, prevStart, prevEnd, bucket } = rangeBounds(range, from, to);
+  return cached(env, `shopify:sales:${range}:${from || ''}:${to || ''}`, range === 'today' ? 300 : 900, async () => {
+    const [{ orders, truncated }, prev] = await Promise.all([fetchOrders(env, start, end), fetchOrders(env, prevStart, prevEnd)]);
+    const labels = bucketLabels(start, end, bucket);
+    const series = labels.map(() => 0), previous = labels.map(() => 0);
+    for (const o of orders) { const i = bucketIndex(new Date(o.createdAt).getTime(), start, bucket); if (i >= 0 && i < series.length) series[i] += o.total; }
+    for (const o of prev.orders) { const i = bucketIndex(new Date(o.createdAt).getTime() - prevStart.getTime() + start.getTime(), start, bucket); if (i >= 0 && i < previous.length) previous[i] += o.total; }
+    const byProduct: Record<string, { title: string; sku: string | null; units: number; revenue: number; series: number[] }> = {};
+    for (const o of orders) for (const l of o.lines) {
+      const p = (byProduct[l.title] ||= { title: l.title, sku: l.sku, units: 0, revenue: 0, series: labels.map(() => 0) });
+      p.units += l.qty; p.revenue += l.net;
+      const i = bucketIndex(new Date(o.createdAt).getTime(), start, bucket); if (i >= 0 && i < p.series.length) p.series[i] += l.net;
+    }
+    return {
+      connected: true, truncated: truncated || prev.truncated, range, from: start.toISOString(), to: end.toISOString(),
+      currency: orders[0]?.currency || 'GBP', bucket, labels, series: series.map(r2), previous: previous.map(r2),
+      current: totals(orders), prior: totals(prev.orders),
+      products: Object.values(byProduct).sort((a, b) => b.revenue - a.revenue).map(p => ({ ...p, revenue: r2(p.revenue), series: p.series.map(r2) })),
+      orders: orders.slice(0, 25).map(o => ({ id: o.id, name: o.name, createdAt: o.createdAt, total: o.total, customer: o.customer,
+        financial: o.financial, fulfilment: o.fulfilment, items: o.lines.reduce((a, l) => a + l.qty, 0), link: orderLink(env, o.id) })),
+    };
+  }, force);
+}
+
+export async function inventory(env: Env, force = false) {
+  if (!shopifyConfigured(env)) return notConnected('Shopify');
+  const settings = await getSetting(env, 'restock', { lowStockUnits: 50, leadTimeDays: 60 });
+  const { results } = await env.DB.prepare("SELECT data FROM records WHERE collection = 'products' AND archived = 0").all<{ data: string }>();
+  const points: Record<string, number> = {};
+  for (const r of results) { const d = JSON.parse(r.data); if (d.sku && d.reorder_point != null) points[d.sku] = Number(d.reorder_point); }
+  const data = await cached(env, 'shopify:inventory', 900, async () => {
+    const d: any = await shopifyGql(env, `{ products(first: 100, query: "status:active") { nodes { id title totalInventory
+      featuredMedia { preview { image { url } } }
+      variants(first: 20) { nodes { title sku inventoryQuantity } } } } }`);
+    const since = new Date(Date.now() - 30 * DAY);
+    const { orders } = await fetchOrders(env, since, new Date());
+    const sold: Record<string, number> = {};
+    for (const o of orders) for (const l of o.lines) { sold[l.sku || l.title] = (sold[l.sku || l.title] || 0) + l.qty; }
+    return { connected: true, products: d.products.nodes.map((p: any) => ({
+      id: p.id, title: p.title, image: p.featuredMedia?.preview?.image?.url || null, link: `https://admin.shopify.com/store/${storeHandle(env)}/products/${p.id.split('/').pop()}`,
+      variants: p.variants.nodes.map((v: any) => ({ title: v.title, sku: v.sku, stock: v.inventoryQuantity ?? 0, sold30: sold[v.sku] || 0 })),
+      soldByTitle: sold[p.title] || 0,
+    })) };
+  }, force);
+  const rows = data.products.map((p: any) => {
+    const variants = p.variants.map((v: any) => {
+      const sold30 = v.sold30 || (p.variants.length === 1 ? p.soldByTitle : 0);
+      const perDay = sold30 / 30, daysLeft = perDay > 0 ? Math.round(v.stock / perDay) : null;
+      const point = v.sku && points[v.sku] != null ? points[v.sku] : settings.lowStockUnits;
+      const state = v.stock <= 0 ? 'out' : (daysLeft !== null && daysLeft <= settings.leadTimeDays) || v.stock <= point ? 'reorder' : 'ok';
+      return { ...v, sold30, perDay: Math.round(perDay * 10) / 10, daysLeft, reorderPoint: point, state,
+        runsOut: daysLeft !== null ? new Date(Date.now() + daysLeft * DAY).toISOString().slice(0, 10) : null };
+    });
+    const worst = variants.some((v: any) => v.state === 'out') ? 'out' : variants.some((v: any) => v.state === 'reorder') ? 'reorder' : 'ok';
+    return { id: p.id, title: p.title, image: p.image, link: p.link, stock: variants.reduce((a: number, v: any) => a + v.stock, 0), variants, state: worst };
+  });
+  const order: any = { out: 0, reorder: 1, ok: 2 };
+  rows.sort((a: any, b: any) => order[a.state] - order[b.state]);
+  return { connected: true, settings, products: rows, needsAction: rows.filter((r: any) => r.state !== 'ok').length, _cachedAt: (data as any)._cachedAt };
+}
+
+export async function shopifyOrderSearch(env: Env, q: string) {
+  if (!shopifyConfigured(env)) return [];
+  const d: any = await shopifyGql(env, `query($q: String!) { orders(first: 5, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { id name createdAt customer { displayName } currentTotalPriceSet { shopMoney { amount currencyCode } } } } }`,
+    { q: q.replace(/^#/, '') });
+  return d.orders.nodes.map((o: any) => ({ id: o.id, name: o.name, sub: `${o.customer?.displayName || 'Guest'} · ${new Date(o.createdAt).toLocaleDateString('en-GB')}`, link: orderLink(env, o.id) }));
+}
+
+// ═════════════════════════════ klaviyo ═════════════════════════════
+export const klaviyoConfigured = (env: Env) => !!env.KLAVIYO_PRIVATE_KEY;
+
+async function kfetch(env: Env, path: string, body?: unknown) {
+  try {
+    const res = await fetch('https://a.klaviyo.com/api' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Klaviyo-API-Key ${env.KLAVIYO_PRIVATE_KEY}`, revision: env.KLAVIYO_REVISION || '2025-07-15', accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const j: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error('Klaviyo: ' + (j.errors?.[0]?.detail || res.status));
+    await markSync(env, 'klaviyo');
+    return j;
+  } catch (e: any) { await markSync(env, 'klaviyo', e.message); throw e; }
+}
+
+async function placedOrderMetric(env: Env) {
+  const r = await cached(env, 'klaviyo:metric', 86400, async () => {
+    let url: string | null = '/metrics/';
+    while (url) {
+      const j: any = await kfetch(env, url);
+      const m = j.data.find((x: any) => x.attributes.name === 'Placed Order');
+      if (m) return { id: m.id as string };
+      url = j.links?.next ? j.links.next.replace('https://a.klaviyo.com/api', '') : null;
+    }
+    return { id: '' };
+  });
+  return r.id;
+}
+
+const KSTATS = ['recipients', 'delivered', 'open_rate', 'click_rate', 'conversion_rate', 'conversions', 'conversion_value', 'unsubscribe_rate'];
+
+export async function klaviyoSummary(env: Env, force = false) {
+  if (!klaviyoConfigured(env)) return notConnected('Klaviyo');
+  return cached(env, 'klaviyo:summary', 3 * 3600, async () => {
+    const metric = await placedOrderMetric(env);
+    const list = (ch: string) => kfetch(env, `/campaigns/?filter=${encodeURIComponent(`equals(messages.channel,'${ch}')`)}&sort=-scheduled_at`);
+    const [emailC, smsC] = await Promise.all([list('email'), list('sms').catch(() => ({ data: [] }))]);
+    const all = [...emailC.data.map((c: any) => ({ ...c, channel: 'email' })), ...smsC.data.map((c: any) => ({ ...c, channel: 'sms' }))];
+    const stats: Record<string, any> = {}; let flows: any[] = []; let reportError: string | null = null;
+    if (!metric) reportError = 'No "Placed Order" metric in Klaviyo yet, so revenue and conversion stats can’t be calculated.';
+    else {
+      try {
+        const rep: any = await kfetch(env, '/campaign-values-reports/', { data: { type: 'campaign-values-report', attributes: { statistics: KSTATS, timeframe: { key: 'last_90_days' }, conversion_metric_id: metric } } });
+        for (const r of rep.data.attributes.results) stats[r.groupings.campaign_id] = r.statistics;
+        const fr: any = await kfetch(env, '/flow-values-reports/', { data: { type: 'flow-values-report', attributes: { statistics: KSTATS, timeframe: { key: 'last_90_days' }, conversion_metric_id: metric } } });
+        const fl: any = await kfetch(env, '/flows/');
+        const names: Record<string, string> = Object.fromEntries(fl.data.map((f: any) => [f.id, f.attributes.name]));
+        const agg: Record<string, any> = {};
+        for (const r of fr.data.attributes.results) {
+          const s = r.statistics, a = (agg[r.groupings.flow_id] ||= { id: r.groupings.flow_id, name: names[r.groupings.flow_id] || 'Flow', recipients: 0, revenue: 0, conversions: 0, o: 0, c: 0, u: 0 });
+          a.recipients += s.recipients || 0; a.revenue += s.conversion_value || 0; a.conversions += s.conversions || 0;
+          a.o += (s.open_rate || 0) * (s.recipients || 0); a.c += (s.click_rate || 0) * (s.recipients || 0); a.u += (s.unsubscribe_rate || 0) * (s.recipients || 0);
+        }
+        flows = Object.values(agg).map((a: any) => ({ id: a.id, name: a.name, recipients: a.recipients, revenue: r2(a.revenue), conversions: a.conversions,
+          open_rate: a.recipients ? a.o / a.recipients : null, click_rate: a.recipients ? a.c / a.recipients : null,
+          conversion_rate: a.recipients ? a.conversions / a.recipients : null, unsubscribe_rate: a.recipients ? a.u / a.recipients : null }))
+          .sort((a, b) => b.revenue - a.revenue);
+      } catch (e: any) { reportError = e.message; }
+    }
+    const campaigns = all.map((c: any) => ({ id: c.id, name: c.attributes.name, status: c.attributes.status, channel: c.channel,
+      sendTime: c.attributes.send_time || c.attributes.scheduled_at, ...(stats[c.id] || {}) }))
+      .sort((a, b) => String(b.sendTime || '').localeCompare(String(a.sendTime || ''))).slice(0, 30);
+    const sent = campaigns.filter((c: any) => c.recipients);
+    const w = (k: string, ch: string) => { const s = sent.filter((c: any) => c.channel === ch); const r = s.reduce((a: number, c: any) => a + c.recipients, 0);
+      return r ? s.reduce((a: number, c: any) => a + (c[k] || 0) * c.recipients, 0) / r : null; };
+    return {
+      connected: true, campaigns, flows, reportError,
+      totals: {
+        campaignRevenue: r2(sent.reduce((a: number, c: any) => a + (c.conversion_value || 0), 0)), flowRevenue: r2(flows.reduce((a, f) => a + f.revenue, 0)),
+        email: { open: w('open_rate', 'email'), click: w('click_rate', 'email'), conversion: w('conversion_rate', 'email'), unsub: w('unsubscribe_rate', 'email') },
+        sms: { click: w('click_rate', 'sms'), conversion: w('conversion_rate', 'sms'), unsub: w('unsubscribe_rate', 'sms') },
+        sends: sent.length,
+      },
+    };
+  }, force);
+}
+
+// ═════════════════════════════ google calendar ═════════════════════════════
+export const googleConfigured = (env: Env) => !!env.GOOGLE_CLIENT_ID && !!env.GOOGLE_CLIENT_SECRET;
+
+export async function googleAccess(env: Env, userId: string): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT * FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(userId).first<any>();
+  if (!row) return null;
+  if (row.access_token && row.expires_at > Date.now() / 1000 + 60) return row.access_token;
+  if (!row.refresh_token) return null;
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, refresh_token: row.refresh_token, grant_type: 'refresh_token' }),
+  });
+  const j: any = await res.json();
+  if (!res.ok) {
+    await markSync(env, 'google', j.error_description || j.error || 'token refresh failed');
+    if (j.error === 'invalid_grant') await env.DB.prepare("DELETE FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(userId).run();
+    return null;
+  }
+  await env.DB.prepare("UPDATE oauth_tokens SET access_token = ?, expires_at = ? WHERE user_id = ? AND provider = 'google'")
+    .bind(j.access_token, Math.floor(Date.now() / 1000) + j.expires_in, userId).run();
+  return j.access_token;
+}
+
+export async function calendarEvents(env: Env, userId: string, from: string, to: string) {
+  if (!googleConfigured(env)) return { connected: false, available: false, events: [] as any[] };
+  const token = await googleAccess(env, userId);
+  if (!token) return { connected: false, available: true, events: [] as any[] };
+  const url = 'https://www.googleapis.com/calendar/v3/calendars/primary/events?' + new URLSearchParams({
+    timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '250' });
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const j: any = await res.json();
+  if (!res.ok) { await markSync(env, 'google', j.error?.message || 'Calendar error'); return { connected: true, available: true, error: j.error?.message || 'Calendar error', events: [] as any[] }; }
+  await markSync(env, 'google');
+  return {
+    connected: true, available: true,
+    events: (j.items || []).filter((e: any) => e.status !== 'cancelled').map((e: any) => ({
+      id: e.id, title: e.summary || '(no title)', start: e.start?.dateTime || e.start?.date, end: e.end?.dateTime || e.end?.date,
+      allDay: !e.start?.dateTime, link: e.htmlLink, meet: e.hangoutLink || null, location: e.location || null,
+    })),
+  };
+}
+
+export async function createCalendarEvent(env: Env, userId: string, ev: { title: string; start: string; end?: string; allDay?: boolean; location?: string; description?: string }) {
+  const token = await googleAccess(env, userId);
+  if (!token) throw new Error('Connect Google Calendar in Settings first.');
+  const body: any = { summary: ev.title, location: ev.location, description: ev.description };
+  if (ev.allDay) { const d = ev.start.slice(0, 10); const n = new Date(d + 'T00:00:00Z'); n.setUTCDate(n.getUTCDate() + 1); body.start = { date: d }; body.end = { date: n.toISOString().slice(0, 10) }; }
+  else { body.start = { dateTime: ev.start, timeZone: TZ }; body.end = { dateTime: ev.end || new Date(new Date(ev.start).getTime() + 3600000).toISOString(), timeZone: TZ }; }
+  const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j: any = await res.json();
+  if (!res.ok) {
+    const msg = j.error?.message || 'Could not create the event';
+    throw new Error(/insufficient/i.test(msg) ? 'Google needs permission to add events. Reconnect Google Calendar in Settings.' : msg);
+  }
+  return { id: j.id, link: j.htmlLink };
+}
+
+// ═════════════════════════════ connection tests ═════════════════════════════
+export async function testIntegration(env: Env, provider: string, userId: string) {
+  if (provider === 'shopify') {
+    if (!shopifyConfigured(env)) throw new Error('Shopify keys are not set.');
+    const d: any = await shopifyGql(env, '{ shop { name currencyCode } }');
+    return `Connected to ${d.shop.name} (${d.shop.currencyCode}).`;
+  }
+  if (provider === 'klaviyo') {
+    if (!klaviyoConfigured(env)) throw new Error('The Klaviyo key is not set.');
+    const j: any = await kfetch(env, '/accounts/');
+    return `Connected to ${j.data?.[0]?.attributes?.contact_information?.organization_name || 'your Klaviyo account'}.`;
+  }
+  if (provider === 'google') {
+    if (!googleConfigured(env)) throw new Error('Google keys are not set.');
+    const t = await googleAccess(env, userId);
+    if (!t) throw new Error('Google is set up, but your calendar isn’t connected. Use Settings > Profile > connect.');
+    const r = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', { headers: { Authorization: `Bearer ${t}` } });
+    if (!r.ok) { const m = 'Google Calendar refused the request (' + r.status + ')'; await markSync(env, 'google', m); throw new Error(m); }
+    await markSync(env, 'google');
+    return 'Your Google Calendar is connected.';
+  }
+  throw new Error('Unknown integration');
+}

@@ -1,0 +1,181 @@
+import { StrictMode, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import '@fontsource/montserrat/400.css';
+import '@fontsource/montserrat/500.css';
+import '@fontsource/montserrat/600.css';
+import '@fontsource/montserrat/700.css';
+import '@fontsource/cormorant-garamond/500.css';
+import '@fontsource/cormorant-garamond/500-italic.css';
+import '@fontsource/cormorant-garamond/600.css';
+import './styles.css';
+import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
+import { ago, api, useSession, SessionProvider } from './lib';
+import { ActionsProvider, useActions } from './actions';
+import { Avatar, I } from './ui';
+import { Login, Setup, Invite } from './pages/Auth';
+import Overview from './pages/Overview';
+import Marketing from './pages/Marketing';
+import Commerce from './pages/Commerce';
+import Products from './pages/Products';
+import Planner from './pages/Planner';
+import Finance from './pages/Finance';
+import Settings from './pages/Settings';
+
+const ICON: Record<string, ReactNode> = { overview: I.overview, marketing: I.marketing, commerce: I.commerce, products: I.products, planner: I.planner, finance: I.finance };
+
+function Search({ onClose }: { onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const [res, setRes] = useState<any[]>([]);
+  const [sel, setSel] = useState(0);
+  const { open } = useActions();
+  useEffect(() => {
+    if (q.trim().length < 2) { setRes([]); return; }
+    const t = setTimeout(() => api(`/search?q=${encodeURIComponent(q)}`).then(r => { setRes(r); setSel(0); }).catch(() => {}), 180);
+    return () => clearTimeout(t);
+  }, [q]);
+  const go = (r: any) => { onClose(); if (r.kind === 'order') window.open(r.link, '_blank', 'noopener'); else open(r.collection, r.id); };
+  return <div className="modal-scrim" onClick={onClose}><div className="modal" onClick={e => e.stopPropagation()}>
+    <input className="search-input" autoFocus placeholder="Search products, tasks, campaigns, content, manufacturers, documents, orders…" value={q} onChange={e => setQ(e.target.value)}
+      onKeyDown={e => { if (e.key === 'ArrowDown') { e.preventDefault(); setSel(s => Math.min(res.length - 1, s + 1)); } if (e.key === 'ArrowUp') { e.preventDefault(); setSel(s => Math.max(0, s - 1)); } if (e.key === 'Enter' && res[sel]) go(res[sel]); if (e.key === 'Escape') onClose(); }} />
+    <div className="results">
+      {q.trim().length < 2 ? <p className="small muted" style={{ padding: '6px 12px' }}>Type at least two letters. Shopify order numbers work too.</p>
+        : !res.length ? <p className="small muted" style={{ padding: '6px 12px' }}>Nothing found for “{q}”.</p>
+        : res.map((r, i) => <div key={(r.id || r.title) + i} className={'result' + (i === sel ? ' on' : '')} onMouseEnter={() => setSel(i)} onClick={() => go(r)}>
+          <span className="badge" style={{ minWidth: 86, justifyContent: 'center' }}>{r.label}</span>
+          <span style={{ flex: 1, minWidth: 0 }}><b>{r.title}</b>{r.sub && <span className="muted small"> · {r.sub}</span>}</span>
+          {r.kind === 'order' && I.ext}
+        </div>)}
+    </div>
+  </div></div>;
+}
+
+function Bell() {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<{ items: any[]; unread: number }>({ items: [], unread: 0 });
+  const { open: openRec, version } = useActions();
+  const nav = useNavigate();
+  const load = () => api('/notifications').then(setData).catch(() => {});
+  useEffect(() => { load(); const t = setInterval(load, 5 * 60000); return () => clearInterval(t); }, [version]);
+  const toggle = async () => { setOpen(o => !o); if (!open && data.items.some(i => i.stored && !i.read)) { await api('/notifications/read', { method: 'POST' }); } };
+  return <div style={{ position: 'relative' }}>
+    <button className="icon-btn" onClick={toggle} aria-label="Notifications">{I.bell}{data.unread > 0 && <span className="dot-count">{data.unread > 9 ? '9+' : data.unread}</span>}</button>
+    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => { setOpen(false); load(); }} />
+      <div className="pop menu" style={{ right: 0, top: 40, width: 'min(360px, 88vw)', maxHeight: 440, overflowY: 'auto' }}>
+        <div className="row" style={{ padding: '6px 10px 8px' }}><h3>Notifications</h3><span className="spacer" /><Link className="small" to="/settings?tab=profile" onClick={() => setOpen(false)}>Preferences</Link></div>
+        {!data.items.length ? <p className="small muted" style={{ padding: '4px 10px 10px' }}>All quiet. Nothing needs you right now.</p> :
+          data.items.map(n => <button key={n.key} onClick={() => { setOpen(false); if (n.collection && n.record_id) openRec(n.collection, n.record_id); else if (n.link) nav(n.link); }}
+            style={{ alignItems: 'flex-start' }}>
+            <span className="swatch" style={{ marginTop: 6, background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--gold)' : 'var(--powder)' }} />
+            <span style={{ flex: 1 }}><span style={{ display: 'block', fontWeight: n.read ? 500 : 600 }}>{n.title}</span>{n.at && <span className="tiny muted">{n.kind === 'assigned' ? ago(n.at) : ''}</span>}</span>
+          </button>)}
+      </div></>}
+  </div>;
+}
+
+function NewMenu() {
+  const [open, setOpen] = useState(false);
+  const { create, newEvent } = useActions();
+  const { can, me } = useSession();
+  const items = [
+    { label: 'Task', s: 'planner', go: () => create('tasks', { status: 'not started', assignee: me.user.id }) },
+    { label: 'Project', s: 'planner', go: () => create('projects', { status: 'active', owner: me.user.id }) },
+    { label: 'Campaign', s: 'marketing', go: () => create('campaigns', { status: 'planning', make_tasks: true }) },
+    { label: 'Social post', s: 'marketing', go: () => create('posts', { status: 'idea', platform: ['instagram'] }) },
+    { label: 'Product', s: 'products', go: () => create('products', { status: 'concept' }) },
+    { label: 'Expense', s: 'finance', go: () => create('expenses', { date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }) },
+    ...(me.calendarCanWrite ? [{ label: 'Calendar event', s: 'planner', go: () => newEvent() }] : []),
+  ].filter(i => can(i.s, 'create'));
+  if (!items.length) return null;
+  return <div style={{ position: 'relative' }}>
+    <button className="btn sm" onClick={() => setOpen(o => !o)}>{I.plus}<span className="desk-only">New</span></button>
+    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => setOpen(false)} />
+      <div className="pop menu" style={{ right: 0, top: 36 }}>{items.map(i => <button key={i.label} onClick={() => { setOpen(false); i.go(); }}>{i.label}</button>)}</div></>}
+  </div>;
+}
+
+function ProfileMenu() {
+  const { me } = useSession();
+  const [open, setOpen] = useState(false);
+  const logout = async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/login'; };
+  return <div style={{ position: 'relative' }}>
+    <button className="icon-btn" style={{ width: 'auto', padding: 2 }} onClick={() => setOpen(o => !o)} aria-label="Profile and settings"><Avatar name={me.user.name || me.user.email} src={me.user.avatar} /></button>
+    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => setOpen(false)} />
+      <div className="pop menu" style={{ right: 0, top: 40 }} onClick={() => setOpen(false)}>
+        <div style={{ padding: '6px 10px 10px', borderBottom: '1px solid var(--line-2)', marginBottom: 4 }}><b>{me.user.name || me.user.email}</b><div className="tiny muted">{ROLE_LABEL[me.user.role as Role]}</div></div>
+        <Link to="/settings?tab=profile">{I.settings} Settings</Link>
+        {me.perms.manageUsers && <Link to="/settings?tab=people">{I.settings} People + permissions</Link>}
+        <button onClick={logout}>{I.logout} Sign out</button>
+      </div></>}
+  </div>;
+}
+
+function Shell({ children }: { children: ReactNode }) {
+  const { me } = useSession();
+  const [nav, setNav] = useState(false);
+  const [search, setSearch] = useState(false);
+  const loc = useLocation(); const go = useNavigate();
+  useEffect(() => setNav(false), [loc.pathname]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearch(true); } };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, []);
+  const landed = useRef(false);
+  useEffect(() => {
+    if (landed.current) return; landed.current = true;
+    const home = me.user.settings?.home;
+    let seen = false; try { seen = !!sessionStorage.getItem('asani:landed'); sessionStorage.setItem('asani:landed', '1'); } catch { /* ignore */ }
+    if (home && home !== '/' && loc.pathname === '/' && !seen) go(home, { replace: true });
+  }, []);
+  const sections = SECTIONS.filter(s => me.access[s.key]?.includes('view'));
+  return <div className="shell">
+    {nav && <div className="scrim" onClick={() => setNav(false)} />}
+    <nav className={'side' + (nav ? ' open' : '')} aria-label="Main">
+      <Link to="/" className="brand"><img src="/brand/logo-gold.png" alt="Aṣani" /><span>Headquarters</span></Link>
+      <div className="nav">{sections.map(s => <NavLink key={s.key} to={s.path} end={s.path === '/'}>{ICON[s.key]}{s.label}</NavLink>)}</div>
+      <div className="foot"><NavLink to="/settings" className="row nowrap small soft" style={{ textDecoration: 'none' }}>{I.settings} Settings</NavLink></div>
+    </nav>
+    <div className="main">
+      <header className="topbar">
+        <button className="icon-btn mob-only" onClick={() => setNav(true)} aria-label="Menu">{I.menu}</button>
+        <button className="search-trigger" onClick={() => setSearch(true)}>{I.search}<span>Search</span><kbd>⌘K</kbd></button>
+        <span className="spacer" />
+        <NewMenu /><Bell /><ProfileMenu />
+      </header>
+      <div className="content">{children}</div>
+    </div>
+    {search && <Search onClose={() => setSearch(false)} />}
+  </div>;
+}
+
+function Guard({ section, children }: { section: string; children: ReactNode }) {
+  const { me } = useSession();
+  if (!me.access[section]?.includes('view')) return <div className="card"><div className="display" style={{ fontSize: 26 }}>Not part of your space yet</div><p className="soft">Ask an admin to add this section to your team.</p></div>;
+  return <>{children}</>;
+}
+
+function App() {
+  return <SessionProvider fallback={<div className="auth" style={{ display: 'grid', placeItems: 'center', gridTemplateColumns: '1fr' }}><img src="/brand/logo-gold.png" alt="Aṣani" style={{ width: 160, opacity: .7 }} /></div>}>
+    <ActionsProvider>
+      <Shell>
+        <Routes>
+          <Route path="/" element={<Overview />} />
+          <Route path="/marketing" element={<Guard section="marketing"><Marketing /></Guard>} />
+          <Route path="/commerce" element={<Guard section="commerce"><Commerce /></Guard>} />
+          <Route path="/products" element={<Guard section="products"><Products /></Guard>} />
+          <Route path="/planner" element={<Guard section="planner"><Planner /></Guard>} />
+          <Route path="/finance" element={<Guard section="finance"><Finance /></Guard>} />
+          <Route path="/settings" element={<Settings />} />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </Shell>
+    </ActionsProvider>
+  </SessionProvider>;
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><Routes>
+  <Route path="/login" element={<Login />} />
+  <Route path="/setup" element={<Setup />} />
+  <Route path="/invite/:token" element={<Invite />} />
+  <Route path="/*" element={<App />} />
+</Routes></BrowserRouter></StrictMode>);

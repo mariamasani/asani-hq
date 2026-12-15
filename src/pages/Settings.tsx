@@ -1,0 +1,288 @@
+import { Fragment, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
+import { api, ago, download, fmtDate, toCsv, useApi, useSession } from '../lib';
+import { Avatar, Drawer, Empty, I, Status, Tabs } from '../ui';
+
+export default function Settings() {
+  const { me } = useSession();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') || 'profile';
+  const tabs = [{ key: 'profile', label: 'Profile' },
+    ...(me.perms.manageUsers ? [{ key: 'people', label: 'People' }, { key: 'teams', label: 'Teams' }, { key: 'permissions', label: 'Roles & permissions' },
+      { key: 'activity', label: 'Activity log' }, { key: 'integrations', label: 'Integrations' }, { key: 'workspace', label: 'Workspace' }] : [])];
+  return <>
+    <div className="page-head"><div><div className="eyebrow">Settings</div><h1>Settings</h1></div></div>
+    <Tabs value={tab} onChange={t => setParams({ tab: t })} items={tabs} />
+    {tab === 'profile' && <Profile />}
+    {me.perms.manageUsers && tab === 'people' && <People />}
+    {me.perms.manageUsers && tab === 'teams' && <Teams />}
+    {me.perms.manageUsers && tab === 'permissions' && <Permissions />}
+    {me.perms.manageUsers && tab === 'activity' && <Activity />}
+    {me.perms.manageUsers && tab === 'integrations' && <Integrations />}
+    {me.perms.manageUsers && tab === 'workspace' && <Workspace />}
+  </>;
+}
+
+// ── profile ──
+const NOTIFY = [['assigned', 'Someone assigns me something'], ['due', 'My tasks are due or overdue'], ['compliance', 'Compliance documents are missing or due for review'],
+  ['stock', 'Stock needs reordering'], ['integrations', 'An integration stops syncing (admins)']];
+function Profile() {
+  const { me, refresh, toast } = useSession();
+  const u = me.user, s = u.settings || {};
+  const [p, setP] = useState({ name: u.name, title: u.title });
+  const [prefs, setPrefs] = useState({ home: s.home || '/', plannerView: s.plannerView || 'week', density: s.density || 'comfortable', adobeKit: s.adobeKit || '' });
+  const [notify, setNotify] = useState<Record<string, boolean>>({ assigned: true, due: true, compliance: true, stock: true, integrations: true, ...(s.notify || {}) });
+  const [pw, setPw] = useState({ current: '', next: '' });
+  const [err, setErr] = useState<string | null>(null);
+  const sessions = useApi<any[]>('/me/sessions');
+  const save = async () => { await api('/me', { method: 'PATCH', body: { ...p, settings: { ...prefs, notify } } }); try { prefs.adobeKit ? localStorage.setItem('asani:kit', prefs.adobeKit) : localStorage.removeItem('asani:kit'); } catch { /* ok */ } await refresh(); toast('Saved'); };
+  const avatar = async (f: File) => { const fd = new FormData(); fd.append('file', f); try { await api('/me/avatar', { form: fd }); await refresh(); toast('Photo updated'); } catch (e: any) { toast(e.message); } };
+  const changePw = async () => { setErr(null); try { await api('/me/password', { body: pw }); setPw({ current: '', next: '' }); toast('Password changed. Other devices are signed out.'); } catch (e: any) { setErr(e.message); } };
+  return <div className="grid g2 top">
+    <div className="stack" style={{ gap: 16 }}>
+      <div className="card"><div className="card-head"><h2>Profile</h2></div>
+        <div className="row" style={{ marginBottom: 16 }}><Avatar lg name={u.name || u.email} src={u.avatar} /><label className="btn ghost sm">Change photo<input hidden type="file" accept="image/*" onChange={e => e.target.files?.[0] && avatar(e.target.files[0])} /></label></div>
+        <div className="form-grid">
+          <label className="field">Name<input className="input" value={p.name} onChange={e => setP({ ...p, name: e.target.value })} /></label>
+          <label className="field">Job title<input className="input" value={p.title} onChange={e => setP({ ...p, title: e.target.value })} placeholder="Founder" /></label>
+          <label className="field wide">Email<input className="input" value={u.email} disabled /></label>
+        </div>
+        <div className="row" style={{ marginTop: 14, gap: 6 }}><span className="badge ink">{ROLE_LABEL[u.role as Role]}</span>{me.teams.map(t => <span key={t.id} className="badge">{t.name}</span>)}</div>
+      </div>
+      <div className="card"><div className="card-head"><h2>Display</h2></div>
+        <div className="form-grid">
+          <label className="field">Open Aṣani HQ on<select className="select input" value={prefs.home} onChange={e => setPrefs({ ...prefs, home: e.target.value })}>
+            {SECTIONS.filter(x => me.access[x.key]?.includes('view')).map(x => <option key={x.key} value={x.path}>{x.label}</option>)}</select></label>
+          <label className="field">Planner opens in<select className="select input" value={prefs.plannerView} onChange={e => setPrefs({ ...prefs, plannerView: e.target.value })}>
+            {['day', 'week', 'month', 'agenda'].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)} view</option>)}</select></label>
+          <label className="field">Spacing<select className="select input" value={prefs.density} onChange={e => setPrefs({ ...prefs, density: e.target.value })}><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label>
+          <label className="field">Adobe Fonts kit ID<input className="input" value={prefs.adobeKit} placeholder="optional" onChange={e => setPrefs({ ...prefs, adobeKit: e.target.value })} /><span className="help">Loads licensed brand fonts from Adobe.</span></label>
+        </div></div>
+      <div className="card"><div className="card-head"><h2>Notifications</h2></div>
+        <p className="small muted" style={{ marginTop: 0 }}>What appears under the bell.</p>
+        <div className="stack">{NOTIFY.map(([k, l]) => <label key={k} className="check"><input type="checkbox" checked={notify[k] !== false} onChange={e => setNotify({ ...notify, [k]: e.target.checked })} />{l}</label>)}</div>
+      </div>
+      <div><button className="btn" onClick={save}>Save profile + preferences</button></div>
+    </div>
+    <div className="stack" style={{ gap: 16 }}>
+      <div className="card"><div className="card-head"><h2>Google Calendar</h2></div>
+        {!me.googleAvailable ? <p className="small muted" style={{ margin: 0 }}>Google isn’t set up for Aṣani HQ yet. A super admin adds the keys (see the setup guide).</p>
+          : me.calendarConnected ? <div className="row"><span className="badge good">Connected</span><span className="small muted">{me.calendarCanWrite ? 'Meetings show in the Planner and you can add events.' : 'Read-only. Reconnect to add events.'}</span><span className="spacer" />
+            {!me.calendarCanWrite && <a className="btn sm" href="/api/auth/google?consent=1">Reconnect</a>}
+            <button className="btn ghost sm" onClick={async () => { await api('/me/google/disconnect', { method: 'POST' }); await refresh(); toast('Disconnected'); }}>Disconnect</button></div>
+          : <div className="row"><span className="small muted">See meetings next to tasks and add events from the Planner.</span><span className="spacer" /><a className="btn sm" href="/api/auth/google?consent=1">Connect</a></div>}
+      </div>
+      <div className="card"><div className="card-head"><h2>{u.has_password ? 'Change password' : 'Add a password'}</h2></div>
+        {err && <div className="error" style={{ marginBottom: 10 }}>{err}</div>}
+        <div className="form-grid">
+          {u.has_password && <label className="field">Current password<input className="input" type="password" autoComplete="current-password" value={pw.current} onChange={e => setPw({ ...pw, current: e.target.value })} /></label>}
+          <label className="field">New password<input className="input" type="password" autoComplete="new-password" value={pw.next} onChange={e => setPw({ ...pw, next: e.target.value })} /><span className="help">At least 10 characters.</span></label>
+        </div><button className="btn sm" style={{ marginTop: 12 }} onClick={changePw}>Update password</button></div>
+      <div className="card"><div className="card-head"><h2>Signed in on</h2><button className="btn ghost sm" onClick={async () => { await api('/me/sessions/revoke', { method: 'POST' }); sessions.reload(); toast('Signed out everywhere else'); }}>Sign out other devices</button></div>
+        {(sessions.data || []).map((x, i) => <div key={i} className="list-item"><div style={{ flex: 1 }}><b className="small">{device(x.ua)}</b><div className="tiny muted">{x.ip || 'Unknown IP'} · signed in {ago(x.created_at)}</div></div></div>)}</div>
+    </div>
+  </div>;
+}
+const device = (ua: string) => /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Browser';
+
+// ── people ──
+const assignable = (actor: string) => ROLES.filter(r => actor === 'super_admin' || roleLevel(r) < roleLevel(actor));
+function People() {
+  const { me, refresh, toast } = useSession();
+  const users = useApi<any[]>('/admin/users'), teams = useApi<any[]>('/admin/teams');
+  const [edit, setEdit] = useState<any | 'new' | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  return <div className="stack" style={{ gap: 14 }}>
+    <div className="row"><span className="small soft">Invite someone by email. They join with Google (same email) or set a password from their invite link.</span><span className="spacer" />
+      <button className="btn" onClick={() => setEdit('new')}>{I.plus} Invite someone</button></div>
+    {link && <div className="card" style={{ background: 'var(--powder-50)' }}><b>Invite link, valid for 7 days</b><p className="small" style={{ wordBreak: 'break-all' }}>{link}</p>
+      <div className="row"><button className="btn sm" onClick={() => { navigator.clipboard.writeText(link); toast('Copied'); }}>Copy link</button><button className="btn ghost sm" onClick={() => setLink(null)}>Done</button></div></div>}
+    <div className="card flush"><div className="table-wrap"><table className="t">
+      <thead><tr><th>Person</th><th>Role</th><th>Teams</th><th>Status</th><th>Last active</th></tr></thead>
+      <tbody>{(users.data || []).filter(u => !u.email.includes('#removed')).map(u => <tr key={u.id} className="click" onClick={() => setEdit(u)}>
+        <td><div className="row nowrap"><Avatar name={u.name || u.email} src={u.avatar} /><div><b>{u.name || '–'}</b><div className="tiny muted">{u.email}</div></div></div></td>
+        <td><span className={'badge ' + (u.role === 'super_admin' ? 'ink' : '')}>{ROLE_LABEL[u.role as Role]}</span></td>
+        <td>{u.teams.map((t: string) => <span key={t} className="badge" style={{ marginRight: 4 }}>{teams.data?.find(x => x.id === t)?.name}</span>)}</td>
+        <td><Status v={u.status} /></td><td className="small muted">{u.last_login_at ? ago(u.last_login_at) : 'Never'}</td></tr>)}</tbody></table></div></div>
+    {edit && <UserDrawer user={edit === 'new' ? null : edit} teams={teams.data || []} meId={me.user.id} actorRole={me.user.role}
+      onClose={() => setEdit(null)} onDone={(l?: string) => { users.reload(); refresh(); if (l) setLink(l); }} />}
+  </div>;
+}
+
+function UserDrawer({ user, teams, meId, actorRole, onClose, onDone }: any) {
+  const { toast } = useSession();
+  const [f, setF] = useState({ email: user?.email || '', name: user?.name || '', title: user?.title || '', role: user?.role || 'editor', teams: user?.teams || [], status: user?.status || 'invited' });
+  const [err, setErr] = useState<string | null>(null);
+  const self = user?.id === meId; const roles = assignable(actorRole);
+  const save = async () => {
+    setErr(null);
+    try {
+      if (!user) { const r = await api('/admin/users', { body: f }); onDone(r.inviteLink); }
+      else { await api(`/admin/users/${user.id}`, { method: 'PATCH', body: self ? { name: f.name, title: f.title, teams: f.teams } : f }); toast('Saved'); onDone(); }
+      onClose();
+    } catch (e: any) { setErr(e.message); }
+  };
+  const resend = async () => { try { const r = await api(`/admin/users/${user.id}/invite`, { method: 'POST' }); onDone(r.inviteLink); onClose(); } catch (e: any) { setErr(e.message); } };
+  const remove = async () => { if (!confirm(`Remove ${user.email}? They lose access straight away. Their past work and history stay.`)) return;
+    try { await api(`/admin/users/${user.id}`, { method: 'DELETE' }); toast('Removed'); onDone(); onClose(); } catch (e: any) { setErr(e.message); } };
+  return <Drawer title={user ? user.name || user.email : 'Invite someone'} onClose={onClose} footer={<>
+    <button className="btn" onClick={save}>{user ? 'Save' : 'Create invite'}</button><button className="btn ghost" onClick={onClose}>Cancel</button><span className="spacer" />
+    {user && !self && <button className="btn danger" onClick={remove}>Remove</button>}</>}>
+    {err && <div className="error" style={{ marginBottom: 12 }}>{err}</div>}
+    <div className="form-grid">
+      <label className="field wide">Email<input className="input" type="email" value={f.email} disabled={!!user} onChange={e => setF({ ...f, email: e.target.value })} /></label>
+      <label className="field">Name<input className="input" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></label>
+      <label className="field">Job title<input className="input" value={f.title} onChange={e => setF({ ...f, title: e.target.value })} /></label>
+      <label className="field wide">Role<select className="select input" value={f.role} disabled={self} onChange={e => setF({ ...f, role: e.target.value })}>
+        {(roles.includes(f.role) ? roles : [f.role, ...roles]).map((r: Role) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select><span className="help">{ROLE_HELP[f.role as Role]}</span></label>
+      <div className="field wide">Teams<div className="chips">{teams.map((t: any) => <button key={t.id} type="button" className={'chip' + (f.teams.includes(t.id) ? ' on' : '')}
+        onClick={() => setF({ ...f, teams: f.teams.includes(t.id) ? f.teams.filter((x: string) => x !== t.id) : [...f.teams, t.id] })}>{t.name}</button>)}</div>
+        <span className="help">Below Admin, teams decide which sections someone can open.</span></div>
+      {user && !self && <label className="field wide">Status<select className="select input" value={f.status} onChange={e => setF({ ...f, status: e.target.value })}>
+        {f.status === 'invited' && <option value="invited">Invited, not joined yet</option>}<option value="active">Active</option><option value="disabled">Suspended</option></select></label>}
+    </div>
+    {user && !self && <div className="card quiet" style={{ marginTop: 18, padding: 0 }}><b className="small">Invite or reset password</b><p className="small muted">Makes a fresh link to set a password. Older links stop working.</p><button className="btn ghost sm" onClick={resend}>Make a new link</button></div>}
+    {user && <p className="tiny muted" style={{ marginTop: 14 }}>Joined {fmtDate(user.created_at)} · {user.has_google ? 'uses Google sign-in' : user.has_password ? 'uses a password' : 'not signed in yet'}</p>}
+  </Drawer>;
+}
+
+// ── teams ──
+function Teams() {
+  const teams = useApi<any[]>('/admin/teams');
+  const { dir, refresh, toast } = useSession();
+  const [edit, setEdit] = useState<any | 'new' | null>(null);
+  return <div className="stack" style={{ gap: 14 }}>
+    <div className="row"><span className="small soft">Teams are departments. Each one opens sections for its members, so a content freelancer sees Brand & Marketing without Finance.</span><span className="spacer" />
+      <button className="btn" onClick={() => setEdit('new')}>{I.plus} New team</button></div>
+    <div className="grid g3">{(teams.data || []).map(t => <div key={t.id} className="card" style={{ cursor: 'pointer' }} onClick={() => setEdit(t)}>
+      <h2>{t.name}</h2><p className="small muted" style={{ minHeight: 18, margin: '4px 0 10px' }}>{t.description}</p>
+      <div className="chips" style={{ marginBottom: 12 }}>{t.sections.map((s: string) => <span key={s} className="badge">{SECTIONS.find(x => x.key === s)?.label}</span>)}</div>
+      <div className="row" style={{ gap: 4 }}>{t.members.length ? t.members.map((m: string) => { const u = dir.users.find(x => x.id === m); return u ? <Avatar key={m} name={u.name} src={u.avatar} /> : null; }) : <span className="tiny muted">No members yet</span>}</div>
+    </div>)}</div>
+    {edit && <TeamDrawer team={edit === 'new' ? null : edit} onClose={() => setEdit(null)} onDone={() => { teams.reload(); refresh(); toast('Saved'); }} />}
+  </div>;
+}
+function TeamDrawer({ team, onClose, onDone }: any) {
+  const { dir } = useSession();
+  const [f, setF] = useState({ name: team?.name || '', description: team?.description || '', colour: team?.colour || 'powder', sections: team?.sections || ['overview', 'planner'], members: team?.members || [] });
+  const [err, setErr] = useState<string | null>(null);
+  const toggle = (k: 'sections' | 'members', v: string) => setF(s => ({ ...s, [k]: s[k].includes(v) ? s[k].filter((x: string) => x !== v) : [...s[k], v] }));
+  const save = async () => {
+    try { if (team) await api(`/admin/teams/${team.id}`, { method: 'PATCH', body: f });
+      else { const r = await api('/admin/teams', { body: f }); if (f.members.length) await api(`/admin/teams/${r.id}`, { method: 'PATCH', body: { members: f.members } }); }
+      onDone(); onClose(); } catch (e: any) { setErr(e.message); }
+  };
+  const del = async () => { if (confirm(`Delete the ${team.name} team? Members keep their accounts.`)) { await api(`/admin/teams/${team.id}`, { method: 'DELETE' }); onDone(); onClose(); } };
+  return <Drawer title={team ? team.name : 'New team'} onClose={onClose} footer={<><button className="btn" onClick={save}>Save</button><button className="btn ghost" onClick={onClose}>Cancel</button><span className="spacer" />{team && <button className="btn danger" onClick={del}>Delete team</button>}</>}>
+    {err && <div className="error" style={{ marginBottom: 12 }}>{err}</div>}
+    <div className="form-grid">
+      <label className="field">Team name<input className="input" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Marketing" /></label>
+      <label className="field">What they do<input className="input" value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></label>
+      <div className="field wide">Sections this team can open<div className="stack" style={{ gap: 6 }}>{SECTIONS.map(s => <label key={s.key} className="check"><input type="checkbox" checked={f.sections.includes(s.key)} disabled={s.key === 'overview' || s.key === 'planner'} onChange={() => toggle('sections', s.key)} />{s.label}{(s.key === 'overview' || s.key === 'planner') && <span className="tiny muted">always open</span>}</label>)}</div></div>
+      <div className="field wide">Members<div className="stack" style={{ gap: 6 }}>{dir.users.map(u => <label key={u.id} className="check"><input type="checkbox" checked={f.members.includes(u.id)} onChange={() => toggle('members', u.id)} /><Avatar name={u.name} src={u.avatar} />{u.name}<span className="tiny muted">{ROLE_LABEL[u.role as Role]}</span></label>)}</div></div>
+    </div>
+  </Drawer>;
+}
+
+// ── permissions matrix ──
+function Permissions() {
+  const { me, toast, refresh } = useSession();
+  const p = useApi<any>('/admin/permissions');
+  const [m, setM] = useState<any>(null);
+  useEffect(() => { if (p.data) setM(p.data.matrix); }, [p.data]);
+  if (!m) return <p className="small muted">Loading…</p>;
+  const edit = me.perms.superAdmin;
+  const toggle = (r: string, s: string, a: string) => setM((x: any) => {
+    const cur: string[] = x[r][s] || []; let next = cur.includes(a) ? cur.filter(y => y !== a) : [...cur, a];
+    if (a === 'view' && !next.includes('view')) next = []; if (a !== 'view' && next.includes(a) && !next.includes('view')) next.push('view');
+    return { ...x, [r]: { ...x[r], [s]: next } };
+  });
+  const save = async () => { await api('/admin/permissions', { method: 'PUT', body: m }); await refresh(); toast('Permissions saved'); };
+  return <div className="stack" style={{ gap: 14 }}>
+    <p className="small soft" style={{ margin: 0 }}>What each role can do in each section. People below Admin are also limited to their teams’ sections. Anyone who can add things can always edit and delete their own.{!edit && ' Only a Super Admin can change this.'}</p>
+    <div className="card flush"><div className="table-wrap"><table className="t perm-grid">
+      <thead><tr><th>Role</th>{SECTIONS.map(s => <th key={s.key} colSpan={4} style={{ borderLeft: '1px solid var(--line)' }}>{s.label}</th>)}</tr>
+        <tr><th />{SECTIONS.map(s => ACTIONS.map((a, i) => <th key={s.key + a} className="tiny" style={{ fontWeight: 500, ...(i === 0 ? { borderLeft: '1px solid var(--line)' } : {}) }}>{a}</th>))}</tr></thead>
+      <tbody>{[...ROLES].reverse().map(r => <tr key={r}><td><b>{ROLE_LABEL[r]}</b></td>
+        {SECTIONS.map(s => ACTIONS.map((a, i) => <td key={s.key + a} style={i === 0 ? { borderLeft: '1px solid var(--line)' } : undefined}>
+          <input type="checkbox" className="tick" style={{ borderRadius: 4 }} checked={(m[r]?.[s.key] || []).includes(a)} disabled={!edit || r === 'super_admin'} onChange={() => toggle(r, s.key, a)} aria-label={`${ROLE_LABEL[r]} ${a} ${s.label}`} />
+        </td>))}</tr>)}</tbody></table></div></div>
+    {edit && <div className="row"><button className="btn" onClick={save}>Save permissions</button><button className="btn ghost" onClick={() => setM(p.data.defaults)}>Reset to defaults</button></div>}
+  </div>;
+}
+
+// ── activity log ──
+const ACTIONS_LOG = ['create', 'update', 'delete', 'restore', 'invite', 'role_change', 'permission_change', 'suspend', 'reactivate', 'remove', 'login', 'login_failed', 'upload', 'config', 'automation'];
+function Activity() {
+  const { dir } = useSession();
+  const [f, setF] = useState({ actor: '', action: '', q: '' });
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [more, setMore] = useState(true);
+  const [open, setOpen] = useState<number | null>(null);
+  const qs = (extra: Record<string, string> = {}) => '?' + new URLSearchParams({ ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)), ...extra });
+  useEffect(() => { setRows(null); api(`/admin/activity${qs()}`).then(r => { setRows(r); setMore(r.length === 100); }); }, [f]);
+  const loadMore = async () => { const r = await api(`/admin/activity${qs({ before: String(rows![rows!.length - 1].id) })}`); setRows([...rows!, ...r]); setMore(r.length === 100); };
+  const exportCsv = async () => { const all = await api<any[]>(`/admin/activity${qs({ all: '1' })}`);
+    download('asani-activity-log.csv', toCsv([['When', 'Who', 'Action', 'Record type', 'What happened', 'IP'], ...all.map(r => [r.created_at, r.actor_name || r.actor_email || 'system', r.action, r.entity_type, r.summary, r.ip || ''])])); };
+  return <div className="card flush">
+    <div className="row" style={{ padding: '12px 14px', borderBottom: '1px solid var(--line-2)' }}>
+      <input className="input" style={{ maxWidth: 220 }} placeholder="Search" value={f.q} onChange={e => setF({ ...f, q: e.target.value })} />
+      <select className="select input" style={{ maxWidth: 170 }} value={f.actor} onChange={e => setF({ ...f, actor: e.target.value })}><option value="">Everyone</option>{dir.users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+      <select className="select input" style={{ maxWidth: 170 }} value={f.action} onChange={e => setF({ ...f, action: e.target.value })}><option value="">All actions</option>{ACTIONS_LOG.map(a => <option key={a} value={a}>{a.replace('_', ' ')}</option>)}</select>
+      <span className="spacer" /><span className="tiny muted">Read-only: entries can’t be edited or deleted</span><button className="btn ghost sm" onClick={exportCsv}>Export CSV</button>
+    </div>
+    {!rows ? <p className="small muted" style={{ padding: 16 }}>Loading…</p> : !rows.length ? <Empty title="Nothing logged yet" /> : <div className="table-wrap"><table className="t">
+      <thead><tr><th>When</th><th>Who</th><th>Action</th><th>What happened</th></tr></thead>
+      <tbody>{rows.map(r => <Fragment key={r.id}><tr className={r.changes ? 'click' : ''} onClick={() => r.changes && setOpen(open === r.id ? null : r.id)}>
+        <td className="small" style={{ whiteSpace: 'nowrap' }}>{fmtDate(r.created_at, true)}</td><td className="small">{r.actor_name || r.actor_email || 'System'}</td>
+        <td><span className={'badge ' + (/fail|remove|delete|suspend/.test(r.action) ? 'bad' : /create|invite/.test(r.action) ? 'good' : /permission|role/.test(r.action) ? 'gold' : '')}>{r.action.replace('_', ' ')}</span></td>
+        <td>{r.summary}{r.changes && <span className="tiny muted"> · details</span>}</td></tr>
+        {open === r.id && <tr><td colSpan={4}><pre className="diff">{JSON.stringify(r.changes, null, 2)}</pre></td></tr>}</Fragment>)}</tbody></table></div>}
+    {more && rows && rows.length > 0 && <div style={{ padding: 12 }}><button className="btn ghost sm" onClick={loadMore}>Load older</button></div>}
+  </div>;
+}
+
+// ── integrations ──
+function Integrations() {
+  const list = useApi<any[]>('/admin/integrations');
+  const { me } = useSession();
+  const [msg, setMsg] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const test = async (k: string) => { setMsg(m => ({ ...m, [k]: { ok: true, message: 'Testing…' } })); const r = await api(`/admin/integrations/${k}/test`, { method: 'POST' }); setMsg(m => ({ ...m, [k]: r })); list.reload(); };
+  return <div className="stack" style={{ gap: 14 }}>
+    <p className="small soft" style={{ margin: 0 }}>Keys are stored as encrypted Cloudflare secrets, never in the database or the browser. The setup guide shows where each one comes from.</p>
+    <div className="card flush">{(list.data || []).map(i => <div key={i.key} className="list-item" style={{ padding: '16px 18px', alignItems: 'center' }}>
+      <span className="swatch" style={{ width: 10, height: 10, background: i.linkOnly ? 'var(--powder)' : !i.configured ? 'var(--line)' : i.last_error ? 'var(--bad)' : i.last_sync ? 'var(--good)' : 'var(--gold)' }} />
+      <div style={{ flex: 1, minWidth: 0 }}><b>{i.name}</b> <span className="small muted">· {i.role}</span>
+        <div className="tiny muted">{i.linkOnly ? 'Paste Drive links anywhere in Aṣani HQ; Docs, Sheets, Slides, files and folders preview inline.' : !i.configured ? 'Not connected' : [i.detail, i.last_sync ? `Last sync ${ago(i.last_sync)}` : 'Not synced yet'].filter(Boolean).join(' · ')}</div>
+        {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
+        {msg[i.key] && <div className={'tiny ' + (msg[i.key].ok ? 'up' : 'down')}>{msg[i.key].message}</div>}</div>
+      {i.linkOnly ? <span className="badge blue">Links</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
+      {!i.linkOnly && i.configured && me.perms.manageUsers && <button className="btn ghost sm" onClick={() => test(i.key)}>Test</button>}
+    </div>)}</div>
+  </div>;
+}
+
+// ── workspace ──
+function Workspace() {
+  const s = useApi<any>('/admin/settings');
+  const { refresh, toast } = useSession();
+  const [restock, setRestock] = useState<any>(null), [cats, setCats] = useState<any[] | null>(null);
+  useEffect(() => { if (s.data) { setRestock(s.data.restock); setCats(s.data.categories); } }, [s.data]);
+  if (!restock || !cats) return <p className="small muted">Loading…</p>;
+  return <div className="grid g2 top">
+    <div className="card"><div className="card-head"><h2>Stock alerts</h2></div>
+      <div className="form-grid">
+        <label className="field">Default reorder point (units)<input className="input num" type="number" value={restock.lowStockUnits} onChange={e => setRestock({ ...restock, lowStockUnits: Number(e.target.value) })} /><span className="help">Used when a product has no reorder point of its own.</span></label>
+        <label className="field">Reorder lead time (days)<input className="input num" type="number" value={restock.leadTimeDays} onChange={e => setRestock({ ...restock, leadTimeDays: Number(e.target.value) })} /><span className="help">From ordering to stock arriving. Flags anything that would run out sooner.</span></label>
+      </div><button className="btn sm" style={{ marginTop: 12 }} onClick={async () => { await api('/admin/settings/restock', { method: 'PUT', body: restock }); toast('Saved'); }}>Save</button></div>
+    <div className="card"><div className="card-head"><h2>Calendar categories</h2><button className="btn ghost sm" onClick={() => setCats([...cats, { id: 'cat' + Date.now(), label: 'New category', colour: '#BDB5AA' }])}>{I.plus} Add</button></div>
+      <div className="stack">{cats.map((c, n) => <div key={c.id} className="row nowrap">
+        <input type="color" value={c.colour} onChange={e => setCats(cats.map((x, j) => j === n ? { ...x, colour: e.target.value } : x))} style={{ width: 36, height: 32, border: 0, background: 'none', padding: 0 }} aria-label="Colour" />
+        <input className="input" value={c.label} onChange={e => setCats(cats.map((x, j) => j === n ? { ...x, label: e.target.value } : x))} />
+        {!['content', 'email', 'campaign', 'launch', 'product', 'meeting', 'admin', 'reminder'].includes(c.id) && <button className="icon-btn" onClick={() => setCats(cats.filter((_, j) => j !== n))} aria-label="Remove">{I.x}</button>}
+      </div>)}</div>
+      <button className="btn sm" style={{ marginTop: 12 }} onClick={async () => { await api('/admin/settings/categories', { method: 'PUT', body: cats }); await refresh(); toast('Saved'); }}>Save categories</button></div>
+    <div className="card spanall quiet" style={{ padding: 0 }}><h2>Backups</h2><p className="small soft">Cloudflare D1 keeps 30 days of point-in-time history automatically (Time Travel), so the database can be rolled back to any minute in the last month. Every table also exports to CSV, and the setup guide has a one-line command for a full download.</p></div>
+  </div>;
+}

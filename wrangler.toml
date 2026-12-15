@@ -1,0 +1,17 @@
+name = "asani-house"
+compatibility_date = "2025-12-01"
+pages_build_output_dir = "dist"
+
+[vars]
+SHOPIFY_API_VERSION = "2026-07"
+KLAVIYO_REVISION = "2025-07-15"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "asani-house"
+database_id = "9c1ff0ca-7837-4bcb-8ab2-9213c67e8fb9"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "asani-house-files"

@@ -1,0 +1,3 @@
+{ "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "jsx": "react-jsx", "strict": false,
+  "skipLibCheck": true, "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": ["@cloudflare/workers-types"], "noEmit": true },
+  "include": ["src", "shared", "functions"] }

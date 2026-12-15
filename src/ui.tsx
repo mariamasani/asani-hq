@@ -1,0 +1,160 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { initials, useSession } from './lib';
+
+// thin-line icon set, 1.5 stroke, 18px
+const ic = (d: ReactNode, size = 18) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{d}</svg>;
+export const I = {
+  overview: ic(<><path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4h6v4h-6zM4 20h6v-3H4z" /></>),
+  marketing: ic(<><path d="M12 3l2.4 5.4L20 9l-4.2 3.9L17 19l-5-3-5 3 1.2-6.1L4 9l5.6-.6z" /></>),
+  commerce: ic(<><path d="M5 8h14l-1.2 11.1a1 1 0 0 1-1 .9H7.2a1 1 0 0 1-1-.9z" /><path d="M9 8V6.5a3 3 0 0 1 6 0V8" /></>),
+  products: ic(<><path d="M9 3h6v3l2 3v11a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V9l2-3z" /><path d="M7 13h10" /></>),
+  planner: ic(<><rect x="4" y="5" width="16" height="15" rx="1.5" /><path d="M4 10h16M9 3v4M15 3v4" /></>),
+  finance: ic(<><path d="M4 19V5M4 19h16" /><path d="M8 15l3-4 3 2 5-6" /></>),
+  search: ic(<><circle cx="11" cy="11" r="6.5" /><path d="M20 20l-4.2-4.2" /></>, 16),
+  bell: ic(<><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" /><path d="M10 20a2 2 0 0 0 4 0" /></>),
+  plus: ic(<path d="M12 5v14M5 12h14" />, 16),
+  menu: ic(<path d="M4 7h16M4 12h16M4 17h16" />),
+  x: ic(<path d="M6 6l12 12M18 6L6 18" />, 16),
+  left: ic(<path d="M15 6l-6 6 6 6" />, 16),
+  right: ic(<path d="M9 6l6 6-6 6" />, 16),
+  up: ic(<path d="M6 15l6-6 6 6" />, 14),
+  down: ic(<path d="M6 9l6 6 6-6" />, 14),
+  ext: ic(<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />, 13),
+  refresh: ic(<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" />, 14),
+  settings: ic(<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>, 16),
+  drag: ic(<><circle cx="9" cy="7" r="1" /><circle cx="15" cy="7" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="17" r="1" /><circle cx="15" cy="17" r="1" /></>, 14),
+  link: ic(<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />, 14),
+  logout: ic(<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10" />, 16),
+};
+
+export function Avatar({ name, src, lg }: { name: string; src?: string | null; lg?: boolean }) {
+  return <span className={'avatar' + (lg ? ' lg' : '')}>{src ? <img src={src} alt="" /> : initials(name || '?')}</span>;
+}
+export function Person({ id, small }: { id?: string | null; small?: boolean }) {
+  const { dir } = useSession();
+  const u = dir.users.find(x => x.id === id);
+  if (!u) return <span className="muted">–</span>;
+  return <span className="row nowrap" style={{ gap: 6 }}><Avatar name={u.name} src={u.avatar} />{!small && <span>{u.name.split(' ')[0]}</span>}</span>;
+}
+
+// colour only where status carries meaning
+const TONE: Record<string, string> = {
+  completed: 'good', published: 'good', sent: 'good', live: 'good', launched: 'good', 'in place': 'good', active: 'good', posted: 'good', delivered: 'good',
+  'in progress': 'blue', scheduled: 'blue', planned: 'blue', 'in production': 'blue', 'in review': 'blue', copy: 'blue', design: 'blue', ready: 'blue', agreed: 'blue', gifted: 'blue',
+  'awaiting approval': 'gold', requested: 'gold', planning: 'gold', 'on hold': 'gold', invited: 'gold',
+  urgent: 'bad', missing: 'bad', expired: 'bad', disabled: 'bad', out: 'bad', overdue: 'bad', 'no post': 'bad',
+  high: 'pink', 'love it': 'pink', reorder: 'warn',
+};
+export const Status = ({ v }: { v?: string | null }) => (v ? <span className={'badge ' + (TONE[v] || '')}>{v[0].toUpperCase() + v.slice(1)}</span> : null);
+
+export function Drawer({ title, onClose, children, footer, actions }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; actions?: ReactNode }) {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, [onClose]);
+  return <>
+    <div className="drawer-scrim" onClick={onClose} />
+    <aside className="drawer" role="dialog" aria-modal="true">
+      <header><h2>{title}</h2>{actions}<button className="icon-btn" onClick={onClose} aria-label="Close">{I.x}</button></header>
+      <div className="body">{children}</div>
+      {footer && <footer>{footer}</footer>}
+    </aside>
+  </>;
+}
+
+export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: any) => void; items: readonly { key: T; label: string }[] }) {
+  return <div className="tabs" role="tablist">{items.map(i => <button role="tab" key={i.key} className={i.key === value ? 'on' : ''} onClick={() => onChange(i.key)}>{i.label}</button>)}</div>;
+}
+export function Seg<T extends string>({ value, onChange, items }: { value: T; onChange: (v: any) => void; items: readonly { key: T; label: string }[] }) {
+  return <div className="seg">{items.map(i => <button key={i.key} className={i.key === value ? 'on' : ''} onClick={() => onChange(i.key)}>{i.label}</button>)}</div>;
+}
+
+export function Kpi({ label, value, now, before, sub, estimate }: { label: string; value: ReactNode; now?: number; before?: number; sub?: ReactNode; estimate?: boolean }) {
+  const delta = now != null && before ? (now - before) / before : null;
+  return <div className="card kpi">
+    <div className="row" style={{ justifyContent: 'space-between' }}><span className="label">{label}</span>{estimate && <span className="estimate">estimate</span>}</div>
+    <div className="value">{value}</div>
+    {delta != null && isFinite(delta) ? <div className={'sub ' + (delta >= 0 ? 'up' : 'down')}>{delta >= 0 ? '↑' : '↓'} {Math.abs(delta * 100).toFixed(0)}% vs previous period</div>
+      : sub ? <div className="sub">{sub}</div> : null}
+  </div>;
+}
+
+export const Empty = ({ title, children }: { title: string; children?: ReactNode }) => <div className="empty"><div className="display">{title}</div>{children}</div>;
+export const Loading = ({ what = '' }: { what?: string }) => <div className="muted small" style={{ padding: 16 }}>Loading{what && ` ${what}`}…</div>;
+
+// shown wherever an integration isn't connected: never sample numbers
+export function NotConnected({ what, children }: { what: string; children?: ReactNode }) {
+  const { me } = useSession();
+  return <div className="connect">
+    <span style={{ color: 'var(--gold-deep)', marginTop: 2 }}>{I.link}</span>
+    <div><div className="strong">{what} isn’t connected</div>
+      <div className="small soft">{children || `Nothing here is made up: once ${what} is connected, real numbers appear.`} {me.perms.superAdmin ? <Link to="/settings?tab=integrations">Connect it in Settings</Link> : 'Ask a super admin to connect it.'}</div></div>
+  </div>;
+}
+
+export function LineChart({ labels, series, previous, height = 220, fmt }: { labels: string[]; series: number[]; previous?: number[]; height?: number; fmt: (n: number) => string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(600);
+  const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => { const ro = new ResizeObserver(e => setW(e[0].contentRect.width)); if (ref.current) ro.observe(ref.current); return () => ro.disconnect(); }, []);
+  if (!series.length) return null;
+  const pad = { l: 48, r: 8, t: 10, b: 24 };
+  const max = Math.max(1, ...series, ...(previous || [])) * 1.12;
+  const x = (i: number) => pad.l + (series.length <= 1 ? (w - pad.l - pad.r) / 2 : (i / (series.length - 1)) * (w - pad.l - pad.r));
+  const y = (v: number) => pad.t + (1 - v / max) * (height - pad.t - pad.b);
+  const path = (arr: number[]) => arr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const every = Math.ceil(labels.length / Math.max(2, Math.floor(w / 74)));
+  return <div ref={ref} style={{ position: 'relative' }}>
+    <svg width="100%" height={height} onMouseLeave={() => setHover(null)} role="img" aria-label="Chart"
+      onMouseMove={e => { const r = (e.currentTarget as SVGElement).getBoundingClientRect(); const i = Math.round(((e.clientX - r.left - pad.l) / (w - pad.l - pad.r)) * (series.length - 1)); setHover(Math.max(0, Math.min(series.length - 1, i))); }}>
+      <defs><linearGradient id="area" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#9BBFE2" stopOpacity=".28" /><stop offset="1" stopColor="#9BBFE2" stopOpacity="0" /></linearGradient></defs>
+      {[0, .5, 1].map(f => { const v = (max / 1.12) * f; return <g key={f}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} stroke="#F0ECE5" /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" fontSize="10" fill="#8A90A0">{fmt(v)}</text></g>; })}
+      {labels.map((l, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 6} textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'} fontSize="10" fill="#8A90A0">{l}</text>)}
+      {previous && <path d={path(previous)} fill="none" stroke="#E3BAC5" strokeWidth="1.5" strokeDasharray="3 4" />}
+      <path d={path(series) + `L${x(series.length - 1)},${y(0)}L${x(0)},${y(0)}Z`} fill="url(#area)" />
+      <path d={path(series)} fill="none" stroke="#2B3245" strokeWidth="1.8" strokeLinejoin="round" />
+      {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} stroke="#C6A266" strokeDasharray="2 3" /><circle cx={x(hover)} cy={y(series[hover])} r="3.5" fill="#2B3245" /></g>}
+    </svg>
+    {hover != null && <div className="pop small" style={{ top: 0, left: Math.min(Math.max(0, x(hover) - 80), w - 170), padding: '6px 10px', pointerEvents: 'none' }}>
+      <b>{labels[hover]}</b> · {fmt(series[hover])}{previous && <span className="muted"> · before {fmt(previous[hover] || 0)}</span>}
+    </div>}
+  </div>;
+}
+
+export function Spark({ values, w = 90, h = 26 }: { values: number[]; w?: number; h?: number }) {
+  const max = Math.max(1, ...values);
+  const d = values.map((v, i) => `${i ? 'L' : 'M'}${(i / Math.max(1, values.length - 1)) * w},${h - (v / max) * (h - 2) - 1}`).join('');
+  return <svg width={w} height={h}><path d={d} fill="none" stroke="#9BBFE2" strokeWidth="1.5" /></svg>;
+}
+
+export function BarList({ rows, fmt }: { rows: { label: ReactNode; value: number; sub?: ReactNode; max?: number; over?: boolean }[]; fmt: (n: number) => string }) {
+  const max = Math.max(1, ...rows.map(r => r.max ?? r.value));
+  return <div className="stack" style={{ gap: 12 }}>{rows.map((r, i) => <div key={i}>
+    <div className="row nowrap" style={{ justifyContent: 'space-between', marginBottom: 5, gap: 12 }}><span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.label}</span><b className="num">{fmt(r.value)}</b></div>
+    <div className="bar-track"><div className={'bar-fill' + (r.over ? ' over' : '')} style={{ width: `${Math.min(100, (r.value / max) * 100)}%` }} /></div>
+    {r.sub && <div className="tiny muted" style={{ marginTop: 4 }}>{r.sub}</div>}
+  </div>)}</div>;
+}
+
+// Google Drive / Docs / Figma / Canva previews; Drive stays the home of the file
+export function embedUrl(url?: string | null): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'docs.google.com') return url.replace(/\/(edit|view)([?#].*)?$/, '/preview');
+    if (u.hostname === 'drive.google.com') {
+      const m = url.match(/\/file\/d\/([^/]+)/), f = url.match(/\/folders\/([^/?#]+)/), o = u.searchParams.get('id');
+      if (m) return `https://drive.google.com/file/d/${m[1]}/preview`;
+      if (f) return `https://drive.google.com/embeddedfolderview?id=${f[1]}#grid`;
+      if (o) return `https://drive.google.com/file/d/${o}/preview`;
+    }
+    if (/(^|\.)figma\.com$/.test(u.hostname)) return `https://www.figma.com/embed?embed_host=asani&url=${encodeURIComponent(url)}`;
+    if (/(^|\.)canva\.com$/.test(u.hostname) && /\/view/.test(u.pathname)) return url.split('?')[0] + '?embed';
+  } catch { /* not a url */ }
+  return null;
+}
+export function Embed({ url }: { url: string }) {
+  const src = embedUrl(url);
+  return src ? <iframe className="embed" src={src} title="Preview" allow="clipboard-write" loading="lazy" /> : null;
+}

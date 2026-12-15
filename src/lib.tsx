@@ -1,0 +1,98 @@
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+
+export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s; } }
+
+export async function api<T = any>(path: string, opts: { method?: string; body?: any; form?: FormData } = {}): Promise<T> {
+  const res = await fetch('/api' + path, {
+    method: opts.method || (opts.body || opts.form ? 'POST' : 'GET'),
+    headers: { 'x-asani': '1', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+    body: opts.form || (opts.body ? JSON.stringify(opts.body) : undefined),
+    credentials: 'same-origin',
+  });
+  const j: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && !location.pathname.startsWith('/login') && !location.pathname.startsWith('/invite') && !location.pathname.startsWith('/setup')) location.href = '/login';
+    throw new ApiError(j.error || 'Something went wrong', res.status);
+  }
+  return j;
+}
+
+export function useApi<T = any>(path: string | null, deps: any[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(!!path);
+  const load = useCallback(async (suffix = '') => {
+    if (!path) return;
+    setLoading(true); setError(null);
+    try { setData(await api<T>(path + suffix)); } catch (e: any) { setError(e.message); } finally { setLoading(false); }
+  }, [path]);
+  useEffect(() => { load(); }, [load, ...deps]);
+  return { data, error, loading, reload: load, setData };
+}
+
+// ── session context ──
+export interface Me {
+  user: { id: string; email: string; name: string; title: string; role: string; avatar: string | null; settings: any; has_password: boolean; has_google: boolean };
+  teams: { id: string; name: string; colour: string }[];
+  access: Record<string, string[]>;
+  categories: { id: string; label: string; colour: string }[];
+  calendarConnected: boolean; calendarCanWrite: boolean; googleAvailable: boolean;
+  perms: { manageUsers: boolean; superAdmin: boolean };
+}
+// mirrors the server rule: edit/delete your own things if you can create in that section
+export function canDo(me: Me, section: string, action: 'view' | 'create' | 'edit' | 'delete', owner?: string | null) {
+  const a = me.access[section] || [];
+  if (a.includes(action)) return true;
+  return (action === 'edit' || action === 'delete') && !!owner && owner === me.user.id && a.includes('create');
+}
+export interface Directory { users: { id: string; name: string; email: string; title: string; role: string; avatar: string | null }[]; teams: { id: string; name: string; colour: string }[] }
+
+const Ctx = createContext<{ me: Me; dir: Directory; refresh: () => Promise<void>; toast: (m: string) => void; can: (s: string, a: 'view' | 'create' | 'edit' | 'delete', owner?: string | null) => boolean } | null>(null);
+export const useSession = () => useContext(Ctx)!;
+
+export function SessionProvider({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
+  const [me, setMe] = useState<Me | null>(null);
+  const [dir, setDir] = useState<Directory>({ users: [], teams: [] });
+  const [msg, setMsg] = useState<string | null>(null);
+  const refresh = useCallback(async () => {
+    const [m, d] = await Promise.all([api<Me>('/me'), api<Directory>('/directory')]);
+    setMe(m); setDir(d);
+    let kit: string | null = m.user.settings?.adobeKit || null; try { kit = kit || localStorage.getItem('asani:kit'); } catch { /* storage off */ }
+    document.documentElement.dataset.density = m.user.settings?.density || 'comfortable';
+    if (kit && !document.getElementById('adobe-kit')) {
+      const l = document.createElement('link'); l.id = 'adobe-kit'; l.rel = 'stylesheet';
+      l.href = `https://use.typekit.net/${String(kit).replace(/[^a-z0-9]/gi, '')}.css`; document.head.appendChild(l);
+    }
+  }, []);
+  useEffect(() => { refresh().catch(() => {}); }, [refresh]);
+  const toast = useCallback((m: string) => { setMsg(m); setTimeout(() => setMsg(null), 2600); }, []);
+  if (!me) return <>{fallback}</>;
+  return <Ctx.Provider value={{ me, dir, refresh, toast, can: (s, a, o) => canDo(me, s, a, o) }}>{children}{msg && <div className="toast">{msg}</div>}</Ctx.Provider>;
+}
+
+// ── formatting ──
+export const gbp = (n: number | null | undefined, cur = 'GBP', dp = 0) =>
+  n == null || isNaN(n) ? '–' : new Intl.NumberFormat('en-GB', { style: 'currency', currency: cur || 'GBP', maximumFractionDigits: dp, minimumFractionDigits: dp }).format(n);
+export const pct = (n: number | null | undefined, dp = 1) => (n == null || isNaN(n) ? '–' : (n * 100).toFixed(dp) + '%');
+export const int = (n: number | null | undefined) => (n == null ? '–' : new Intl.NumberFormat('en-GB').format(n));
+export const fmtDate = (s?: string | null, withTime = false) => {
+  if (!s) return '–';
+  const d = new Date(s.length <= 10 ? s + 'T00:00:00' : s);
+  if (isNaN(+d)) return s;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })
+    + (withTime && s.length > 10 ? ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '');
+};
+export const ago = (s: string) => {
+  const m = Math.round((Date.now() - new Date(s).getTime()) / 60000);
+  if (m < 1) return 'just now'; if (m < 60) return `${m}m ago`; const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`; const d = Math.round(h / 24); return d < 30 ? `${d}d ago` : fmtDate(s);
+};
+export const initials = (n: string) => n.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map(x => x[0]?.toUpperCase()).join('');
+export const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+export const money = (n: number | null | undefined, dp = 0) => gbp(n, 'GBP', dp);
+export const toCsv = (rows: any[][]) => rows.map(r => r.map(x => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+export function download(name: string, text: string, type = 'text/csv') {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+}
+export const isoDay = (d: Date) => dayKey(d);

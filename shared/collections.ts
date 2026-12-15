@@ -1,0 +1,335 @@
+// Aṣani HQ data model. Every planner/database is a "collection": add one here and it gets
+// a form, table, board, search, CSV export, permissions, links and an audit trail.
+
+export type FieldType =
+  | 'text' | 'longtext' | 'number' | 'money' | 'date' | 'datetime'
+  | 'select' | 'multiselect' | 'url' | 'user' | 'team' | 'relation' | 'relations' | 'checkbox'
+  | 'file' | 'category' | 'image';
+
+export interface Field {
+  key: string;
+  label: string;
+  type: FieldType;
+  options?: string[];
+  relation?: string;          // collection key for relation(s)
+  required?: boolean;
+  placeholder?: string;
+  help?: string;
+  wide?: boolean;
+  system?: boolean;           // set by the server (automations), hidden from forms
+}
+
+export interface Collection {
+  key: string;
+  section: SectionKey;
+  label: string;              // plural, for headings
+  singular: string;
+  titleField: string;
+  statusField?: string;
+  dateField?: string;         // puts the record on the Planner calendar
+  calendarCategory?: string;  // default colour category on the calendar
+  fields: Field[];
+  listFields: string[];
+}
+
+export type SectionKey = 'overview' | 'marketing' | 'commerce' | 'products' | 'planner' | 'finance';
+
+export const SECTIONS: { key: SectionKey; label: string; path: string }[] = [
+  { key: 'overview', label: 'Overview', path: '/' },
+  { key: 'marketing', label: 'Brand & Marketing', path: '/marketing' },
+  { key: 'commerce', label: 'Commerce', path: '/commerce' },
+  { key: 'products', label: 'Products', path: '/products' },
+  { key: 'planner', label: 'Planner', path: '/planner' },
+  { key: 'finance', label: 'Finance', path: '/finance' },
+];
+
+export const TASK_STATUS = ['not started', 'in progress', 'awaiting approval', 'completed'];
+export const POST_STATUS = ['idea', 'planned', 'in progress', 'awaiting approval', 'scheduled', 'published'];
+export const DEV_STAGES = ['concept', 'manufacturer discussions', 'samples requested', 'samples received', 'feedback + revisions',
+  'sample approved', 'packaging approved', 'production', 'quality control', 'delivered', 'live', 'discontinued'];
+export const COMPLIANCE_TYPES = ['CPSR', 'PIF', 'SCPN record', 'INCI list', 'Fragrance allergen declaration', 'Product specification',
+  'Stability testing', 'Microbiological testing', 'Packaging documentation', 'Claims substantiation', 'Batch documentation', 'Adverse event record'];
+export const PLATFORMS = ['instagram', 'tiktok', 'pinterest', 'youtube', 'stories'];
+export const PILLARS = ['product', 'education', 'behind the scenes', 'community', 'lifestyle', 'launch'];
+export const EXPENSE_CATEGORIES = ['manufacturing', 'packaging', 'compliance', 'marketing', 'advertising', 'influencer + pr', 'photography',
+  'software', 'shipping + fulfilment', 'samples', 'professional fees', 'other'];
+
+export const COLLECTIONS: Collection[] = [
+  // ── Brand & Marketing ───────────────────────────────────────────
+  {
+    key: 'library', section: 'marketing', label: 'Brand library', singular: 'brand item', titleField: 'title',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', required: true },
+      { key: 'type', label: 'Type', type: 'select', options: ['brand strategy', 'brand guidelines', 'logo files', 'typography', 'colour palette', 'brand messaging', 'photography', 'packaging designs', 'creative assets'] },
+      { key: 'link', label: 'Google Drive link', type: 'url', help: 'Docs, Slides, Sheets, Drive files and folders preview here. Drive stays the home for the files.' },
+      { key: 'thumb', label: 'Cover image', type: 'image' },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['title', 'type', 'link'],
+  },
+  {
+    key: 'posts', section: 'marketing', label: 'Social content', singular: 'post', titleField: 'title',
+    statusField: 'status', dateField: 'date', calendarCategory: 'content',
+    fields: [
+      { key: 'title', label: 'Post title', type: 'text', required: true },
+      { key: 'date', label: 'Scheduled date', type: 'datetime' },
+      { key: 'status', label: 'Status', type: 'select', options: POST_STATUS },
+      { key: 'platform', label: 'Platform', type: 'multiselect', options: PLATFORMS },
+      { key: 'format', label: 'Content format', type: 'select', options: ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'] },
+      { key: 'pillar', label: 'Content pillar', type: 'select', options: PILLARS },
+      { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'image', label: 'Cover image (for the grid)', type: 'image' },
+      { key: 'asset', label: 'Creative asset / Drive link', type: 'url' },
+      { key: 'owner', label: 'Owner', type: 'user' },
+      { key: 'caption', label: 'Caption', type: 'longtext', wide: true },
+      { key: 'idea', label: 'From idea', type: 'relation', relation: 'ideas', system: true },
+    ],
+    listFields: ['date', 'title', 'platform', 'format', 'status'],
+  },
+  {
+    key: 'ideas', section: 'marketing', label: 'Ideas library', singular: 'idea', titleField: 'title', statusField: 'status',
+    fields: [
+      { key: 'title', label: 'Idea', type: 'text', required: true },
+      { key: 'type', label: 'Type', type: 'select', options: ['content idea', 'hook', 'campaign concept', 'creative reference', 'ugc idea', 'trend'] },
+      { key: 'status', label: 'Status', type: 'select', options: ['new', 'love it', 'scheduled', 'parked'] },
+      { key: 'platform', label: 'Platform', type: 'multiselect', options: PLATFORMS },
+      { key: 'pillar', label: 'Content pillar', type: 'select', options: PILLARS },
+      { key: 'reference', label: 'Reference link', type: 'url' },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['title', 'type', 'status', 'pillar'],
+  },
+  {
+    key: 'campaigns', section: 'marketing', label: 'Campaigns', singular: 'campaign', titleField: 'name',
+    statusField: 'status', dateField: 'start', calendarCategory: 'campaign',
+    fields: [
+      { key: 'name', label: 'Campaign name', type: 'text', required: true },
+      { key: 'objective', label: 'Objective', type: 'text' },
+      { key: 'status', label: 'Status', type: 'select', options: ['planning', 'in production', 'live', 'completed'] },
+      { key: 'start', label: 'Start date', type: 'date' },
+      { key: 'end', label: 'End date', type: 'date' },
+      { key: 'products', label: 'Products involved', type: 'relations', relation: 'products' },
+      { key: 'budget', label: 'Budget', type: 'money' },
+      { key: 'channels', label: 'Marketing channels', type: 'multiselect', options: ['instagram', 'tiktok', 'email', 'sms', 'paid social', 'influencers', 'pr', 'website', 'events'] },
+      { key: 'assets', label: 'Creative assets (Drive link)', type: 'url' },
+      { key: 'make_tasks', label: 'Create the key tasks in the Planner for me', type: 'checkbox', help: 'Adds brief, assets, email/SMS, scheduling, go-live and results tasks, dated from the start date. They move if the dates change.' },
+      { key: 'brief', label: 'Brief', type: 'longtext', wide: true },
+      { key: 'results', label: 'Results', type: 'longtext', wide: true },
+    ],
+    listFields: ['name', 'start', 'end', 'budget', 'status'],
+  },
+  {
+    key: 'crm', section: 'marketing', label: 'Email + SMS plan', singular: 'send', titleField: 'name',
+    statusField: 'status', dateField: 'send_at', calendarCategory: 'email',
+    fields: [
+      { key: 'name', label: 'Send', type: 'text', required: true },
+      { key: 'channel', label: 'Channel', type: 'select', options: ['email', 'sms'] },
+      { key: 'send_at', label: 'Send date', type: 'datetime' },
+      { key: 'status', label: 'Status', type: 'select', options: ['planning', 'copy', 'design', 'awaiting approval', 'scheduled', 'sent'] },
+      { key: 'segment', label: 'Audience / segment', type: 'text' },
+      { key: 'goal', label: 'Goal', type: 'select', options: ['sales', 'launch hype', 'education', 'retention', 'win back', 'reviews'] },
+      { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'klaviyo_id', label: 'Klaviyo campaign ID', type: 'text', help: 'Paste it once the send is built in Klaviyo and its results appear here.' },
+      { key: 'message', label: 'Key message + subject line ideas', type: 'longtext', wide: true },
+    ],
+    listFields: ['send_at', 'name', 'channel', 'status'],
+  },
+  {
+    key: 'creators', section: 'marketing', label: 'Influencer & PR', singular: 'creator', titleField: 'name', statusField: 'status',
+    fields: [
+      { key: 'name', label: 'Name', type: 'text', required: true },
+      { key: 'handle', label: 'Handle', type: 'text', placeholder: '@' },
+      { key: 'platform', label: 'Platform', type: 'select', options: ['instagram', 'tiktok', 'youtube', 'press', 'other'] },
+      { key: 'contact', label: 'Contact details', type: 'text' },
+      { key: 'status', label: 'Status', type: 'select', options: ['shortlist', 'contacted', 'agreed', 'gifted', 'posted', 'no post', 'paid collab'] },
+      { key: 'gifting', label: 'Gifting (what + date sent)', type: 'text' },
+      { key: 'deliverables', label: 'Deliverables', type: 'text' },
+      { key: 'cost', label: 'Cost', type: 'money' },
+      { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'results', label: 'Results / post links', type: 'longtext', wide: true },
+    ],
+    listFields: ['name', 'handle', 'platform', 'status', 'cost'],
+  },
+
+  // ── Products ────────────────────────────────────────────────────
+  {
+    key: 'products', section: 'products', label: 'Products', singular: 'product', titleField: 'name', statusField: 'status',
+    dateField: 'launch_date', calendarCategory: 'product',
+    fields: [
+      { key: 'name', label: 'Product name', type: 'text', required: true },
+      { key: 'category', label: 'Category', type: 'select', options: ['body cream', 'body oil', 'body butter', 'body wash', 'mist', 'set', 'lifestyle'] },
+      { key: 'status', label: 'Status', type: 'select', options: DEV_STAGES },
+      { key: 'sku', label: 'SKU (match Shopify)', type: 'text' },
+      { key: 'size', label: 'Size / volume', type: 'text' },
+      { key: 'rrp', label: 'Retail price (inc VAT)', type: 'money' },
+      { key: 'wholesale', label: 'Wholesale price (ex VAT)', type: 'money' },
+      { key: 'manufacturer', label: 'Manufacturer', type: 'relation', relation: 'manufacturers' },
+      { key: 'unit_cost', label: 'Landed unit cost', type: 'money', help: 'Used for profitability in Finance.' },
+      { key: 'reorder_point', label: 'Reorder when stock falls to', type: 'number' },
+      { key: 'launch_date', label: 'Launch date', type: 'date' },
+      { key: 'image', label: 'Product image', type: 'image' },
+      { key: 'shopify', label: 'Shopify link', type: 'url' },
+      { key: 'docs', label: 'Drive folder', type: 'url' },
+      { key: 'packaging', label: 'Packaging information', type: 'longtext' },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+    ],
+    listFields: ['name', 'category', 'rrp', 'unit_cost', 'status'],
+  },
+  {
+    key: 'manufacturers', section: 'products', label: 'Manufacturers', singular: 'manufacturer', titleField: 'name',
+    fields: [
+      { key: 'name', label: 'Company name', type: 'text', required: true },
+      { key: 'kind', label: 'Type', type: 'select', options: ['formulator', 'manufacturer', 'packaging', 'printing', '3PL', 'compliance', 'other'] },
+      { key: 'contact', label: 'Contact name', type: 'text' },
+      { key: 'email', label: 'Email', type: 'text' },
+      { key: 'phone', label: 'Phone', type: 'text' },
+      { key: 'costs', label: 'Manufacturing costs', type: 'text' },
+      { key: 'moq', label: 'MOQ', type: 'text' },
+      { key: 'lead', label: 'Lead time', type: 'text' },
+      { key: 'terms', label: 'Payment terms', type: 'text' },
+      { key: 'quotes', label: 'Quotes (Drive link)', type: 'url' },
+      { key: 'docs', label: 'Documents (Drive link)', type: 'url' },
+      { key: 'notes', label: 'Communication notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['name', 'kind', 'contact', 'moq', 'lead'],
+  },
+  {
+    key: 'compliance', section: 'products', label: 'Compliance documents', singular: 'document', titleField: 'type',
+    statusField: 'status', dateField: 'review', calendarCategory: 'product',
+    fields: [
+      { key: 'type', label: 'Document', type: 'select', options: COMPLIANCE_TYPES, required: true },
+      { key: 'product', label: 'Product', type: 'relation', relation: 'products', required: true },
+      { key: 'status', label: 'Status', type: 'select', options: ['missing', 'requested', 'in review', 'in place', 'expired', 'not applicable'] },
+      { key: 'issued', label: 'Issued', type: 'date' },
+      { key: 'review', label: 'Review / expiry date', type: 'date' },
+      { key: 'drive', label: 'Google Drive link', type: 'url' },
+      { key: 'file', label: 'Or upload a copy', type: 'file' },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['type', 'product', 'status', 'review'],
+  },
+  {
+    key: 'launches', section: 'products', label: 'Launch plans', singular: 'launch', titleField: 'name',
+    statusField: 'status', dateField: 'target', calendarCategory: 'launch',
+    fields: [
+      { key: 'name', label: 'Launch', type: 'text', required: true },
+      { key: 'product', label: 'Product', type: 'relation', relation: 'products' },
+      { key: 'target', label: 'Target launch date', type: 'date', required: true, help: 'Launch tasks are created in the Planner from this date. Move it and they move with it.' },
+      { key: 'status', label: 'Status', type: 'select', options: ['planning', 'in production', 'ready', 'launched'] },
+      { key: 'production', label: 'Production status', type: 'select', options: DEV_STAGES },
+      { key: 'stock_arrival', label: 'Stock arrival', type: 'date' },
+      { key: 'campaign', label: 'Launch campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'budget', label: 'Launch budget', type: 'money' },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['name', 'product', 'target', 'status'],
+  },
+  {
+    key: 'costings', section: 'products', label: 'Pricing scenarios', singular: 'scenario', titleField: 'name',
+    fields: [
+      { key: 'name', label: 'Scenario', type: 'text', required: true },
+      { key: 'product', label: 'Product', type: 'relation', relation: 'products' },
+      { key: 'inputs', label: 'Inputs', type: 'longtext', system: true },
+    ],
+    listFields: ['name', 'product'],
+  },
+
+  // ── Planner ─────────────────────────────────────────────────────
+  {
+    key: 'tasks', section: 'planner', label: 'Tasks', singular: 'task', titleField: 'title',
+    statusField: 'status', dateField: 'due',
+    fields: [
+      { key: 'title', label: 'Task name', type: 'text', required: true },
+      { key: 'status', label: 'Status', type: 'select', options: TASK_STATUS },
+      { key: 'priority', label: 'Priority', type: 'select', options: ['urgent', 'high', 'normal', 'low'] },
+      { key: 'category', label: 'Category', type: 'category' },
+      { key: 'start', label: 'Start date', type: 'date' },
+      { key: 'due', label: 'Due', type: 'datetime' },
+      { key: 'assignee', label: 'Assigned to', type: 'user' },
+      { key: 'project', label: 'Project', type: 'relation', relation: 'projects' },
+      { key: 'product', label: 'Product', type: 'relation', relation: 'products' },
+      { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'launch', label: 'Launch', type: 'relation', relation: 'launches' },
+      { key: 'reminder', label: 'Flag as an important reminder', type: 'checkbox' },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+      { key: 'auto_from', label: 'Created by', type: 'text', system: true },
+      { key: 'offset_days', label: 'Offset', type: 'number', system: true },
+    ],
+    listFields: ['title', 'status', 'priority', 'due', 'assignee'],
+  },
+  {
+    key: 'projects', section: 'planner', label: 'Projects', singular: 'project', titleField: 'name', statusField: 'status',
+    dateField: 'deadline', calendarCategory: 'admin',
+    fields: [
+      { key: 'name', label: 'Project name', type: 'text', required: true },
+      { key: 'status', label: 'Status', type: 'select', options: ['planned', 'active', 'on hold', 'completed'] },
+      { key: 'start', label: 'Start date', type: 'date' },
+      { key: 'deadline', label: 'Deadline', type: 'date' },
+      { key: 'owner', label: 'Owner', type: 'user' },
+      { key: 'category', label: 'Category', type: 'category' },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+    ],
+    listFields: ['name', 'status', 'deadline', 'owner'],
+  },
+
+  // ── Finance ─────────────────────────────────────────────────────
+  {
+    key: 'expenses', section: 'finance', label: 'Expenses', singular: 'expense', titleField: 'name',
+    fields: [
+      { key: 'name', label: 'Expense', type: 'text', required: true },
+      { key: 'amount', label: 'Amount (£)', type: 'money', required: true },
+      { key: 'date', label: 'Date', type: 'date', required: true },
+      { key: 'category', label: 'Category', type: 'select', options: EXPENSE_CATEGORIES },
+      { key: 'supplier', label: 'Supplier', type: 'text' },
+      { key: 'recurring', label: 'Recurring', type: 'select', options: ['one-off', 'monthly', 'yearly'] },
+      { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'launch', label: 'Product launch', type: 'relation', relation: 'launches' },
+      { key: 'receipt', label: 'Receipt / invoice link', type: 'url' },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['date', 'name', 'category', 'amount', 'recurring'],
+  },
+  {
+    key: 'budgets', section: 'finance', label: 'Budgets', singular: 'budget', titleField: 'name',
+    fields: [
+      { key: 'name', label: 'Budget', type: 'text', required: true },
+      { key: 'scope', label: 'Applies to', type: 'select', options: ['whole business', 'expense category'], required: true },
+      { key: 'category', label: 'Expense category', type: 'select', options: EXPENSE_CATEGORIES, help: 'Only when it applies to one category, e.g. marketing.' },
+      { key: 'amount', label: 'Monthly amount (£)', type: 'money', required: true },
+    ],
+    listFields: ['name', 'scope', 'category', 'amount'],
+  },
+];
+
+export const COLLECTION_MAP: Record<string, Collection> = Object.fromEntries(COLLECTIONS.map(c => [c.key, c]));
+
+// ── roles + permissions ──────────────────────────────────────────
+export const ROLES = ['viewer', 'contributor', 'editor', 'manager', 'admin', 'super_admin'] as const;
+export type Role = typeof ROLES[number];
+export const ROLE_LABEL: Record<Role, string> = {
+  viewer: 'Viewer', contributor: 'Contributor', editor: 'Editor', manager: 'Manager', admin: 'Admin', super_admin: 'Super Admin',
+};
+export const ROLE_HELP: Record<Role, string> = {
+  viewer: 'Looks only.',
+  contributor: 'Adds things and edits what they added.',
+  editor: 'Adds and edits anything in their sections.',
+  manager: 'Editor, plus deleting.',
+  admin: 'Every section, plus people, teams and the activity log.',
+  super_admin: 'Everything, including permissions and integrations.',
+};
+export const roleLevel = (r: string) => Math.max(0, ROLES.indexOf(r as Role));
+
+export const ACTIONS = ['view', 'create', 'edit', 'delete'] as const;
+export type Action = typeof ACTIONS[number];
+export type PermissionMatrix = Record<string, Record<string, Action[]>>;
+
+const all: Action[] = ['view', 'create', 'edit', 'delete'];
+const grid = (fn: (s: SectionKey) => Action[]) => Object.fromEntries(SECTIONS.map(s => [s.key, fn(s.key)]));
+export const DEFAULT_PERMISSIONS: PermissionMatrix = {
+  viewer: grid(s => s === 'finance' ? [] : ['view']),
+  contributor: grid(s => s === 'finance' ? [] : ['view', 'create']),
+  editor: grid(s => s === 'finance' ? ['view'] : ['view', 'create', 'edit']),
+  manager: grid(() => all),
+  admin: grid(() => all),
+  super_admin: grid(() => all),
+};

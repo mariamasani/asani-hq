@@ -1,0 +1,147 @@
+# Aṣani HQ
+
+The operating system for running Aṣani: Overview, Brand & Marketing, Commerce, Products, Planner and Finance, with universal search, notifications, people, teams, role permissions and a locked activity log.
+
+It runs entirely on Cloudflare:
+
+| Piece | Cloudflare product | Cost at your size |
+|---|---|---|
+| The website + API | Pages (with Functions) | Free |
+| The database | D1 | Free tier |
+| CPSRs, PIFs, uploads | R2 | Free up to 10 GB |
+
+Nothing is ever faked. Until Shopify, Klaviyo or Google Calendar are connected, those panels say so and link to Settings > Integrations. Everything else (planner, content, campaigns, products, compliance, costing, expenses, budgets) works from day one.
+
+---
+
+## 1. One-time setup (about 20 minutes)
+
+You need: a Cloudflare account, and Node.js 20 or newer on your computer (nodejs.org, the LTS download).
+
+Open Terminal in this folder, then run:
+
+```bash
+npm install
+npx wrangler login                       # opens Cloudflare in your browser
+npx wrangler d1 create asani-house       # creates the database
+```
+
+The last command prints a `database_id`. Open `wrangler.toml` and paste it in place of `REPLACE_WITH_YOUR_D1_ID`.
+
+```bash
+npx wrangler r2 bucket create asani-house-files   # file storage (turn on R2 in the dashboard first if it asks)
+npm run db:migrate                                # builds the tables (runs every file in migrations/)
+npm run deploy                                    # first time it asks for a project name: use asani-house
+```
+
+Now tell it who the first super admin is (use your own email):
+
+```bash
+npx wrangler pages secret put SETUP_EMAIL --project-name asani-house
+npm run deploy
+```
+
+Open `https://asani-house.pages.dev/setup` (Cloudflare shows your exact address after deploying), create your account, and you're in. The setup page locks itself once the first account exists.
+
+**Your own domain:** Cloudflare dashboard > Workers & Pages > asani-house > Custom domains > add `admin.yourdomain.com`.
+
+**Extra lock on the door (recommended):** Cloudflare Zero Trust > Access > add an application for your admin domain, allowing only your team's emails. It's free for up to 50 people, and it means nobody even reaches the sign-in page unless they're on the list.
+
+---
+
+## 2. Connecting your apps
+
+Every key is stored as an encrypted Cloudflare secret, never in the code or the database. Add each one with:
+
+```bash
+npx wrangler pages secret put NAME_OF_SECRET --project-name asani-house
+```
+
+then run `npm run deploy` once at the end.
+
+### Google (sign-in + Google Calendar)
+1. Go to console.cloud.google.com and create a project called "Aṣani HQ".
+2. APIs & Services > Library > turn on **Google Calendar API**.
+3. OAuth consent screen: choose External, app name Aṣani HQ, add the scope `.../auth/calendar.events` (read meetings and add new events).
+   - If you use Google Workspace for aṣani email, choose **Internal** instead and skip the next point.
+   - Click **Publish app** (move it out of Testing). In Testing mode Google signs people out of the calendar every 7 days. You'll see an "unverified app" screen once per person; that's fine for an internal tool.
+4. Credentials > Create credentials > OAuth client ID > Web application.
+   - Authorised redirect URI: `https://YOUR-ADMIN-ADDRESS/api/auth/google/callback`
+5. Secrets: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+
+Only invited people can sign in with Google. Anyone else is turned away and the attempt is logged.
+
+### Shopify (sales, orders, stock)
+Since January 2026 new Shopify apps are made in the **Dev Dashboard**:
+1. Shopify admin > Settings > Apps > Develop apps > **Build apps in Dev Dashboard**.
+2. Create an app, give it Admin API access scopes `read_orders`, `read_products`, `read_inventory`, and install it on your store.
+3. Copy the Client ID and Client secret from the app's settings.
+4. Secrets: `SHOPIFY_STORE_DOMAIN` (e.g. `asani.myshopify.com`), `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`.
+
+If you already have an older custom app with an `shpat_` token, you can set `SHOPIFY_ADMIN_TOKEN` instead.
+Shopify only shares the last 60 days of orders unless the app also has `read_all_orders`, so the "year to date" and "12 months" views need that scope.
+
+### Klaviyo (email + SMS performance)
+1. Klaviyo > Settings > API keys > Create private API key.
+2. Give it read access to Campaigns, Flows and Metrics.
+3. Secret: `KLAVIYO_PRIVATE_KEY`.
+
+Klaviyo limits reporting calls, so numbers refresh every 3 hours (or press refresh).
+
+### Google Drive
+Drive needs no keys. Paste a Drive, Docs, Sheets, Slides, Figma or Canva link anywhere in Aṣani HQ and it previews inline (the person viewing must have access in Drive). A full Drive API connection was left out on purpose: Google classes Drive read access as a "restricted" scope that needs a paid security assessment, which isn't worth it while links do the job.
+
+After adding or changing any secret, run `npm run deploy` and use **Settings > Integrations > Test** to check the connection for real.
+
+### Brand fonts and colours
+The logo in `public/brand/` was cut from your own logo artwork (not retyped). The palette at the top of `src/styles.css` was sampled from the Good Gloss label and logo files: powder blue #9BBFE2, blush #F3C6D0, champagne gold #C6A266.
+
+No font files were supplied, so headings use Cormorant Garamond and text uses Montserrat. Two ways to switch to your licensed fonts:
+- Drop web font files into `public/fonts/` as `display.woff2` and `display-italic.woff2` (if your licence allows web use), then deploy.
+- Or, for Adobe Fonts, add your admin domain to an Adobe web project and paste its kit ID into **Settings > Profile > Adobe Fonts kit ID**.
+
+---
+
+## 3. Adding your team
+
+Settings > People > **Invite someone**. Pick their access level and teams, then send them the invite link (valid 7 days). They join with Google using that email, or set a password.
+
+- **Roles** decide what they can *do* in each section. Adjust the grid in Settings > Roles & permissions (Super Admin only).
+- **Teams** decide which sections they can *open* (below Admin). Marketing, Product and Finance exist already; add more in Settings > Teams. Overview and Planner are always open.
+- **Removing** someone cuts their access immediately. Their past work and history stay.
+- **Forgotten password:** open their profile in Admin > People > make a new link.
+
+Every add, edit, delete, invite, sign-in, failed sign-in, permission change and automation is in **Settings > Activity log**, and each record has its own History tab. The log is locked at database level: entries can be added but never edited or deleted, by anyone.
+
+---
+
+## 4. Looking after it
+
+- **Backups:** D1 keeps 30 days of point-in-time history (Cloudflare dashboard > D1 > Time Travel). For a copy on your computer: `npx wrangler d1 export asani-house --remote --output backup.sql`
+- **Updating:** change the code, then `npm run deploy`.
+- **New database changes:** add a new numbered file in `migrations/`, then `npm run db:migrate`.
+- **Adding a new database** (for example wholesale accounts): add it to `shared/collections.ts`. It gets a form, table, board, search, CSV export, links, permissions and history automatically.
+- **Automations** (launch and campaign tasks that move with their dates) live in `functions/_lib/automations.ts`; the task lists are plain text there if you want to edit them.
+- **Testing on your computer:** copy `.dev.vars.example` to `.dev.vars`, run `npm run db:migrate:local`, then `npm run dev`.
+
+## How it's built
+
+- `functions/api/[[route]].ts`: the API (sign-in, users, teams, audit, records, files, integrations)
+- `functions/_lib/`: password hashing, permissions, activity log, automations, Shopify/Klaviyo/Google clients
+- `shared/collections.ts`: every database's fields, roles and default permissions, shared by the API and the screens
+- `src/`: the React front end
+- `migrations/`: database tables
+
+Passwords are hashed with PBKDF2, sessions are HTTP-only cookies kept for 30 days, every change request is checked for a same-site header, and file downloads require a signed-in session.
+
+## Where the build is against the brief
+
+| Phase | Status |
+|---|---|
+| 1 Foundations: design system, navigation, database, sign-in, profiles, permissions, settings, search | Built |
+| 2 Daily operating system: Overview, Planner (day/week/month/agenda), tasks, projects, Google Calendar, notifications, quick capture | Built |
+| 3 Brand & Products: library, content calendar, Instagram grid, ideas, campaigns, products, manufacturers, compliance, costing, launches | Built on the same foundations |
+| 4 Commerce & Finance: Shopify sales, orders, product performance, inventory, expenses, budgets, profitability | Built; Shopify panels need the connection to show numbers |
+| 5 Klaviyo reporting | Built; needs the Klaviyo key |
+
+Not built yet, on purpose: email notifications (the bell covers it for one person), a customer database (Shopify and Klaviyo own that), and Drive API sync (links and previews instead).

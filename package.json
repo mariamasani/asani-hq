@@ -1,0 +1,31 @@
+{
+  "name": "asani-house",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite build && wrangler pages dev dist --d1 DB --r2 FILES",
+    "build": "vite build",
+    "typecheck": "tsc",
+    "db:migrate:local": "wrangler d1 migrations apply asani-house --local",
+    "db:migrate": "wrangler d1 migrations apply asani-house --remote",
+    "deploy": "vite build && wrangler pages deploy dist"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261211.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3",
+    "wrangler": "^4.173.1"
+  },
+  "dependencies": {
+    "@fontsource/cormorant-garamond": "^5.3.1",
+    "@fontsource/montserrat": "^5.3.1",
+    "hono": "^4.13.27",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
+  }
+}

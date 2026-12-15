@@ -1,0 +1,833 @@
+import { Hono } from 'hono';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import {
+  type Env, type User, type Access, audit, can, diff, hashPassword, verifyPassword, newId, randomToken, sha256, now,
+  userAccess, allowed, permissionMatrix, publicUser, getSetting, setSetting, notify,
+} from '../_lib/core';
+import {
+  salesSummary, inventory, klaviyoSummary, calendarEvents, createCalendarEvent, shopifyOrderSearch, testIntegration,
+  shopifyConfigured, klaviyoConfigured, googleConfigured, type Range,
+} from '../_lib/integrations';
+import { afterCreate, afterUpdate } from '../_lib/automations';
+import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
+
+type Vars = { user: User; access: Access };
+const app = new Hono<{ Bindings: Env; Variables: Vars }>().basePath('/api');
+
+const COOKIE = 'asani_session';
+const SESSION_DAYS = 30;
+const ip = (c: any) => c.req.header('cf-connecting-ip') || null;
+const origin = (c: any) => new URL(c.req.url).origin;
+
+app.onError((err, c) => {
+  console.error(err);
+  return c.json({ error: err.message || 'Something went wrong' }, 500);
+});
+
+// CSRF: every write must come from our own front end
+app.use('*', async (c, next) => {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.req.header('x-asani') !== '1') {
+    return c.json({ error: 'Bad request' }, 400);
+  }
+  await next();
+});
+
+async function startSession(c: any, user: User) {
+  const token = randomToken();
+  const expires = new Date(Date.now() + SESSION_DAYS * 86400000);
+  await c.env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at, ip, ua) VALUES (?,?,?,?,?)')
+    .bind(await sha256(token), user.id, expires.toISOString(), ip(c), (c.req.header('user-agent') || '').slice(0, 200)).run();
+  await c.env.DB.prepare("UPDATE users SET last_login_at = ?, status = CASE WHEN status = 'invited' THEN 'active' ELSE status END WHERE id = ?")
+    .bind(now(), user.id).run();
+  setCookie(c, COOKIE, token, { httpOnly: true, secure: new URL(c.req.url).protocol === 'https:', sameSite: 'Lax', path: '/', expires });
+}
+
+// ═════════════════════════ public auth routes ═════════════════════════
+app.get('/auth/status', async c => {
+  const n = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>();
+  return c.json({ needsSetup: !n?.n, google: googleConfigured(c.env), setupEmailSet: !!c.env.SETUP_EMAIL });
+});
+
+app.post('/auth/setup', async c => {
+  const n = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>();
+  if (n?.n) return c.json({ error: 'Already set up' }, 400);
+  const { email, name, password } = await c.req.json<any>();
+  if (!c.env.SETUP_EMAIL || String(email).toLowerCase() !== c.env.SETUP_EMAIL.toLowerCase())
+    return c.json({ error: 'That email does not match SETUP_EMAIL in your Cloudflare settings.' }, 403);
+  if (!password || String(password).length < 10) return c.json({ error: 'Use at least 10 characters.' }, 400);
+  const id = newId('usr');
+  await c.env.DB.prepare("INSERT INTO users (id, email, name, role, status, password_hash) VALUES (?,?,?,?, 'active', ?)")
+    .bind(id, email, name || '', 'super_admin', await hashPassword(password)).run();
+  await audit(c.env, id, 'create', 'user', id, `Set up Aṣani HQ as super admin`, null, ip(c));
+  const user = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<User>();
+  await startSession(c, user!);
+  return c.json({ ok: true });
+});
+
+app.post('/auth/login', async c => {
+  const { email, password } = await c.req.json<any>();
+  const user = await c.env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(String(email || '').trim()).first<User>();
+  const ok = user && user.status !== 'disabled' && (await verifyPassword(String(password || ''), user.password_hash));
+  if (!ok) {
+    await audit(c.env, user?.id || null, 'login_failed', 'auth', null, `Failed sign-in for ${String(email).slice(0, 80)}`, null, ip(c));
+    return c.json({ error: 'Email or password is not right.' }, 401);
+  }
+  await startSession(c, user!);
+  await audit(c.env, user!.id, 'login', 'auth', user!.id, 'Signed in with password', null, ip(c));
+  return c.json({ ok: true });
+});
+
+app.post('/auth/logout', async c => {
+  const t = getCookie(c, COOKIE);
+  if (t) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256(t)).run();
+  deleteCookie(c, COOKIE, { path: '/' });
+  return c.json({ ok: true });
+});
+
+app.get('/auth/invite/:token', async c => {
+  const row = await c.env.DB.prepare('SELECT u.email, u.name FROM invites i JOIN users u ON u.id = i.user_id WHERE i.id = ? AND i.expires_at > ?')
+    .bind(await sha256(c.req.param('token')), now()).first();
+  if (!row) return c.json({ error: 'This invite has expired or was already used.' }, 404);
+  return c.json(row);
+});
+
+app.post('/auth/invite/:token', async c => {
+  const hash = await sha256(c.req.param('token'));
+  const inv = await c.env.DB.prepare('SELECT * FROM invites WHERE id = ? AND expires_at > ?').bind(hash, now()).first<any>();
+  if (!inv) return c.json({ error: 'This invite has expired or was already used.' }, 404);
+  const { name, password } = await c.req.json<any>();
+  if (!password || String(password).length < 10) return c.json({ error: 'Use at least 10 characters.' }, 400);
+  await c.env.DB.prepare("UPDATE users SET password_hash = ?, name = COALESCE(NULLIF(?, ''), name), status = 'active', updated_at = ? WHERE id = ?")
+    .bind(await hashPassword(password), name || '', now(), inv.user_id).run();
+  await c.env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(inv.user_id).run();
+  const user = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(inv.user_id).first<User>();
+  await audit(c.env, user!.id, 'update', 'user', user!.id, 'Accepted invite and set a password', null, ip(c));
+  await startSession(c, user!);
+  return c.json({ ok: true });
+});
+
+// Google sign-in (also connects Google Calendar)
+const GOOGLE_SCOPES = 'openid email profile https://www.googleapis.com/auth/calendar.events';
+app.get('/auth/google', async c => {
+  if (!googleConfigured(c.env)) return c.text('Google sign-in is not set up yet.', 400);
+  const state = randomToken(18);
+  await c.env.DB.prepare('INSERT INTO oauth_states (id, purpose) VALUES (?, ?)').bind(state, c.req.query('consent') ? 'consent' : 'login').run();
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: c.env.GOOGLE_CLIENT_ID!, redirect_uri: origin(c) + '/api/auth/google/callback', response_type: 'code',
+    scope: GOOGLE_SCOPES, access_type: 'offline', include_granted_scopes: 'true', state,
+    prompt: c.req.query('consent') ? 'consent' : 'select_account',
+  });
+  return c.redirect(url);
+});
+
+app.get('/auth/google/callback', async c => {
+  const state = c.req.query('state') || '';
+  const st = await c.env.DB.prepare("SELECT * FROM oauth_states WHERE id = ? AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')").bind(state).first();
+  await c.env.DB.prepare('DELETE FROM oauth_states WHERE id = ?').bind(state).run();
+  if (!st || !c.req.query('code')) return c.redirect('/login?error=google');
+  const tok: any = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ code: c.req.query('code')!, client_id: c.env.GOOGLE_CLIENT_ID!, client_secret: c.env.GOOGLE_CLIENT_SECRET!, redirect_uri: origin(c) + '/api/auth/google/callback', grant_type: 'authorization_code' }),
+  }).then(r => r.json());
+  if (!tok.access_token) return c.redirect('/login?error=google');
+  const info: any = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${tok.access_token}` } }).then(r => r.json());
+  if (!info.email || !info.email_verified) return c.redirect('/login?error=google');
+  let user = await c.env.DB.prepare('SELECT * FROM users WHERE email = ? OR google_sub = ?').bind(info.email, info.sub).first<User>();
+  if (!user || user.status === 'disabled') {
+    await audit(c.env, null, 'login_failed', 'auth', null, `Google sign-in refused for ${info.email} (not invited)`, null, ip(c));
+    return c.redirect('/login?error=not_invited');
+  }
+  await c.env.DB.prepare("UPDATE users SET google_sub = ?, name = CASE WHEN name = '' THEN ? ELSE name END WHERE id = ?").bind(info.sub, info.name || '', user.id).run();
+  await c.env.DB.prepare(`INSERT INTO oauth_tokens (user_id, provider, refresh_token, access_token, expires_at, scope) VALUES (?, 'google', ?, ?, ?, ?)
+    ON CONFLICT(user_id, provider) DO UPDATE SET access_token = excluded.access_token, expires_at = excluded.expires_at, scope = excluded.scope,
+    refresh_token = COALESCE(excluded.refresh_token, oauth_tokens.refresh_token)`)
+    .bind(user.id, tok.refresh_token || null, tok.access_token, Math.floor(Date.now() / 1000) + (tok.expires_in || 3600), tok.scope || '').run();
+  await startSession(c, user);
+  await audit(c.env, user.id, 'login', 'auth', user.id, 'Signed in with Google', null, ip(c));
+  return c.redirect('/');
+});
+
+// ═════════════════════════ everything below needs a session ═════════════════════════
+app.use('*', async (c, next) => {
+  const t = getCookie(c, COOKIE);
+  if (!t) return c.json({ error: 'Not signed in' }, 401);
+  const row = await c.env.DB.prepare("SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND u.status != 'disabled'")
+    .bind(await sha256(t), now()).first<User>();
+  if (!row) { deleteCookie(c, COOKIE, { path: '/' }); return c.json({ error: 'Not signed in' }, 401); }
+  c.set('user', row);
+  c.set('access', await userAccess(c.env, row));
+  await next();
+});
+
+const may = (c: any, section: SectionKey, action: Action = 'view', owner?: string | null) => allowed(c.get('access'), section, action, owner, c.get('user').id);
+const forbid = (c: any, msg = 'You don’t have access to that.') => c.json({ error: msg }, 403);
+const visibleCollections = (c: any) => COLLECTIONS.filter(d => may(c, d.section));
+
+app.get('/me', async c => {
+  const u = c.get('user');
+  const teams = await c.env.DB.prepare('SELECT t.id, t.name, t.colour FROM teams t JOIN team_members m ON m.team_id = t.id WHERE m.user_id = ?').bind(u.id).all();
+  const google = await c.env.DB.prepare("SELECT refresh_token IS NOT NULL AS connected, scope FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(u.id).first<any>();
+  return c.json({
+    user: publicUser(u), teams: teams.results, access: c.get('access'),
+    categories: await getSetting(c.env, 'categories', []),
+    calendarConnected: !!google?.connected, calendarCanWrite: !!google?.scope?.includes('calendar.events'), googleAvailable: googleConfigured(c.env),
+    perms: { manageUsers: can.manageUsers(u), superAdmin: can.superAdmin(u) },
+  });
+});
+
+app.patch('/me', async c => {
+  const u = c.get('user');
+  const body = await c.req.json<any>();
+  const settings = { ...JSON.parse(u.settings || '{}'), ...(body.settings || {}) };
+  const next = { name: body.name ?? u.name, title: body.title ?? u.title };
+  await c.env.DB.prepare('UPDATE users SET name = ?, title = ?, settings = ?, updated_at = ? WHERE id = ?')
+    .bind(String(next.name).slice(0, 80), String(next.title).slice(0, 80), JSON.stringify(settings), now(), u.id).run();
+  const changes = diff({ name: u.name, title: u.title }, next);
+  if (Object.keys(changes).length) await audit(c.env, u.id, 'update', 'user', u.id, 'Updated their profile', changes, ip(c));
+  return c.json({ ok: true });
+});
+
+app.post('/me/password', async c => {
+  const u = c.get('user');
+  const { current, next } = await c.req.json<any>();
+  if (u.password_hash && !(await verifyPassword(current || '', u.password_hash))) return c.json({ error: 'Current password is not right.' }, 400);
+  if (!next || String(next).length < 10) return c.json({ error: 'Use at least 10 characters.' }, 400);
+  await c.env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').bind(await hashPassword(next), now(), u.id).run();
+  await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(u.id, await sha256(getCookie(c, COOKIE)!)).run();
+  await audit(c.env, u.id, 'update', 'user', u.id, 'Changed their password (other devices signed out)', null, ip(c));
+  return c.json({ ok: true });
+});
+
+app.post('/me/avatar', async c => {
+  const u = c.get('user');
+  const form = await c.req.formData();
+  const f = form.get('file') as unknown as File;
+  if (!f || !f.type.startsWith('image/') || f.size > 3_000_000) return c.json({ error: 'Choose an image under 3MB.' }, 400);
+  const id = await storeFile(c, f);
+  await c.env.DB.prepare('UPDATE users SET avatar_file = ? WHERE id = ?').bind(id, u.id).run();
+  return c.json({ ok: true, avatar: `/api/files/${id}` });
+});
+
+app.get('/me/sessions', async c => {
+  const { results } = await c.env.DB.prepare('SELECT created_at, ip, ua, expires_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC').bind(c.get('user').id, now()).all();
+  return c.json(results);
+});
+app.post('/me/sessions/revoke', async c => {
+  const u = c.get('user');
+  await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(u.id, await sha256(getCookie(c, COOKIE)!)).run();
+  await audit(c.env, u.id, 'update', 'user', u.id, 'Signed out of all other devices', null, ip(c));
+  return c.json({ ok: true });
+});
+app.post('/me/google/disconnect', async c => {
+  await c.env.DB.prepare("DELETE FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(c.get('user').id).run();
+  return c.json({ ok: true });
+});
+
+// ── directory (everyone can see who is on the team, for assigning) ──
+app.get('/directory', async c => {
+  const users = await c.env.DB.prepare("SELECT id, name, email, title, avatar_file, role FROM users WHERE status != 'disabled' ORDER BY name").all<any>();
+  const teams = await c.env.DB.prepare('SELECT id, name, colour FROM teams ORDER BY name').all();
+  return c.json({
+    users: users.results.map(u => ({ id: u.id, name: u.name || u.email, email: u.email, title: u.title, role: u.role, avatar: u.avatar_file ? `/api/files/${u.avatar_file}` : null })),
+    teams: teams.results,
+  });
+});
+
+
+app.get('/admin/users', async c => {
+  if (!can.manageUsers(c.get('user'))) return forbid(c);
+  const users = await c.env.DB.prepare('SELECT * FROM users ORDER BY created_at').all<User>();
+  const mem = await c.env.DB.prepare('SELECT team_id, user_id FROM team_members').all<any>();
+  return c.json(users.results.map(u => ({ ...publicUser(u), teams: mem.results.filter(m => m.user_id === u.id).map(m => m.team_id) })));
+});
+
+function mayManage(actor: User, targetRole: string, newRole?: string) {
+  const a = roleLevel(actor.role);
+  if (a < roleLevel('admin')) return false;
+  if (actor.role === 'super_admin') return true;
+  return roleLevel(targetRole) < a && (!newRole || roleLevel(newRole) < a);
+}
+
+async function makeInvite(c: any, userId: string) {
+  const token = randomToken();
+  await c.env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(userId).run();
+  await c.env.DB.prepare('INSERT INTO invites (id, user_id, expires_at) VALUES (?,?,?)').bind(await sha256(token), userId, new Date(Date.now() + 7 * 86400000).toISOString()).run();
+  return `${origin(c)}/invite/${token}`;
+}
+
+app.post('/admin/users', async c => {
+  const actor = c.get('user');
+  const { email, name, role = 'viewer', teams = [], title = '' } = await c.req.json<any>();
+  if (!ROLES.includes(role) || !mayManage(actor, 'viewer', role)) return forbid(c, 'You cannot give someone that level of access.');
+  if (!/^\S+@\S+\.\S+$/.test(email || '')) return c.json({ error: 'Add a valid email.' }, 400);
+  const exists = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+  if (exists) return c.json({ error: 'Someone with that email is already here.' }, 400);
+  const id = newId('usr');
+  await c.env.DB.prepare('INSERT INTO users (id, email, name, title, role, status, invited_by) VALUES (?,?,?,?,?,\'invited\',?)')
+    .bind(id, email.trim(), name || '', title, role, actor.id).run();
+  for (const t of teams) await c.env.DB.prepare('INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?,?)').bind(t, id).run();
+  const link = await makeInvite(c, id);
+  await audit(c.env, actor.id, 'invite', 'user', id, `Invited ${email} as ${role}`, { role, teams }, ip(c));
+  return c.json({ ok: true, id, inviteLink: link });
+});
+
+app.post('/admin/users/:id/invite', async c => {
+  const actor = c.get('user');
+  const target = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(c.req.param('id')).first<User>();
+  if (!target || !mayManage(actor, target.role)) return forbid(c);
+  const link = await makeInvite(c, target.id);
+  await audit(c.env, actor.id, 'invite', 'user', target.id, `Made a new invite / password reset link for ${target.email}`, null, ip(c));
+  return c.json({ inviteLink: link });
+});
+
+app.patch('/admin/users/:id', async c => {
+  const actor = c.get('user');
+  const target = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(c.req.param('id')).first<User>();
+  if (!target) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<any>();
+  if (target.id === actor.id && (body.role || body.status)) return c.json({ error: 'Ask another admin to change your own access.' }, 400);
+  if (!mayManage(actor, target.role, body.role)) return forbid(c, 'You cannot change this person’s access.');
+  if (body.role && !ROLES.includes(body.role)) return c.json({ error: 'Unknown role' }, 400);
+  if (target.role === 'super_admin' && body.role && body.role !== 'super_admin') {
+    const n = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'super_admin' AND status != 'disabled'").first<{ n: number }>();
+    if ((n?.n || 0) <= 1) return c.json({ error: 'There must always be at least one super admin.' }, 400);
+  }
+  const before: any = { role: target.role, status: target.status, name: target.name, title: target.title };
+  const after: any = { ...before, ...Object.fromEntries(['role', 'status', 'name', 'title'].filter(k => body[k] !== undefined).map(k => [k, body[k]])) };
+  await c.env.DB.prepare('UPDATE users SET role = ?, status = ?, name = ?, title = ?, updated_at = ? WHERE id = ?')
+    .bind(after.role, after.status, after.name, after.title, now(), target.id).run();
+  const changes: any = diff(before, after);
+  if (Array.isArray(body.teams)) {
+    const old = (await c.env.DB.prepare('SELECT team_id FROM team_members WHERE user_id = ?').bind(target.id).all<any>()).results.map(r => r.team_id).sort();
+    await c.env.DB.prepare('DELETE FROM team_members WHERE user_id = ?').bind(target.id).run();
+    for (const t of body.teams) await c.env.DB.prepare('INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?,?)').bind(t, target.id).run();
+    if (JSON.stringify(old) !== JSON.stringify([...body.teams].sort())) changes.teams = { from: old, to: body.teams };
+  }
+  if (after.status === 'disabled') await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id).run();
+  if (Object.keys(changes).length) {
+    const action = changes.role ? 'role_change' : changes.status ? (after.status === 'disabled' ? 'suspend' : 'reactivate') : 'update';
+    await audit(c.env, actor.id, action, 'user', target.id, `Updated ${target.email}`, changes, ip(c));
+  }
+  return c.json({ ok: true });
+});
+
+app.delete('/admin/users/:id', async c => {
+  const actor = c.get('user');
+  const target = await c.env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(c.req.param('id')).first<User>();
+  if (!target) return c.json({ error: 'Not found' }, 404);
+  if (target.id === actor.id) return c.json({ error: 'You cannot remove yourself.' }, 400);
+  if (!mayManage(actor, target.role)) return forbid(c);
+  // Removing keeps their name on past work and in the audit log but blocks access for good.
+  await c.env.DB.prepare("UPDATE users SET status = 'disabled', password_hash = NULL, google_sub = NULL, email = email || '#removed-' || ?, updated_at = ? WHERE id = ?")
+    .bind(Date.now(), now(), target.id).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(target.id),
+    c.env.DB.prepare('DELETE FROM team_members WHERE user_id = ?').bind(target.id),
+    c.env.DB.prepare('DELETE FROM oauth_tokens WHERE user_id = ?').bind(target.id),
+    c.env.DB.prepare('DELETE FROM invites WHERE user_id = ?').bind(target.id),
+  ]);
+  await audit(c.env, actor.id, 'remove', 'user', target.id, `Removed ${target.email}`, { role: target.role }, ip(c));
+  return c.json({ ok: true });
+});
+
+app.get('/admin/teams', async c => {
+  const teams = await c.env.DB.prepare('SELECT * FROM teams ORDER BY name').all<any>();
+  const mem = await c.env.DB.prepare('SELECT team_id, user_id FROM team_members').all<any>();
+  return c.json(teams.results.map(t => ({ ...t, sections: JSON.parse(t.sections), members: mem.results.filter(m => m.team_id === t.id).map(m => m.user_id) })));
+});
+
+app.post('/admin/teams', async c => {
+  const actor = c.get('user');
+  if (!can.manageUsers(actor)) return forbid(c);
+  const { name, colour = 'almond', description = '', sections = ['today', 'tasks'] } = await c.req.json<any>();
+  if (!name) return c.json({ error: 'Give the team a name.' }, 400);
+  const id = newId('team');
+  const valid = sections.filter((s: string) => SECTIONS.some(x => x.key === s));
+  await c.env.DB.prepare('INSERT INTO teams (id, name, colour, description, sections) VALUES (?,?,?,?,?)').bind(id, name, colour, description, JSON.stringify(valid)).run();
+  await audit(c.env, actor.id, 'create', 'team', id, `Created team ${name}`, { sections: valid }, ip(c));
+  return c.json({ ok: true, id });
+});
+
+app.patch('/admin/teams/:id', async c => {
+  const actor = c.get('user');
+  if (!can.manageUsers(actor)) return forbid(c);
+  const t = await c.env.DB.prepare('SELECT * FROM teams WHERE id = ?').bind(c.req.param('id')).first<any>();
+  if (!t) return c.json({ error: 'Not found' }, 404);
+  const body = await c.req.json<any>();
+  const before = { name: t.name, colour: t.colour, description: t.description, sections: JSON.parse(t.sections) };
+  const after = { ...before, ...Object.fromEntries(Object.entries(body).filter(([k]) => k in before)) } as any;
+  after.sections = (after.sections || []).filter((s: string) => SECTIONS.some(x => x.key === s));
+  await c.env.DB.prepare('UPDATE teams SET name = ?, colour = ?, description = ?, sections = ? WHERE id = ?')
+    .bind(after.name, after.colour, after.description, JSON.stringify(after.sections), t.id).run();
+  if (Array.isArray(body.members)) {
+    await c.env.DB.prepare('DELETE FROM team_members WHERE team_id = ?').bind(t.id).run();
+    for (const u of body.members) await c.env.DB.prepare('INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?,?)').bind(t.id, u).run();
+  }
+  await audit(c.env, actor.id, 'update', 'team', t.id, `Updated team ${after.name}`, { ...diff(before, after), ...(body.members ? { members: { from: null, to: body.members } } : {}) }, ip(c));
+  return c.json({ ok: true });
+});
+
+app.delete('/admin/teams/:id', async c => {
+  const actor = c.get('user');
+  if (!can.manageUsers(actor)) return forbid(c);
+  const t = await c.env.DB.prepare('SELECT * FROM teams WHERE id = ?').bind(c.req.param('id')).first<any>();
+  if (!t) return c.json({ error: 'Not found' }, 404);
+  await c.env.DB.batch([c.env.DB.prepare('DELETE FROM team_members WHERE team_id = ?').bind(t.id), c.env.DB.prepare('DELETE FROM teams WHERE id = ?').bind(t.id)]);
+  await audit(c.env, actor.id, 'delete', 'team', t.id, `Deleted team ${t.name}`, null, ip(c));
+  return c.json({ ok: true });
+});
+
+
+app.get('/admin/activity', async c => {
+  if (!can.manageUsers(c.get('user'))) return forbid(c);
+  const { actor, entity, action, q, before, from, to } = c.req.query();
+  const where: string[] = [], args: any[] = [];
+  if (actor) { where.push('a.actor_id = ?'); args.push(actor); }
+  if (entity) { where.push('a.entity_type = ?'); args.push(entity); }
+  if (action) { where.push('a.action = ?'); args.push(action); }
+  if (q) { where.push('a.summary LIKE ?'); args.push(`%${q}%`); }
+  if (from) { where.push('a.created_at >= ?'); args.push(from); }
+  if (to) { where.push('a.created_at < ?'); args.push(to); }
+  if (before) { where.push('a.id < ?'); args.push(Number(before)); }
+  const limit = c.req.query('all') === '1' ? 5000 : 100;
+  const { results } = await c.env.DB.prepare(`SELECT a.*, u.name AS actor_name, u.email AS actor_email FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.id DESC LIMIT ${limit}`).bind(...args).all<any>();
+  return c.json(results.map(r => ({ ...r, changes: r.changes ? JSON.parse(r.changes) : null })));
+});
+
+// ── workspace settings, permissions, integrations ──
+app.get('/admin/settings', async c => {
+  if (!can.manageUsers(c.get('user'))) return forbid(c);
+  return c.json({ restock: await getSetting(c.env, 'restock', { lowStockUnits: 50, leadTimeDays: 60 }), categories: await getSetting(c.env, 'categories', []) });
+});
+app.put('/admin/settings/:key', async c => {
+  const actor = c.get('user'); const key = c.req.param('key');
+  if (!['restock', 'categories'].includes(key) || !can.manageUsers(actor)) return forbid(c);
+  const before = await getSetting(c.env, key, null); const value = await c.req.json<any>();
+  await setSetting(c.env, key, value);
+  await audit(c.env, actor.id, 'config', 'setting', key, `Changed ${key} settings`, { from: before, to: value }, ip(c));
+  return c.json({ ok: true });
+});
+
+app.get('/admin/permissions', async c => {
+  if (!can.manageUsers(c.get('user'))) return forbid(c);
+  return c.json({ matrix: await permissionMatrix(c.env), defaults: DEFAULT_PERMISSIONS });
+});
+app.put('/admin/permissions', async c => {
+  const actor = c.get('user');
+  if (!can.superAdmin(actor)) return forbid(c, 'Only a Super Admin can change permissions.');
+  const body = await c.req.json<any>();
+  const clean: any = {};
+  for (const r of ROLES) {
+    if (r === 'super_admin') continue;
+    clean[r] = {};
+    for (const s of SECTIONS) clean[r][s.key] = ACTIONS.filter(a => (body?.[r]?.[s.key] || []).includes(a));
+  }
+  const before = await permissionMatrix(c.env);
+  await setSetting(c.env, 'permissions', clean);
+  await audit(c.env, actor.id, 'permission_change', 'permissions', null, 'Changed role permissions', diff(before as any, clean), ip(c));
+  return c.json({ ok: true });
+});
+
+app.get('/admin/integrations', async c => {
+  if (!can.manageUsers(c.get('user'))) return forbid(c);
+  const { results } = await c.env.DB.prepare('SELECT * FROM integration_status').all<any>();
+  const st = Object.fromEntries(results.map(r => [r.provider, r]));
+  const me = await c.env.DB.prepare("SELECT refresh_token IS NOT NULL AS ok FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(c.get('user').id).first<any>();
+  return c.json([
+    { key: 'shopify', name: 'Shopify', role: 'Sales, orders, products and stock', configured: shopifyConfigured(c.env), detail: c.env.SHOPIFY_STORE_DOMAIN || null, ...st.shopify },
+    { key: 'klaviyo', name: 'Klaviyo', role: 'Email + SMS performance', configured: klaviyoConfigured(c.env), ...st.klaviyo },
+    { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
+    { key: 'drive', name: 'Google Drive', role: 'File storage. Links and previews, no connection needed', configured: true, linkOnly: true },
+  ]);
+});
+app.post('/admin/integrations/:p/test', async c => {
+  if (!can.manageUsers(c.get('user'))) return forbid(c);
+  try { return c.json({ ok: true, message: await testIntegration(c.env, c.req.param('p'), c.get('user').id) }); }
+  catch (e: any) { return c.json({ ok: false, message: e.message }); }
+});
+
+// ═════════════════════════ records (every database) ═════════════════════════
+function cleanData(collection: string, input: Record<string, any>) {
+  const def = COLLECTION_MAP[collection];
+  const out: Record<string, any> = {};
+  for (const f of def.fields) {
+    if (f.system && f.key !== 'inputs') continue;
+    if (!(f.key in input)) continue;
+    let v = input[f.key];
+    if (v === '' || v === undefined) v = null;
+    if (v !== null && (f.type === 'number' || f.type === 'money')) { v = Number(v); if (isNaN(v)) v = null; }
+    if (v !== null && (f.type === 'url' || f.type === 'image') && !/^https:\/\//i.test(String(v)) && !String(v).startsWith('/api/files/')) v = 'https://' + String(v).replace(/^\w+:\/\//, '');
+    if (v !== null && (f.type === 'multiselect' || f.type === 'relations') && !Array.isArray(v)) v = [v];
+    if (f.type === 'checkbox') v = !!v;
+    if (typeof v === 'string') v = v.slice(0, 20000);
+    out[f.key] = v;
+  }
+  return out;
+}
+const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...JSON.parse(r.data), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
+const titleOf = (col: string, d: any) => d[COLLECTION_MAP[col].titleField] || COLLECTION_MAP[col].singular;
+
+app.get('/records/:collection', async c => {
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def) return c.json({ error: 'Unknown list' }, 404);
+  if (!may(c, def.section)) return forbid(c);
+  const archived = c.req.query('archived') === '1' ? 1 : 0;
+  const { results } = await c.env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = ? ORDER BY updated_at DESC LIMIT 5000').bind(def.key, archived).all();
+  return c.json(results.map(rowOut));
+});
+
+app.get('/records/:collection/:id', async c => {
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def || !may(c, def.section)) return forbid(c);
+  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ? AND collection = ?').bind(c.req.param('id'), def.key).first();
+  return row ? c.json(rowOut(row)) : c.json({ error: 'Not found' }, 404);
+});
+
+// everything that points at this record (tasks for a campaign, posts in a campaign, docs for a product…)
+app.get('/records/:collection/:id/links', async c => {
+  const key = c.req.param('collection'), id = c.req.param('id');
+  const def = COLLECTION_MAP[key];
+  if (!def || !may(c, def.section)) return forbid(c);
+  const out: any[] = [];
+  for (const other of visibleCollections(c)) {
+    const refs = other.fields.filter(f => (f.type === 'relation' || f.type === 'relations') && f.relation === key);
+    for (const f of refs) {
+      const sql = f.type === 'relation'
+        ? `SELECT * FROM records WHERE collection = ? AND archived = 0 AND json_extract(data, '$.${f.key}') = ?`
+        : `SELECT r.* FROM records r, json_each(r.data, '$.${f.key}') j WHERE r.collection = ? AND r.archived = 0 AND j.value = ?`;
+      const { results } = await c.env.DB.prepare(sql).bind(other.key, id).all<any>();
+      for (const r of results) {
+        const d = JSON.parse(r.data);
+        out.push({ collection: other.key, label: other.label, id: r.id, title: titleOf(other.key, d), status: other.statusField ? d[other.statusField] : null, date: other.dateField ? d[other.dateField] : null });
+      }
+    }
+  }
+  return c.json(out);
+});
+
+app.get('/records/:collection/:id/history', async c => {
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def || !may(c, def.section)) return forbid(c);
+  const { results } = await c.env.DB.prepare(`SELECT a.*, u.name AS actor_name, u.email AS actor_email FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+    WHERE a.entity_type = ? AND a.entity_id = ? ORDER BY a.id DESC LIMIT 50`).bind(def.key, c.req.param('id')).all<any>();
+  return c.json(results.map(r => ({ ...r, changes: r.changes ? JSON.parse(r.changes) : null })));
+});
+
+async function notifyAssignee(c: any, def: any, id: string, before: any, after: any) {
+  const u = c.get('user');
+  for (const k of ['assignee', 'owner']) {
+    if (after[k] && after[k] !== before?.[k] && after[k] !== u.id && def.fields.some((f: any) => f.key === k))
+      await notify(c.env, after[k], 'assigned', `${u.name || u.email} assigned you “${titleOf(def.key, after)}”`, def.key, id);
+  }
+}
+
+app.post('/records/:collection', async c => {
+  const u = c.get('user');
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def) return c.json({ error: 'Unknown list' }, 404);
+  if (!may(c, def.section, 'create')) return forbid(c);
+  const data = cleanData(def.key, await c.req.json<any>());
+  for (const f of def.fields.filter(f => f.required)) if (data[f.key] == null) return c.json({ error: `Add ${f.label.toLowerCase()}.` }, 400);
+  const id = newId(def.key.slice(0, 4));
+  await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, def.key, JSON.stringify(data), u.id, u.id).run();
+  await audit(c.env, u.id, 'create', def.key, id, `Added ${def.singular} “${titleOf(def.key, data)}”`, data, ip(c));
+  await notifyAssignee(c, def, id, null, data);
+  const automation = await afterCreate(c.env, u.id, def.key, id, data);
+  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(id).first();
+  return c.json({ ...rowOut(row), _automation: automation });
+});
+
+app.patch('/records/:collection/:id', async c => {
+  const u = c.get('user');
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def) return c.json({ error: 'Unknown list' }, 404);
+  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ? AND collection = ?').bind(c.req.param('id'), def.key).first<any>();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  if (!may(c, def.section, 'edit', row.created_by)) return forbid(c, 'You can only edit things you added.');
+  const before = JSON.parse(row.data);
+  const after = { ...before, ...cleanData(def.key, await c.req.json<any>()) };
+  const changes = diff(before, after);
+  if (!Object.keys(changes).length) return c.json(rowOut(row));
+  await c.env.DB.prepare('UPDATE records SET data = ?, updated_by = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(after), u.id, now(), row.id).run();
+  const names = Object.keys(changes).map(k => def.fields.find(f => f.key === k)?.label.toLowerCase() || k).join(', ');
+  await audit(c.env, u.id, 'update', def.key, row.id, `Changed ${names} on “${titleOf(def.key, after)}”`, changes, ip(c));
+  await notifyAssignee(c, def, row.id, before, after);
+  const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after);
+  return c.json({ ...rowOut({ ...row, data: JSON.stringify(after), updated_by: u.id, updated_at: now() }), _automation: automation });
+});
+
+app.delete('/records/:collection/:id', async c => {
+  const u = c.get('user');
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def) return c.json({ error: 'Unknown list' }, 404);
+  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ? AND collection = ?').bind(c.req.param('id'), def.key).first<any>();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  if (!may(c, def.section, 'delete', row.created_by)) return forbid(c, 'Ask someone with delete access.');
+  await c.env.DB.prepare('UPDATE records SET archived = 1, updated_by = ?, updated_at = ? WHERE id = ?').bind(u.id, now(), row.id).run();
+  await audit(c.env, u.id, 'delete', def.key, row.id, `Deleted ${def.singular} “${titleOf(def.key, JSON.parse(row.data))}” (restorable)`, null, ip(c));
+  return c.json({ ok: true });
+});
+
+app.post('/records/:collection/:id/restore', async c => {
+  const u = c.get('user');
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def || !may(c, def.section, 'delete')) return forbid(c);
+  await c.env.DB.prepare('UPDATE records SET archived = 0, updated_by = ?, updated_at = ? WHERE id = ? AND collection = ?').bind(u.id, now(), c.req.param('id'), def.key).run();
+  await audit(c.env, u.id, 'restore', def.key, c.req.param('id'), `Restored a ${def.singular}`, null, ip(c));
+  return c.json({ ok: true });
+});
+
+// turn an idea into a planned post, without retyping it
+app.post('/records/ideas/:id/convert', async c => {
+  const u = c.get('user');
+  if (!may(c, 'marketing', 'create')) return forbid(c);
+  const row = await c.env.DB.prepare("SELECT * FROM records WHERE id = ? AND collection = 'ideas'").bind(c.req.param('id')).first<any>();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  const idea = JSON.parse(row.data);
+  const { date } = await c.req.json<any>().catch(() => ({}));
+  const post = { title: idea.title, status: date ? 'planned' : 'idea', platform: idea.platform || ['instagram'], pillar: idea.pillar || null, caption: idea.notes || null, idea: row.id, date: date || null };
+  const id = newId('post');
+  await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, 'posts', JSON.stringify(post), u.id, u.id).run();
+  await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...idea, status: 'scheduled' }), now(), row.id).run();
+  await audit(c.env, u.id, 'create', 'posts', id, `Turned idea “${idea.title}” into a post`, post, ip(c));
+  return c.json({ ok: true, id });
+});
+
+// ═════════════════════════ planner feed ═════════════════════════
+const CAL_COLS = ['tasks', 'posts', 'campaigns', 'crm', 'launches', 'projects', 'compliance', 'products'];
+app.get('/calendar', async c => {
+  const u = c.get('user');
+  const from = c.req.query('from') || new Date().toISOString();
+  const to = c.req.query('to') || new Date(Date.now() + 31 * 86400000).toISOString();
+  const cols = CAL_COLS.map(k => COLLECTION_MAP[k]).filter(d => may(c, d.section));
+  const items: any[] = [];
+  if (cols.length) {
+    const { results } = await c.env.DB.prepare(`SELECT * FROM records WHERE archived = 0 AND collection IN (${cols.map(() => '?').join(',')})`).bind(...cols.map(d => d.key)).all<any>();
+    for (const r of results) {
+      const def = COLLECTION_MAP[r.collection], d = JSON.parse(r.data), when = d[def.dateField!];
+      if (!when || String(when).slice(0, 10) < from.slice(0, 10) || when > to) continue;
+      if (r.collection === 'compliance' && d.status === 'not applicable') continue;
+      items.push({
+        id: r.id, collection: r.collection, source: 'hq', title: r.collection === 'compliance' ? `${d.type} review` : titleOf(r.collection, d),
+        start: when, allDay: String(when).length <= 10, status: def.statusField ? d[def.statusField] : null,
+        category: d.reminder ? 'reminder' : d.category || def.calendarCategory || 'admin', assignee: d.assignee || d.owner || null, priority: d.priority || null,
+        done: ['completed', 'published', 'sent', 'launched'].includes(d.status),
+      });
+    }
+  }
+  const g = await calendarEvents(c.env, u.id, from, to);
+  for (const e of g.events) items.push({ ...e, collection: 'google', source: 'google', category: 'meeting' });
+  items.sort((a, b) => String(a.start).localeCompare(String(b.start)));
+  return c.json({ items, google: { connected: g.connected, available: g.available, error: (g as any).error || null } });
+});
+
+app.post('/calendar/events', async c => {
+  const u = c.get('user');
+  if (!may(c, 'planner', 'create')) return forbid(c);
+  const body = await c.req.json<any>();
+  if (!body.title || !body.start) return c.json({ error: 'Add a title and a start time.' }, 400);
+  try {
+    const ev = await createCalendarEvent(c.env, u.id, body);
+    await audit(c.env, u.id, 'create', 'calendar_event', ev.id, `Added Google Calendar event “${String(body.title).slice(0, 80)}”`, null, ip(c));
+    return c.json(ev);
+  } catch (e: any) { return c.json({ error: e.message }, 400); }
+});
+
+// ═════════════════════════ search ═════════════════════════
+app.get('/search', async c => {
+  const q = (c.req.query('q') || '').trim();
+  if (q.length < 2) return c.json([]);
+  const cols = visibleCollections(c);
+  const out: any[] = [];
+  if (cols.length) {
+    const { results } = await c.env.DB.prepare(`SELECT * FROM records WHERE archived = 0 AND collection IN (${cols.map(() => '?').join(',')}) AND data LIKE ? ORDER BY updated_at DESC LIMIT 60`)
+      .bind(...cols.map(d => d.key), `%${q.replace(/[%_]/g, '')}%`).all<any>();
+    const ql = q.toLowerCase();
+    for (const r of results) {
+      const def = COLLECTION_MAP[r.collection], d = JSON.parse(r.data), title = String(titleOf(r.collection, d));
+      out.push({ kind: 'record', collection: r.collection, label: def.singular, id: r.id, title, sub: def.statusField ? d[def.statusField] : null,
+        score: title.toLowerCase().startsWith(ql) ? 0 : title.toLowerCase().includes(ql) ? 1 : 2 });
+    }
+  }
+  out.sort((a, b) => a.score - b.score);
+  if (may(c, 'commerce') && shopifyConfigured(c.env) && (/^#?\d{3,}$/.test(q) || q.length >= 3)) {
+    try { for (const o of await shopifyOrderSearch(c.env, q)) out.push({ kind: 'order', label: 'Shopify order', title: o.name, sub: o.sub, link: o.link }); } catch { /* search still works without Shopify */ }
+  }
+  return c.json(out.slice(0, 25));
+});
+
+// ═════════════════════════ notifications ═════════════════════════
+app.get('/notifications', async c => {
+  const u = c.get('user');
+  const prefs = { assigned: true, due: true, compliance: true, stock: true, integrations: true, ...(JSON.parse(u.settings || '{}').notify || {}) };
+  const items: any[] = [];
+  const today = new Date().toISOString().slice(0, 10);
+  if (prefs.assigned) {
+    const { results } = await c.env.DB.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(u.id).all<any>();
+    for (const n of results) items.push({ key: 'n' + n.id, kind: n.kind, title: n.title, collection: n.collection, record_id: n.record_id, at: n.created_at, read: !!n.read_at, stored: n.id });
+  }
+  if (prefs.due && may(c, 'planner')) {
+    const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'tasks' AND archived = 0 AND json_extract(data, '$.status') != 'completed' AND json_extract(data, '$.due') < ? AND (json_extract(data, '$.assignee') = ? OR json_extract(data, '$.assignee') IS NULL)")
+      .bind(today + 'T23:59:59', u.id).all<any>();
+    for (const r of results) { const d = JSON.parse(r.data); const overdue = d.due.slice(0, 10) < today;
+      items.push({ key: 't' + r.id, kind: overdue ? 'overdue' : 'due', title: `${overdue ? 'Overdue' : 'Due today'}: ${d.title}`, collection: 'tasks', record_id: r.id, at: d.due, read: false }); }
+  }
+  if (prefs.compliance && may(c, 'products')) {
+    const soon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'compliance' AND archived = 0").all<any>();
+    for (const r of results) { const d = JSON.parse(r.data);
+      if (d.review && d.review <= soon && d.status !== 'not applicable') items.push({ key: 'c' + r.id, kind: 'compliance', title: `${d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
+      if (d.status === 'missing') items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.type} is missing`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
+  }
+  if (prefs.stock && may(c, 'commerce') && shopifyConfigured(c.env)) {
+    try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce?tab=inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
+  }
+  if (prefs.integrations && can.manageUsers(u)) {
+    const { results } = await c.env.DB.prepare('SELECT * FROM integration_status WHERE last_error IS NOT NULL').all<any>();
+    for (const r of results) items.push({ key: 'i' + r.provider, kind: 'integration', title: `${r.provider} sync problem: ${r.last_error}`, link: '/settings?tab=integrations', at: r.last_error_at, read: false });
+  }
+  return c.json({ items, unread: items.filter(i => !i.read).length });
+});
+app.post('/notifications/read', async c => {
+  await c.env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').bind(now(), c.get('user').id).run();
+  return c.json({ ok: true });
+});
+
+// ═════════════════════════ integrations data ═════════════════════════
+const RANGES: Range[] = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'custom'];
+const fail = (c: any, e: any) => c.json({ connected: true, error: e.message }, 502);
+app.get('/commerce/sales', async c => {
+  if (!may(c, 'commerce')) return forbid(c);
+  const range = (RANGES.includes(c.req.query('range') as Range) ? c.req.query('range') : 'this_month') as Range;
+  try { return c.json(await salesSummary(c.env, range, c.req.query('from'), c.req.query('to'), c.req.query('refresh') === '1')); } catch (e) { return fail(c, e); }
+});
+app.get('/commerce/inventory', async c => {
+  if (!may(c, 'commerce') && !may(c, 'products')) return forbid(c);
+  try { return c.json(await inventory(c.env, c.req.query('refresh') === '1')); } catch (e) { return fail(c, e); }
+});
+app.get('/marketing/klaviyo', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  try { return c.json(await klaviyoSummary(c.env, c.req.query('refresh') === '1')); } catch (e) { return fail(c, e); }
+});
+
+// ═════════════════════════ overview ═════════════════════════
+app.get('/overview', async c => {
+  const u = c.get('user');
+  const safe = async (p: () => Promise<any>) => { try { return await p(); } catch (e: any) { return { connected: true, error: e.message }; } };
+  const [today, week, month, stock] = may(c, 'commerce')
+    ? await Promise.all([safe(() => salesSummary(c.env, 'today')), safe(() => salesSummary(c.env, 'this_week')), safe(() => salesSummary(c.env, 'this_month')), safe(() => inventory(c.env))])
+    : [null, null, null, null];
+  const strip = (s: any) => s && (s.connected === false || s.error ? s : { connected: true, current: s.current, prior: s.prior, labels: s.labels, series: s.series, previous: s.previous, currency: s.currency, products: s.products.slice(0, 5) });
+  const records = async (col: string) => may(c, COLLECTION_MAP[col].section)
+    ? (await c.env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = 0').bind(col).all<any>()).results.map(rowOut) : [];
+  const [tasks, posts, campaigns, launches, products] = await Promise.all(['tasks', 'posts', 'campaigns', 'launches', 'products'].map(records));
+  const todayKey = new Date().toISOString().slice(0, 10), in14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  const mine = tasks.filter((t: any) => t.status !== 'completed' && (!t.assignee || t.assignee === u.id));
+  return c.json({
+    sales: { today: strip(today), week: strip(week), month: strip(month) },
+    stock: stock && (stock.connected === false || stock.error ? stock : { connected: true, needsAction: stock.needsAction, products: stock.products.slice(0, 8) }),
+    tasks: {
+      today: mine.filter((t: any) => t.due && t.due.slice(0, 10) === todayKey).sort((a: any, b: any) => a.due.localeCompare(b.due)),
+      overdue: mine.filter((t: any) => t.due && t.due.slice(0, 10) < todayKey).sort((a: any, b: any) => a.due.localeCompare(b.due)),
+      upcoming: mine.filter((t: any) => t.due && t.due.slice(0, 10) > todayKey && t.due.slice(0, 10) <= in14).sort((a: any, b: any) => a.due.localeCompare(b.due)).slice(0, 10),
+      reminders: mine.filter((t: any) => t.reminder).slice(0, 6),
+    },
+    campaigns: campaigns.filter((x: any) => x.status !== 'completed' && (!x.end || x.end >= todayKey)).sort((a: any, b: any) => String(a.start || '9').localeCompare(String(b.start || '9'))).slice(0, 6),
+    posts: posts.filter((p: any) => p.date && p.date.slice(0, 10) >= todayKey && p.status !== 'published').sort((a: any, b: any) => a.date.localeCompare(b.date)).slice(0, 8),
+    launches: launches.filter((l: any) => l.status !== 'launched').sort((a: any, b: any) => String(a.target).localeCompare(String(b.target))).slice(0, 5),
+    development: products.filter((p: any) => p.status && !['live', 'discontinued'].includes(p.status)).sort((a: any, b: any) => String(b._updated_at).localeCompare(String(a._updated_at))).slice(0, 6),
+  });
+});
+
+// ═════════════════════════ finance ═════════════════════════
+const MARKETING_CATS = ['marketing', 'advertising', 'influencer + pr', 'photography'];
+function expenseInMonth(e: any, ym: string) {
+  if (!e.date || !e.amount) return false;
+  const d = String(e.date).slice(0, 7);
+  if (e.recurring === 'monthly') return d <= ym;
+  if (e.recurring === 'yearly') return d <= ym && d.slice(5) === ym.slice(5);
+  return d === ym;
+}
+app.get('/finance', async c => {
+  if (!may(c, 'finance')) return forbid(c);
+  const ym = /^\d{4}-\d{2}$/.test(c.req.query('month') || '') ? c.req.query('month')! : new Date().toISOString().slice(0, 7);
+  const rows = async (col: string) => (await c.env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = 0').bind(col).all<any>()).results.map(rowOut);
+  const [expenses, budgets, campaigns, launches, products] = await Promise.all(['expenses', 'budgets', 'campaigns', 'launches', 'products'].map(rows));
+  const monthExp = expenses.filter((e: any) => expenseInMonth(e, ym));
+  const spent = monthExp.reduce((a: number, e: any) => a + Number(e.amount), 0);
+  const byCat: Record<string, number> = {};
+  for (const e of monthExp) byCat[e.category || 'other'] = (byCat[e.category || 'other'] || 0) + Number(e.amount);
+  const trend = Array.from({ length: 6 }, (_, i) => { const d = new Date(ym + '-15T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() - (5 - i)); const k = d.toISOString().slice(0, 7);
+    return { month: k, spent: expenses.filter((e: any) => expenseInMonth(e, k)).reduce((a: number, e: any) => a + Number(e.amount), 0) }; });
+  const budgetRows = budgets.map((b: any) => ({ id: b.id, name: b.name, planned: Number(b.amount) || 0,
+    actual: b.scope === 'expense category' ? byCat[b.category] || 0 : spent }));
+  const linked = (key: string, id: string) => expenses.filter((e: any) => e[key] === id).reduce((a: number, e: any) => a + Number(e.amount || 0), 0);
+  const campaignBudgets = campaigns.filter((x: any) => x.budget).map((x: any) => ({ id: x.id, name: x.name, planned: x.budget, actual: linked('campaign', x.id) }));
+  const launchBudgets = launches.filter((x: any) => x.budget).map((x: any) => ({ id: x.id, name: x.name, planned: x.budget, actual: linked('launch', x.id) }));
+
+  let revenue: any = { connected: shopifyConfigured(c.env) };
+  let profit: any = null;
+  if (shopifyConfigured(c.env) && may(c, 'commerce')) {
+    try {
+      const [y, m] = ym.split('-').map(Number); const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const s: any = await salesSummary(c.env, 'custom', `${ym}-01`, `${ym}-${String(last).padStart(2, '0')}`);
+      revenue = { connected: true, ...s.current, currency: s.currency };
+      const bySku: Record<string, any> = {}, byName: Record<string, any> = {};
+      for (const p of products) { if (p.sku) bySku[p.sku] = p; byName[String(p.name).toLowerCase()] = p; }
+      let cogs = 0, unitsKnown = 0, unitsAll = 0;
+      const lines = s.products.map((l: any) => {
+        const p = (l.sku && bySku[l.sku]) || byName[String(l.title).toLowerCase()];
+        const unit = p?.unit_cost != null ? Number(p.unit_cost) : null;
+        unitsAll += l.units; if (unit != null) { unitsKnown += l.units; cogs += unit * l.units; }
+        return { title: l.title, units: l.units, revenue: l.revenue, unitCost: unit, cogs: unit != null ? unit * l.units : null, gross: unit != null ? l.revenue - unit * l.units : null };
+      });
+      const marketing = monthExp.filter((e: any) => MARKETING_CATS.includes(e.category)).reduce((a: number, e: any) => a + Number(e.amount), 0);
+      profit = { lines, costCoverage: unitsAll ? unitsKnown / unitsAll : 1, cogs, grossProfit: revenue.netSales - cogs, contribution: revenue.netSales - cogs - marketing, marketing, estimatedNet: revenue.netSales - cogs - spent };
+    } catch (e: any) { revenue = { connected: true, error: e.message }; }
+  }
+  return c.json({ month: ym, spent, byCategory: byCat, trend, budgets: budgetRows, campaignBudgets, launchBudgets, revenue, profit });
+});
+
+// files ─────────────────────────────────────────────────────────
+
+// ═════════════════════════ files (R2) ═════════════════════════
+async function storeFile(c: any, f: File) {
+  const id = newId('file');
+  const key = `${id}/${f.name.replace(/[^\w.\-]+/g, '_')}`;
+  await c.env.FILES.put(key, f.stream(), { httpMetadata: { contentType: f.type || 'application/octet-stream' } });
+  await c.env.DB.prepare('INSERT INTO files (id, r2_key, name, mime, size, uploaded_by) VALUES (?,?,?,?,?,?)')
+    .bind(id, key, f.name, f.type || 'application/octet-stream', f.size, c.get('user').id).run();
+  return id;
+}
+
+app.post('/files', async c => {
+  const u = c.get('user');
+  if (!SECTIONS.some(s => may(c, s.key, 'create'))) return forbid(c);
+  const form = await c.req.formData();
+  const f = form.get('file') as unknown as File;
+  if (!f || typeof f === 'string') return c.json({ error: 'No file' }, 400);
+  if (f.size > 50_000_000) return c.json({ error: 'Files must be under 50MB.' }, 400);
+  const id = await storeFile(c, f);
+  await audit(c.env, u.id, 'upload', 'file', id, `Uploaded ${f.name}`, { size: f.size }, ip(c));
+  return c.json({ id, name: f.name, url: `/api/files/${id}` });
+});
+
+app.get('/files/:id', async c => {
+  const f = await c.env.DB.prepare('SELECT * FROM files WHERE id = ?').bind(c.req.param('id')).first<any>();
+  if (!f) return c.json({ error: 'Not found' }, 404);
+  const obj = await c.env.FILES.get(f.r2_key);
+  if (!obj) return c.json({ error: 'Not found' }, 404);
+  const inline = /^(image|application\/pdf)/.test(f.mime);
+  return new Response(obj.body, { headers: {
+    'Content-Type': f.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${f.name.replace(/"/g, '')}"`,
+  } });
+});
+
+app.get('/files/:id/meta', async c => {
+  const f = await c.env.DB.prepare('SELECT id, name, mime, size, created_at FROM files WHERE id = ?').bind(c.req.param('id')).first();
+  return f ? c.json(f) : c.json({ error: 'Not found' }, 404);
+});
+
+export const onRequest: PagesFunction<Env> = ctx => app.fetch(ctx.request, ctx.env, ctx as any);
