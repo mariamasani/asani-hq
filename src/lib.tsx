@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s; } }
 
@@ -96,3 +96,16 @@ export function download(name: string, text: string, type = 'text/csv') {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
 }
 export const isoDay = (d: Date) => dayKey(d);
+
+// ── brand logo ──
+// Served by the API so a Super Admin can replace it in Settings > Brand without a code change.
+// After an upload, bumpLogo() gives every logo on the page a fresh URL so it updates at once.
+export type LogoSlot = 'main' | 'light';
+let logoVersion = 0;
+const logoListeners = new Set<() => void>();
+export function bumpLogo() { logoVersion++; logoListeners.forEach(f => f()); }
+export const logoSrc = (slot: LogoSlot, v = logoVersion) => `/api/brand/logo/${slot}${v ? `?v=${v}` : ''}`;
+export function useLogo(slot: LogoSlot) {
+  const v = useSyncExternalStore(f => { logoListeners.add(f); return () => logoListeners.delete(f); }, () => logoVersion);
+  return logoSrc(slot, v);
+}

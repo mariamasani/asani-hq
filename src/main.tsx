@@ -10,7 +10,7 @@ import '@fontsource/cormorant-garamond/500-italic.css';
 import '@fontsource/cormorant-garamond/600.css';
 import './styles.css';
 import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
-import { ago, api, useSession, SessionProvider } from './lib';
+import { ago, api, logoSrc, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I } from './ui';
 import { Login, Setup, Invite } from './pages/Auth';
@@ -128,10 +128,11 @@ function Shell({ children }: { children: ReactNode }) {
     if (home && home !== '/' && loc.pathname === '/' && !seen) go(home, { replace: true });
   }, []);
   const sections = SECTIONS.filter(s => me.access[s.key]?.includes('view'));
+  const logo = useLogo('main');
   return <div className="shell">
     {nav && <div className="scrim" onClick={() => setNav(false)} />}
     <nav className={'side' + (nav ? ' open' : '')} aria-label="Main">
-      <Link to="/" className="brand"><img src="/brand/logo-gold.png" alt="Aṣani" /><span>Headquarters</span></Link>
+      <Link to="/" className="brand"><img src={logo} alt="Aṣani" /><span>Headquarters</span></Link>
       <div className="nav">{sections.map(s => <NavLink key={s.key} to={s.path} end={s.path === '/'}>{ICON[s.key]}{s.label}</NavLink>)}</div>
       <div className="foot"><NavLink to="/settings" className="row nowrap small soft" style={{ textDecoration: 'none' }}>{I.settings} Settings</NavLink></div>
     </nav>
@@ -155,7 +156,7 @@ function Guard({ section, children }: { section: string; children: ReactNode }) 
 }
 
 function App() {
-  return <SessionProvider fallback={<div className="auth" style={{ display: 'grid', placeItems: 'center', gridTemplateColumns: '1fr' }}><img src="/brand/logo-gold.png" alt="Aṣani" style={{ width: 160, opacity: .7 }} /></div>}>
+  return <SessionProvider fallback={<div className="auth" style={{ display: 'grid', placeItems: 'center', gridTemplateColumns: '1fr' }}><img src={logoSrc('main')} alt="Aṣani" style={{ width: 160, opacity: .7 }} /></div>}>
     <ActionsProvider>
       <Shell>
         <Routes>

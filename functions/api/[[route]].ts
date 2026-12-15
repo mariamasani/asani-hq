@@ -9,6 +9,7 @@ import {
   shopifyConfigured, klaviyoConfigured, googleConfigured, type Range,
 } from '../_lib/integrations';
 import { afterCreate, afterUpdate } from '../_lib/automations';
+import { LOGO_SLOTS, isLogoSlot, validateLogo, type BrandSettings } from '../_lib/brand';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
 type Vars = { user: User; access: Access };
@@ -145,6 +146,20 @@ app.get('/auth/google/callback', async c => {
   await startSession(c, user);
   await audit(c.env, user.id, 'login', 'auth', user.id, 'Signed in with Google', null, ip(c));
   return c.redirect('/');
+});
+
+// Brand logo: public, because the sign-in page shows it before anyone is signed in.
+// Serves the super admin's upload if there is one, otherwise the logo that ships with the code.
+app.get('/brand/logo/:slot', async c => {
+  const slot = c.req.param('slot');
+  if (!isLogoSlot(slot)) return c.json({ error: 'Not found' }, 404);
+  const rec = (await getSetting<BrandSettings>(c.env, 'brand', {}))[slot];
+  const obj = rec ? await c.env.FILES.get(rec.file) : null;
+  if (!rec || !obj) return new Response(null, { status: 302, headers: { Location: LOGO_SLOTS[slot].default, 'Cache-Control': 'no-cache' } });
+  const etag = obj.httpEtag;
+  const headers = { 'Content-Type': rec.mime, 'Cache-Control': 'no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" };
+  if (c.req.header('if-none-match') === etag) { obj.body.cancel(); return new Response(null, { status: 304, headers }); }
+  return new Response(obj.body, { headers });
 });
 
 // ═════════════════════════ everything below needs a session ═════════════════════════
@@ -407,6 +422,52 @@ app.put('/admin/settings/:key', async c => {
   await setSetting(c.env, key, value);
   await audit(c.env, actor.id, 'config', 'setting', key, `Changed ${key} settings`, { from: before, to: value }, ip(c));
   return c.json({ ok: true });
+});
+
+// ── brand logo (Super Admin only) ──
+const brandView = (b: BrandSettings) => Object.fromEntries(Object.entries(LOGO_SLOTS).map(([k, v]) => {
+  const r = b[k as keyof BrandSettings];
+  return [k, { label: v.label, custom: !!r, name: r?.name ?? null, size: r?.size ?? null, updated_at: r?.updated_at ?? null, url: `/api/brand/logo/${k}` }];
+}));
+app.get('/admin/brand', async c => {
+  if (!can.superAdmin(c.get('user'))) return forbid(c, 'Only a Super Admin can change the logo.');
+  return c.json(brandView(await getSetting<BrandSettings>(c.env, 'brand', {})));
+});
+app.put('/admin/brand/logo/:slot', async c => {
+  const actor = c.get('user'); const slot = c.req.param('slot');
+  if (!can.superAdmin(actor)) return forbid(c, 'Only a Super Admin can change the logo.');
+  if (!isLogoSlot(slot)) return c.json({ error: 'Not found' }, 404);
+  let f: File | null = null;
+  try { const v = (await c.req.formData()).get('file'); f = v && typeof v !== 'string' ? v as unknown as File : null; } catch { /* not a form */ }
+  if (!f) return c.json({ error: 'Choose an image to upload.' }, 400);
+  if (f.size > 2_000_000) return c.json({ error: 'The logo must be under 2 MB.' }, 400);
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  const check = validateLogo(bytes);
+  if ('error' in check) return c.json({ error: check.error }, 400);
+  const brand = await getSetting<BrandSettings>(c.env, 'brand', {});
+  const before = brand[slot];
+  const key = `brand/${slot}/${newId('logo')}`;
+  await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: check.mime } });
+  const name = f.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120) || 'logo';
+  brand[slot] = { file: key, name, mime: check.mime, size: bytes.length, updated_at: now(), updated_by: actor.id };
+  await setSetting(c.env, 'brand', brand);
+  if (before) await c.env.FILES.delete(before.file);
+  await audit(c.env, actor.id, 'config', 'setting', 'brand', `Changed the ${LOGO_SLOTS[slot].label.toLowerCase()}`, { from: before?.name ?? 'built-in logo', to: name }, ip(c));
+  return c.json(brandView(brand));
+});
+app.delete('/admin/brand/logo/:slot', async c => {
+  const actor = c.get('user'); const slot = c.req.param('slot');
+  if (!can.superAdmin(actor)) return forbid(c, 'Only a Super Admin can change the logo.');
+  if (!isLogoSlot(slot)) return c.json({ error: 'Not found' }, 404);
+  const brand = await getSetting<BrandSettings>(c.env, 'brand', {});
+  const before = brand[slot];
+  if (before) {
+    delete brand[slot];
+    await setSetting(c.env, 'brand', brand);
+    await c.env.FILES.delete(before.file);
+    await audit(c.env, actor.id, 'config', 'setting', 'brand', `Restored the original ${LOGO_SLOTS[slot].label.toLowerCase()}`, { from: before.name, to: 'built-in logo' }, ip(c));
+  }
+  return c.json(brandView(brand));
 });
 
 app.get('/admin/permissions', async c => {

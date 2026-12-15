@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, fmtDate, money, pct, useApi, useSession, int } from '../lib';
+import { api, fmtDate, money, pct, useApi, useSession, int, logoSrc } from '../lib';
 import { useActions } from '../actions';
 import { CalNav, Calendar, type CalItem } from '../calendar';
 import { CollectionView, RecordBoard, RecordTable, useRecords, type Rec } from '../records';
@@ -45,7 +45,7 @@ function Library() {
     {!rows ? <p className="small muted">Loading…</p> : !list.length ? <div className="card"><Empty title="Nothing here yet">Add your brand strategy, guidelines and logo folder from Drive.</Empty></div> :
       <div className="grid g4">{list.map(r => <div key={r.id} className="card flush" style={{ cursor: 'pointer' }} onClick={() => open('library', r.id)}>
         <div style={{ aspectRatio: '16 / 10', background: r.thumb && !embedUrl(r.thumb) ? `center / cover url("${r.thumb}")` : 'var(--powder-50)', display: 'grid', placeItems: 'center', borderBottom: '1px solid var(--line-2)' }}>
-          {!(r.thumb && !embedUrl(r.thumb)) && <img src="/brand/logo-gold.png" alt="" style={{ width: '38%', opacity: .35 }} />}</div>
+          {!(r.thumb && !embedUrl(r.thumb)) && <img src={logoSrc('main')} alt="" style={{ width: '38%', opacity: .35 }} />}</div>
         <div style={{ padding: 14 }}><div className="eyebrow">{r.type || 'brand'}</div><div className="strong" style={{ marginTop: 4 }}>{r.title}</div>
           <div className="tiny muted" style={{ marginTop: 6 }}>{embedUrl(r.link) ? 'Previews from Drive' : r.link ? 'External link' : 'Notes only'}</div></div>
       </div>)}</div>}

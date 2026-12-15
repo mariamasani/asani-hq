@@ -94,7 +94,9 @@ Drive needs no keys. Paste a Drive, Docs, Sheets, Slides, Figma or Canva link an
 After adding or changing any secret, run `npm run deploy` and use **Settings > Integrations > Test** to check the connection for real.
 
 ### Brand fonts and colours
-The logo in `public/brand/` was cut from your own logo artwork (not retyped). The palette at the top of `src/styles.css` was sampled from the Good Gloss label and logo files: powder blue #9BBFE2, blush #F3C6D0, champagne gold #C6A266.
+**Changing the logo:** a Super Admin can upload a new logo in **Settings > Brand**, no code change or deploy needed. There are two: the main logo (sidebar and loading screen) and the sign-in page logo. PNG, JPG or WebP under 2 MB; **Use original** goes back to the built-in one. Each change is in the activity log.
+
+The built-in logo in `public/brand/` was cut from your own logo artwork (not retyped). The palette at the top of `src/styles.css` was sampled from the Good Gloss label and logo files: powder blue #9BBFE2, blush #F3C6D0, champagne gold #C6A266.
 
 No font files were supplied, so headings use Cormorant Garamond and text uses Montserrat. Two ways to switch to your licensed fonts:
 - Drop web font files into `public/fonts/` as `display.woff2` and `display-italic.woff2` (if your licence allows web use), then deploy.
@@ -122,6 +124,8 @@ Every add, edit, delete, invite, sign-in, failed sign-in, permission change and 
 - **New database changes:** add a new numbered file in `migrations/`, then `npm run db:migrate`.
 - **Adding a new database** (for example wholesale accounts): add it to `shared/collections.ts`. It gets a form, table, board, search, CSV export, links, permissions and history automatically.
 - **Automations** (launch and campaign tasks that move with their dates) live in `functions/_lib/automations.ts`; the task lists are plain text there if you want to edit them.
+- **Cloudflare build settings** (Workers & Pages > asani-house > Settings > Build): build command `npm run build`, build output directory `dist`.
+- **Automated tests:** `npm test` runs the API against a local copy of the database and file storage (a few seconds).
 - **Testing on your computer:** copy `.dev.vars.example` to `.dev.vars`, run `npm run db:migrate:local`, then `npm run dev`.
 
 ## How it's built

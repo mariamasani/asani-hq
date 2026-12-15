@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
-import { api, ago, download, fmtDate, toCsv, useApi, useSession } from '../lib';
+import { api, ago, bumpLogo, download, fmtDate, toCsv, useApi, useSession } from '../lib';
 import { Avatar, Drawer, Empty, I, Status, Tabs } from '../ui';
 
 export default function Settings() {
@@ -10,7 +10,8 @@ export default function Settings() {
   const tab = params.get('tab') || 'profile';
   const tabs = [{ key: 'profile', label: 'Profile' },
     ...(me.perms.manageUsers ? [{ key: 'people', label: 'People' }, { key: 'teams', label: 'Teams' }, { key: 'permissions', label: 'Roles & permissions' },
-      { key: 'activity', label: 'Activity log' }, { key: 'integrations', label: 'Integrations' }, { key: 'workspace', label: 'Workspace' }] : [])];
+      { key: 'activity', label: 'Activity log' }, { key: 'integrations', label: 'Integrations' }, { key: 'workspace', label: 'Workspace' }] : []),
+    ...(me.perms.superAdmin ? [{ key: 'brand', label: 'Brand' }] : [])];
   return <>
     <div className="page-head"><div><div className="eyebrow">Settings</div><h1>Settings</h1></div></div>
     <Tabs value={tab} onChange={t => setParams({ tab: t })} items={tabs} />
@@ -21,6 +22,7 @@ export default function Settings() {
     {me.perms.manageUsers && tab === 'activity' && <Activity />}
     {me.perms.manageUsers && tab === 'integrations' && <Integrations />}
     {me.perms.manageUsers && tab === 'workspace' && <Workspace />}
+    {me.perms.superAdmin && tab === 'brand' && <Brand />}
   </>;
 }
 
@@ -284,5 +286,48 @@ function Workspace() {
       </div>)}</div>
       <button className="btn sm" style={{ marginTop: 12 }} onClick={async () => { await api('/admin/settings/categories', { method: 'PUT', body: cats }); await refresh(); toast('Saved'); }}>Save categories</button></div>
     <div className="card spanall quiet" style={{ padding: 0 }}><h2>Backups</h2><p className="small soft">Cloudflare D1 keeps 30 days of point-in-time history automatically (Time Travel), so the database can be rolled back to any minute in the last month. Every table also exports to CSV, and the setup guide has a one-line command for a full download.</p></div>
+  </div>;
+}
+
+// ── brand (Super Admin) ──
+type LogoInfo = { label: string; custom: boolean; name: string | null; size: number | null; updated_at: string | null; url: string };
+const LOGO_HELP: Record<string, string> = {
+  main: 'Shown at the top of the sidebar and while Aṣani HQ loads. Use a logo that reads well on a light background.',
+  light: 'Shown on the sign-in page over the brand colour. A white or light logo works best.',
+};
+function Brand() {
+  const s = useApi<Record<string, LogoInfo>>('/admin/brand');
+  const { toast } = useSession();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [v, setV] = useState(0);
+  const run = async (slot: string, fn: () => Promise<Record<string, LogoInfo>>, done: string) => {
+    setBusy(slot);
+    try { s.setData(await fn()); setV(x => x + 1); bumpLogo(); toast(done); }
+    catch (e: any) { toast(e.message); }
+    finally { setBusy(null); }
+  };
+  const upload = (slot: string, file?: File | null) => {
+    if (!file) return;
+    if (file.size > 2_000_000) { toast('The logo must be under 2 MB.'); return; }
+    const form = new FormData(); form.append('file', file);
+    run(slot, () => api(`/admin/brand/logo/${slot}`, { method: 'PUT', form }), 'Logo updated');
+  };
+  if (s.error) return <p className="small muted">{s.error}</p>;
+  if (!s.data) return <p className="small muted">Loading…</p>;
+  return <div className="grid g2 top">
+    {Object.entries(s.data).map(([slot, l]) => <div key={slot} className="card" data-logo-slot={slot}>
+      <div className="card-head"><h2>{l.label}</h2>{l.custom ? <span className="badge good">Uploaded</span> : <span className="badge">Original</span>}</div>
+      <div style={{ background: slot === 'light' ? 'var(--powder, #9BBFE2)' : 'var(--powder-50, #F4F8FC)', borderRadius: 10, padding: 24, display: 'grid', placeItems: 'center', minHeight: 120 }}>
+        <img src={`${l.url}?v=${v}`} alt={`Current ${l.label.toLowerCase()}`} style={{ maxHeight: 72, maxWidth: '80%' }} />
+      </div>
+      <p className="small soft" style={{ marginTop: 10 }}>{LOGO_HELP[slot]}</p>
+      {l.custom && <p className="tiny muted">{l.name} · uploaded {ago(l.updated_at!)}</p>}
+      <div className="row" style={{ marginTop: 12 }}>
+        <label className={'btn sm' + (busy ? ' disabled' : '')}>{busy === slot ? 'Uploading…' : 'Upload new logo'}
+          <input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={!!busy} onChange={e => { upload(slot, e.target.files?.[0]); e.target.value = ''; }} /></label>
+        {l.custom && <button className="btn ghost sm" disabled={!!busy} onClick={() => { if (confirm('Go back to the original logo?')) run(slot, () => api(`/admin/brand/logo/${slot}`, { method: 'DELETE' }), 'Original logo restored'); }}>Use original</button>}
+      </div>
+      <p className="tiny muted" style={{ marginTop: 8 }}>PNG, JPG or WebP, under 2 MB. A transparent PNG looks best.</p>
+    </div>)}
   </div>;
 }
