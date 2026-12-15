@@ -5,7 +5,8 @@ export type FieldType =
   | 'text' | 'longtext' | 'number' | 'money' | 'date' | 'datetime'
   | 'select' | 'multiselect' | 'url' | 'user' | 'team' | 'relation' | 'relations' | 'checkbox'
   | 'file' | 'category' | 'image'
-  | 'media';                   // upload an image or video, or paste a Drive / web link (previews inline)
+  | 'media'                    // upload an image or video, or paste a Drive / web link (previews inline)
+  | 'pillar';                  // a content pillar, from the list edited in Brand & Marketing › Social content
 
 export interface Field {
   key: string;
@@ -51,7 +52,6 @@ export const DEV_STAGES = ['concept', 'manufacturer discussions', 'samples reque
 export const COMPLIANCE_TYPES = ['CPSR', 'PIF', 'SCPN record', 'INCI list', 'Fragrance allergen declaration', 'Product specification',
   'Stability testing', 'Microbiological testing', 'Packaging documentation', 'Claims substantiation', 'Batch documentation', 'Adverse event record'];
 export const PLATFORMS = ['instagram', 'tiktok', 'pinterest', 'youtube', 'stories'];
-export const PILLARS = ['product', 'education', 'behind the scenes', 'community', 'lifestyle', 'launch'];
 export const EXPENSE_CATEGORIES = ['manufacturing', 'packaging', 'compliance', 'marketing', 'advertising', 'influencer + pr', 'photography',
   'software', 'shipping + fulfilment', 'samples', 'professional fees', 'other'];
 
@@ -88,12 +88,13 @@ export const COLLECTIONS: Collection[] = [
       { key: 'status', label: 'Status', type: 'select', options: POST_STATUS },
       { key: 'platform', label: 'Platform', type: 'multiselect', options: PLATFORMS },
       { key: 'format', label: 'Content format', type: 'select', options: ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'] },
-      { key: 'pillar', label: 'Content pillar', type: 'select', options: PILLARS },
+      { key: 'pillar', label: 'Content pillar', type: 'pillar' },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
       { key: 'image', label: 'Cover for the grid', type: 'media', help: 'Upload the image or video, or paste a Drive link. Shown in the Instagram feed preview.' },
       { key: 'asset', label: 'Creative asset', type: 'media', help: 'Upload the final image or video, or paste a Drive link.' },
       { key: 'owner', label: 'Owner', type: 'user' },
       { key: 'caption', label: 'Caption', type: 'longtext', wide: true },
+      { key: 'pinned', label: 'Pinned to the top of the grid', type: 'checkbox' },
       { key: 'idea', label: 'From idea', type: 'relation', relation: 'ideas', system: true },
     ],
     listFields: ['date', 'title', 'platform', 'format', 'status'],
@@ -105,7 +106,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'type', label: 'Type', type: 'select', options: ['content idea', 'hook', 'campaign concept', 'creative reference', 'ugc idea', 'trend'] },
       { key: 'status', label: 'Status', type: 'select', options: ['new', 'love it', 'scheduled', 'parked'] },
       { key: 'platform', label: 'Platform', type: 'multiselect', options: PLATFORMS },
-      { key: 'pillar', label: 'Content pillar', type: 'select', options: PILLARS },
+      { key: 'pillar', label: 'Content pillar', type: 'pillar' },
       { key: 'reference', label: 'Reference link', type: 'url' },
       { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
     ],

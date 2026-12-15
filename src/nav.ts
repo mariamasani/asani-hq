@@ -1,21 +1,43 @@
-// Each section's sub-pages. The sidebar shows them under the open section, and the
-// page shows the one named in ?tab= (the first one when there's none).
-import { useSearchParams } from 'react-router-dom';
+// Each section's sub-pages. /section shows an overview of them; /section/<key> opens one.
+// Settings keeps its pages as tabs inside the page (?tab=).
+import { useParams, useSearchParams } from 'react-router-dom';
 
-export type SubPage = { key: string; label: string };
+export type SubPage = { key: string; label: string; about?: string };
 
 export const SUBPAGES: Record<string, SubPage[]> = {
   marketing: [
-    { key: 'content', label: 'Social content' }, { key: 'ideas', label: 'Ideas' }, { key: 'campaigns', label: 'Campaigns' },
-    { key: 'email', label: 'Email & SMS' }, { key: 'creators', label: 'Influencer & PR' }, { key: 'library', label: 'Brand library' },
+    { key: 'content', label: 'Social content', about: 'Content calendar, Instagram feed preview and ideas by pillar.' },
+    { key: 'ideas', label: 'Ideas', about: 'Hooks, concepts, references, UGC ideas and trends.' },
+    { key: 'campaigns', label: 'Campaigns', about: 'Each campaign’s posts, sends, creators, spend and tasks together.' },
+    { key: 'email', label: 'Email & SMS', about: 'Klaviyo performance and the send plan.' },
+    { key: 'creators', label: 'Influencer & PR', about: 'Who you’ve contacted, what you sent and what they posted.' },
+    { key: 'library', label: 'Brand library', about: 'Brand strategy, guidelines, logos and creative assets.' },
   ],
-  commerce: [{ key: 'sales', label: 'Sales' }, { key: 'orders', label: 'Orders' }, { key: 'products', label: 'Product performance' }, { key: 'inventory', label: 'Inventory' }],
+  commerce: [
+    { key: 'sales', label: 'Sales', about: 'Revenue, orders and trends from Shopify.' },
+    { key: 'orders', label: 'Orders', about: 'Recent orders and their status.' },
+    { key: 'products', label: 'Product performance', about: 'What sells, by product.' },
+    { key: 'inventory', label: 'Inventory', about: 'Stock levels and what needs reordering.' },
+  ],
   products: [
-    { key: 'products', label: 'Products' }, { key: 'development', label: 'Development' }, { key: 'compliance', label: 'Compliance' },
-    { key: 'launches', label: 'Launches' }, { key: 'costing', label: 'Costing' }, { key: 'manufacturers', label: 'Manufacturers' },
+    { key: 'products', label: 'Products', about: 'Every product, from concept to live.' },
+    { key: 'development', label: 'Development', about: 'Formulation and samples, stage by stage.' },
+    { key: 'compliance', label: 'Compliance', about: 'Safety assessments, PIFs and other documents.' },
+    { key: 'launches', label: 'Launches', about: 'Launch dates and the tasks that lead up to them.' },
+    { key: 'costing', label: 'Costing', about: 'Unit costs and margins.' },
+    { key: 'manufacturers', label: 'Manufacturers', about: 'Contacts, MOQs, lead times and quotes.' },
   ],
-  planner: [{ key: 'today', label: 'Today' }, { key: 'calendar', label: 'Calendar' }, { key: 'tasks', label: 'Tasks' }, { key: 'projects', label: 'Projects' }],
-  finance: [{ key: 'overview', label: 'Overview' }, { key: 'expenses', label: 'Expenses' }, { key: 'budgets', label: 'Budgets' }],
+  planner: [
+    { key: 'today', label: 'Today', about: 'What’s due and on today.' },
+    { key: 'calendar', label: 'Calendar', about: 'Everything with a date, plus Google Calendar.' },
+    { key: 'tasks', label: 'Tasks', about: 'Everyone’s tasks.' },
+    { key: 'projects', label: 'Projects', about: 'Projects and their progress.' },
+  ],
+  finance: [
+    { key: 'overview', label: 'Overview', about: 'Spending against budget.' },
+    { key: 'expenses', label: 'Expenses', about: 'Spending as it happens.' },
+    { key: 'budgets', label: 'Budgets', about: 'Monthly budgets by category.' },
+  ],
 };
 
 // old links that now live elsewhere
@@ -28,12 +50,28 @@ export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean
     ...(perms.superAdmin ? [{ key: 'brand', label: 'Brand' }] : [])];
 }
 
-export function currentTab(section: string, raw: string | null, pages: SubPage[] = SUBPAGES[section] || []) {
+// the sub-page a section URL names, or null for the section overview
+export function subPage(section: string, raw: string | null | undefined, pages: SubPage[] = SUBPAGES[section] || []): SubPage | null {
   const t = raw && (MOVED[section]?.[raw] || raw);
-  return pages.some(p => p.key === t) ? t! : pages[0]?.key;
+  return pages.find(p => p.key === t) || null;
 }
 
-export function useTab(section: string, pages?: SubPage[]) {
-  const [params] = useSearchParams();
-  return currentTab(section, params.get('tab'), pages);
+// where an old ?tab= link (or a moved page) should go now, if anywhere
+export function redirectFor(section: string, sub: string | undefined, tab: string | null): string | null {
+  const want = sub || tab;
+  if (!want) return null;
+  const p = subPage(section, want);
+  if (tab && !sub) return p ? `/${section}/${p.key}` : `/${section}`;
+  if (p && p.key !== sub) return `/${section}/${p.key}`;
+  return p ? null : `/${section}`;
+}
+
+export function useSub(section: string) {
+  return subPage(section, useParams().sub);
+}
+
+export function useSettingsTab(pages: SubPage[]) {
+  const [params, setParams] = useSearchParams();
+  const t = params.get('tab');
+  return [pages.some(p => p.key === t) ? t! : pages[0].key, (k: string) => setParams({ tab: k })] as const;
 }

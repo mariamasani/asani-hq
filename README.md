@@ -89,6 +89,8 @@ Klaviyo limits reporting calls, so numbers refresh every 3 hours (or press refre
 ### Google Drive
 Drive needs no keys. Paste a Drive, Docs, Sheets, Slides, Figma or Canva link anywhere in Aṣani HQ and it previews inline (the person viewing must have access in Drive). A full Drive API connection was left out on purpose: Google classes Drive read access as a "restricted" scope that needs a paid security assessment, which isn't worth it while links do the job.
 
+**Instagram feed preview.** Brand & Marketing > Social content shows the content calendar, the Instagram feed preview and undated ideas by content pillar, all from the same posts. Drive photos and videos in the feed come through `/t`, `/v` and `/f` on the site. Shared Drive *files* work without a key; to show a Drive *folder* as carousel slides, add a Google API key with the Drive API turned on under **Settings > Integrations > Google Drive** (an API key only reads files shared as "anyone with the link"). The feed pages live in `feed/` and are built into `dist/feed/` by `npm run build`.
+
 Use **Settings > Integrations > Test** at any time to check a connection for real.
 
 ### Brand fonts and colours

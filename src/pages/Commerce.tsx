@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { useTab } from '../nav';
+import { useSub } from '../nav';
+import { SectionOverview } from '../ui';
 import { fmtDate, int, money, useApi } from '../lib';
 import { BarList, I, Kpi, LineChart, NotConnected, PageHead, Spark, Status } from '../ui';
 
@@ -20,9 +21,11 @@ function useSales() {
 }
 
 export default function Commerce() {
-  const tab = useTab('commerce');
+  const sub = useSub('commerce');
+  if (!sub) return <SectionOverview section="commerce" title="Commerce" />;
+  const tab = sub.key;
   return <>
-    <PageHead title="Commerce" />
+    <PageHead title={sub.label} />
     {tab === 'sales' && <Sales />}
     {tab === 'orders' && <Orders />}
     {tab === 'products' && <ProductPerf />}

@@ -89,7 +89,7 @@ export default function Overview() {
     stock: () => !d?.stock ? null : d.stock.connected === false ? <NotConnected what="Shopify" /> : d.stock.error ? <div className="error">{d.stock.error}</div> :
       <>{d.stock.needsAction ? <p className="small" style={{ marginTop: 0 }}><b>{d.stock.needsAction}</b> product{d.stock.needsAction > 1 ? 's' : ''} need reordering.</p> : <p className="small muted" style={{ marginTop: 0 }}>Everything is above its reorder point.</p>}
         {d.stock.products.slice(0, 5).map((p: any) => <div key={p.id} className="list-item"><span className="li-title" style={{ flex: 1 }}>{p.title}</span><span className="num small">{p.stock} in stock</span>{p.state !== 'ok' && <Status v={p.state} />}</div>)}
-        <Link className="small" to="/commerce?tab=inventory">All stock</Link></>,
+        <Link className="small" to="/commerce/inventory">All stock</Link></>,
     content: () => !d ? null : <List items={d.posts} empty="Nothing scheduled. Plan a post in Brand & Marketing." render={(p: any) => [p.title, fmtDate(p.date, true), p.status]} onOpen={(p: any) => open('posts', p.id)} />,
     campaigns: () => !d ? null : <List items={d.campaigns} empty="No campaigns planned." render={(x: any) => [x.name, x.start ? fmtDate(x.start) : 'no date', x.status]} onOpen={(x: any) => open('campaigns', x.id)} />,
     launches: () => !d ? null : <List items={d.launches} empty="No launches planned yet." render={(x: any) => [x.name, x.target ? fmtDate(x.target) : '', x.status]} onOpen={(x: any) => open('launches', x.id)} />,

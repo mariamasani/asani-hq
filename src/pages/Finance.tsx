@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import { optionLabel } from '../../shared/collections';
-import { useTab } from '../nav';
+import { useSub } from '../nav';
+import { SectionOverview } from '../ui';
 import { money, useApi } from '../lib';
 import { useActions } from '../actions';
 import { CollectionView } from '../records';
 import { BarList, Kpi, NotConnected, PageHead } from '../ui';
 
 export default function Finance() {
-  const tab = useTab('finance');
+  const sub = useSub('finance');
+  if (!sub) return <SectionOverview section="finance" title="Finance" />;
+  const tab = sub.key;
   return <>
-    <PageHead title="Finance" />
+    <PageHead title={sub.label} />
     {tab === 'overview' && <Overview />}
     {tab === 'expenses' && <CollectionView collection="expenses" defaults={{ date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }}
       intro="Log spending as it happens. Link an expense to a campaign or launch and it counts against that budget. Monthly and yearly ones repeat automatically." />}

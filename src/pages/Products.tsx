@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useTab } from '../nav';
+import { useSub } from '../nav';
+import { SectionOverview } from '../ui';
 import { COMPLIANCE_TYPES } from '../../shared/collections';
 import { api, fmtDate, money, useSession } from '../lib';
 import { useActions } from '../actions';
@@ -7,9 +8,11 @@ import { CollectionView, RecordBoard, useRecords, type Rec } from '../records';
 import { Empty, I, PageHead, Status, embedUrl } from '../ui';
 
 export default function Products() {
-  const tab = useTab('products');
+  const sub = useSub('products');
+  if (!sub) return <SectionOverview section="products" title="Products" />;
+  const tab = sub.key;
   return <>
-    <PageHead title="Products" />
+    <PageHead title={sub.label} />
     {tab === 'products' && <ProductCards />}
     {tab === 'development' && <Development />}
     {tab === 'compliance' && <Compliance />}

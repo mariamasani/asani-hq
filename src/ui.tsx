@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { optionLabel } from '../shared/collections';
 import { Link } from 'react-router-dom';
 import { initials, useSession } from './lib';
+import { SUBPAGES } from './nav';
 
 // thin-line icon set, 1.5 stroke, 18px
 const ic = (d: ReactNode, size = 18) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{d}</svg>;
@@ -66,6 +67,14 @@ export function Drawer({ title, onClose, children, footer, actions }: { title: R
 
 export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: any) => void; items: readonly { key: T; label: string }[] }) {
   return <div className="tabs" role="tablist">{items.map(i => <button role="tab" key={i.key} className={i.key === value ? 'on' : ''} onClick={() => onChange(i.key)}>{i.label}</button>)}</div>;
+}
+// a section's landing page: everything in its menu, one card each
+export function SectionOverview({ section, title }: { section: string; title: string }) {
+  return <>
+    <PageHead title={title} />
+    <div className="section-overview">{(SUBPAGES[section] || []).map(p => <Link key={p.key} to={`/${section}/${p.key}`} className="card overview-card">
+      <h2>{p.label}</h2>{p.about && <p className="small soft">{p.about}</p>}<span className="small go">Open {I.right}</span></Link>)}</div>
+  </>;
 }
 export const PageHead = ({ title, children }: { title: string; children?: ReactNode }) =>
   <div className="page-head"><h1>{title}</h1>{children && <div className="row">{children}</div>}</div>;

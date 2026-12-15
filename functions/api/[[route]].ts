@@ -10,7 +10,8 @@ import {
 } from '../_lib/integrations';
 import { afterCreate, afterUpdate } from '../_lib/automations';
 import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentials, validDomain, withCredentials, writeCredentials } from '../_lib/credentials';
-import { LOGO_SLOTS, isLogoSlot, validateLogo, type BrandSettings } from '../_lib/brand';
+import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } from '../_lib/brand';
+import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
 type Vars = { user: User; access: Access };
@@ -192,6 +193,7 @@ app.get('/me', async c => {
   return c.json({
     user: publicUser(u), teams: teams.results, access: c.get('access'),
     categories: await getSetting(c.env, 'categories', []),
+    pillars: await getPillars(c.env),
     calendarConnected: !!google?.connected, calendarCanWrite: !!google?.scope?.includes('calendar.events'), googleAvailable: googleConfigured(c.env),
     perms: { manageUsers: can.manageUsers(u), superAdmin: can.superAdmin(u) },
   });
@@ -506,7 +508,7 @@ app.get('/admin/integrations', async c => {
     { key: 'shopify', name: 'Shopify', role: 'Sales, orders, products and stock', configured: shopifyConfigured(c.env), detail: c.env.SHOPIFY_STORE_DOMAIN || null, ...st.shopify },
     { key: 'klaviyo', name: 'Klaviyo', role: 'Email + SMS performance', configured: klaviyoConfigured(c.env), ...st.klaviyo },
     { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
-    { key: 'drive', name: 'Google Drive', role: 'File storage. Links and previews, no connection needed', configured: true, linkOnly: true },
+    { key: 'drive', name: 'Google Drive', role: 'Drive photos, videos and carousel folders in the feed preview', configured: !!c.env.GOOGLE_API_KEY, detail: 'Drive links preview everywhere else without a key', ...st.drive },
   ]);
 });
 // keys entered in Settings (Super Admin). Secrets are never sent back, only whether they're set.
@@ -571,6 +573,70 @@ app.post('/admin/integrations/:p/test', async c => {
   if (!can.manageUsers(c.get('user'))) return forbid(c);
   try { return c.json({ ok: true, message: await testIntegration(c.env, c.req.param('p'), c.get('user').id) }); }
   catch (e: any) { return c.json({ ok: false, message: e.message }); }
+});
+
+// ═════════════════════════ Instagram feed preview (feed/app.html + feed/settings.html) ═════════════════════════
+app.get('/feed', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  return c.json(await buildFeed(c.env, may(c, 'marketing', 'edit') || may(c, 'marketing', 'create')));
+});
+// the feed's plan grid: new dates for posts
+app.post('/feed/save', async c => {
+  const body = await c.req.json<any>().catch(() => ({}));
+  const ups = Array.isArray(body?.updates) ? body.updates.slice(0, 60) : [];
+  let updated = 0;
+  for (const u of ups) {
+    if (typeof u?.id !== 'string') continue;
+    const patch: any = {};
+    if (u.date === null || u.date === '') patch.date = null;
+    else if (typeof u.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(u.date)) patch.date = u.date;
+    if (!Object.keys(patch).length) continue;
+    const r = await updateRecord(c, 'posts', u.id, patch);
+    if (r.status !== 200) return c.json({ error: (r.body as any).error, updated }, r.status as any);
+    updated++;
+  }
+  return c.json({ ok: true, updated });
+});
+const pillarView = async (env: Env) => {
+  const [pillars, counts] = await Promise.all([getPillars(env), pillarCounts(env)]);
+  return pillars.map(p => ({ optionId: p.id, name: p.name, colour: p.colour, posts: counts[p.name.toLowerCase()] || 0 }));
+};
+app.get('/feed/settings', async c => {
+  if (!may(c, 'marketing', 'edit')) return forbid(c, 'You need edit access to Brand & Marketing to change feed settings.');
+  const s = await getFeedSettings(c.env);
+  return c.json({ profile: s.profile, highlights: s.highlights, pillars: await pillarView(c.env) });
+});
+app.post('/feed/settings', async c => {
+  const actor = c.get('user');
+  if (!may(c, 'marketing', 'edit')) return forbid(c, 'You need edit access to Brand & Marketing to change feed settings.');
+  const body = await c.req.json<any>().catch(() => ({}));
+  const before = await getPillars(c.env);
+  let result: any = null;
+  try { if (Array.isArray(body?.pillars)) result = await savePillars(c.env, actor.id, body.pillars); }
+  catch (e: any) { return c.json({ error: e.message }, 400); }
+  if (body?.profile || body?.highlights) {
+    await saveFeedSettings(c.env, body);
+    await audit(c.env, actor.id, 'config', 'setting', 'feed', 'Changed the feed profile and highlights', null, ip(c));
+  }
+  if (result && JSON.stringify(before) !== JSON.stringify(result.pillars))
+    await audit(c.env, actor.id, 'config', 'setting', 'pillars', 'Changed content pillars' + (result.moved ? ` (${result.moved} posts and ideas moved across)` : ''),
+      { from: before.map(p => p.name), to: result.pillars.map((p: any) => p.name) }, ip(c));
+  return c.json({ ok: true });
+});
+app.post('/feed/photo', async c => {
+  const actor = c.get('user');
+  if (!may(c, 'marketing', 'edit')) return forbid(c);
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  if (bytes.length > 4.5 * 1024 * 1024) return c.json({ error: 'That image is too big. Try one under 4MB.' }, 400);
+  const type = sniffImage(bytes);
+  if (!type) return c.json({ error: 'That file isn’t an image.' }, 400);
+  const name = 'profile.' + (type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg');
+  const id = await storeFile(c, new File([bytes], name, { type }));
+  const s = await getFeedSettings(c.env);
+  s.profile.photo = `/api/files/${id}/${name}`;
+  await setSetting(c.env, 'feed', s);
+  await audit(c.env, actor.id, 'upload', 'file', id, 'Changed the feed profile photo', null, ip(c));
+  return c.json({ ok: true, url: s.profile.photo });
 });
 
 // ═════════════════════════ records (every database) ═════════════════════════
@@ -664,23 +730,29 @@ app.post('/records/:collection', async c => {
   return c.json({ ...rowOut(row), _automation: automation });
 });
 
-app.patch('/records/:collection/:id', async c => {
+// one record change, with the same permission check, history and automations wherever it comes from
+async function updateRecord(c: any, collection: string, id: string, input: Record<string, any>) {
   const u = c.get('user');
-  const def = COLLECTION_MAP[c.req.param('collection')];
-  if (!def) return c.json({ error: 'Unknown list' }, 404);
-  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ? AND collection = ?').bind(c.req.param('id'), def.key).first<any>();
-  if (!row) return c.json({ error: 'Not found' }, 404);
-  if (!may(c, def.section, 'edit', row.created_by)) return forbid(c, 'You can only edit things you added.');
+  const def = COLLECTION_MAP[collection];
+  if (!def) return { status: 404, body: { error: 'Unknown list' } };
+  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ? AND collection = ? AND archived = 0').bind(id, def.key).first();
+  if (!row) return { status: 404, body: { error: 'Not found' } };
+  if (!may(c, def.section, 'edit', row.created_by)) return { status: 403, body: { error: 'You can only edit things you added.' } };
   const before = JSON.parse(row.data);
-  const after = { ...before, ...cleanData(def.key, await c.req.json<any>()) };
+  const after = { ...before, ...cleanData(def.key, input) };
+  for (const k of Object.keys(after)) if (after[k] === null) delete after[k];
   const changes = diff(before, after);
-  if (!Object.keys(changes).length) return c.json(rowOut(row));
+  if (!Object.keys(changes).length) return { status: 200, body: rowOut(row) };
   await c.env.DB.prepare('UPDATE records SET data = ?, updated_by = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(after), u.id, now(), row.id).run();
   const names = Object.keys(changes).map(k => def.fields.find(f => f.key === k)?.label.toLowerCase() || k).join(', ');
   await audit(c.env, u.id, 'update', def.key, row.id, `Changed ${names} on “${titleOf(def.key, after)}”`, changes, ip(c));
   await notifyAssignee(c, def, row.id, before, after);
   const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after);
-  return c.json({ ...rowOut({ ...row, data: JSON.stringify(after), updated_by: u.id, updated_at: now() }), _automation: automation });
+  return { status: 200, body: { ...rowOut({ ...row, data: JSON.stringify(after), updated_by: u.id, updated_at: now() }), _automation: automation } };
+}
+app.patch('/records/:collection/:id', async c => {
+  const r = await updateRecord(c, c.req.param('collection'), c.req.param('id'), await c.req.json<any>());
+  return c.json(r.body, r.status as any);
 });
 
 app.delete('/records/:collection/:id', async c => {
@@ -807,7 +879,7 @@ app.get('/notifications', async c => {
       if (d.status === 'missing') items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.type} is missing`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
   }
   if (prefs.stock && may(c, 'commerce') && shopifyConfigured(c.env)) {
-    try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce?tab=inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
+    try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce/inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
   }
   if (prefs.integrations && can.manageUsers(u)) {
     const { results } = await c.env.DB.prepare('SELECT * FROM integration_status WHERE last_error IS NOT NULL').all<any>();

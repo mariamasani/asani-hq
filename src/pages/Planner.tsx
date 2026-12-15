@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useTab } from '../nav';
+import { useSub } from '../nav';
+import { SectionOverview } from '../ui';
 import { api, dayKey, fmtDate, useSession } from '../lib';
 import { useActions } from '../actions';
 import { Agenda, CalNav, Calendar, Legend, itemDay, useCalendar, type CalItem, type View } from '../calendar';
@@ -8,9 +9,11 @@ import { CollectionView, useRecords, type Rec } from '../records';
 import { Empty, I, PageHead, Person, Seg, Status } from '../ui';
 
 export default function Planner() {
-  const tab = useTab('planner');
+  const sub = useSub('planner');
+  if (!sub) return <SectionOverview section="planner" title="Planner" />;
+  const tab = sub.key;
   return <>
-    <PageHead title="Planner" />
+    <PageHead title={sub.label} />
     {tab === 'today' && <Today />}
     {tab === 'calendar' && <CalendarTab />}
     {tab === 'tasks' && <Tasks />}

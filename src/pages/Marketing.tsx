@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { optionLabel } from '../../shared/collections';
-import { useTab } from '../nav';
+import { useSub } from '../nav';
+import { SectionOverview } from '../ui';
 import { api, fmtDate, money, pct, useApi, useSession, int, logoSrc } from '../lib';
 import { useActions } from '../actions';
-import { CalNav, Calendar, type CalItem } from '../calendar';
+import { CalNav, Calendar, movedValue, type CalItem, type View } from '../calendar';
 import { CollectionView, RecordBoard, RecordTable, useRecords, type Rec } from '../records';
 import { Empty, I, Kpi, Media, NotConnected, PageHead, Seg, Status, embedUrl } from '../ui';
 
 export default function Marketing() {
-  const tab = useTab('marketing');
+  const sub = useSub('marketing');
+  if (!sub) return <SectionOverview section="marketing" title="Brand & Marketing" />;
+  const tab = sub.key;
   return <>
-    <PageHead title="Brand & Marketing" />
+    <PageHead title={sub.label} />
     {tab === 'library' && <Library />}
     {tab === 'content' && <Content />}
     {tab === 'ideas' && <Ideas />}
@@ -46,66 +50,135 @@ function Library() {
   </>;
 }
 
-// Content calendar and Instagram feed preview side by side, sharing one list of posts:
-// drag a post to another day and the feed reorders; swap two tiles in the feed and their dates swap in the calendar.
+// Content planning: the calendar, the Instagram feed preview (feed/app.html, in a frame) and undated
+// ideas grouped by pillar, all reading one list of posts. A change on any side shows on the others at once.
+const RANGES = [{ key: 'thisweek', label: 'This week' }, { key: 'twoweeks', label: 'Next 2 weeks' }, { key: 'month', label: 'Month' }] as const;
+type Range = typeof RANGES[number]['key'];
+const RANGE_KEY = 'asani.contentRange';
+
+export const pillarColour = (pillars: { name: string; colour: string }[], name?: string | null) =>
+  pillars.find(p => !!name && p.name.toLowerCase() === String(name).trim().toLowerCase())?.colour;
+
+// posts with a date go on the calendar; posts without one are ideas
+export function contentItems(rows: Rec[], pillars: { name: string; colour: string }[]): CalItem[] {
+  return rows.filter(r => r.date).map(r => ({ id: r.id, collection: 'posts', source: 'hq', title: r.title, start: r.date, category: 'content',
+    status: r.status, done: r.status === 'published', colour: pillarColour(pillars, r.pillar) }));
+}
+export function ideasByPillar(rows: Rec[], pillars: { name: string; colour: string }[]) {
+  const ideas = rows.filter(r => !r.date);
+  const groups = pillars.map(p => ({ name: p.name, colour: p.colour, posts: ideas.filter(r => String(r.pillar || '').trim().toLowerCase() === p.name.toLowerCase()) }));
+  const rest = ideas.filter(r => !pillarColour(pillars, r.pillar));
+  return rest.length ? [...groups, { name: 'No pillar', colour: '#BDB5AA', posts: rest }] : groups;
+}
+
 function Content() {
-  const { can } = useSession();
+  const { can, me, refresh, toast } = useSession();
   const { open, create, version } = useActions();
-  const { rows, reload } = useRecords('posts');
-  const [mode, setMode] = useState<'calendar' | 'table' | 'board'>('calendar');
+  const { rows, reload, setRows } = useRecords('posts');
+  const [range, setRangeState] = useState<Range>(() => (RANGES.some(r => r.key === localStorage.getItem(RANGE_KEY)) ? localStorage.getItem(RANGE_KEY) : 'twoweeks') as Range);
+  const setRange = (r: Range) => { setRangeState(r); localStorage.setItem(RANGE_KEY, r); };
   const [anchor, setAnchor] = useState(new Date());
-  const [hover, setHover] = useState<string | null>(null);
-  useEffect(() => { reload(); }, [version]);
-  const items: CalItem[] = useMemo(() => (rows || []).filter(r => r.date).map(r => ({ id: r.id, collection: 'posts', source: 'hq', title: r.title, start: r.date,
-    category: 'content', status: r.status, done: r.status === 'published' })), [rows]);
+  const [editPillars, setEditPillars] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const pillars = me.pillars || [];
+  const pingFeed = () => frame.current?.contentWindow?.postMessage({ type: 'asani:refresh' }, location.origin);
+
+  // a post saved in the drawer
+  const first = useRef(true);
+  useEffect(() => { if (first.current) { first.current = false; return; } reload().then(pingFeed); }, [version]);
+  // the feed (plan grid) or its settings page saved something
+  useEffect(() => {
+    const on = (e: MessageEvent) => { if (e.origin === location.origin && e.data?.type === 'asani:changed') { reload(); refresh(); pingFeed(); } };
+    window.addEventListener('message', on); return () => window.removeEventListener('message', on);
+  }, []);
+  // links from the feed: open a post, or add one
+  useEffect(() => {
+    const post = params.get('post'), add = params.get('new');
+    if (!post && !add) return;
+    if (post) open('posts', post);
+    if (add && can('marketing', 'create')) create('posts', { status: 'idea', platform: ['instagram'] });
+    params.delete('post'); params.delete('new'); setParams(params, { replace: true });
+  }, [params]);
+
+  // change a post's date here first, then save, then tell the feed
+  const setDate = async (id: string, date: string | null) => {
+    const before = rows?.find(r => r.id === id);
+    setRows(rs => (rs || []).map(r => r.id === id ? { ...r, date } : r));
+    try { await api(`/records/posts/${id}`, { method: 'PATCH', body: { date } }); pingFeed(); }
+    catch (e: any) { toast(e.message); setRows(rs => (rs || []).map(r => r.id === id ? { ...r, date: before?.date ?? null } : r)); }
+  };
+  const items = useMemo(() => contentItems(rows || [], pillars), [rows, pillars]);
   const slot = (day: string, hour?: number) => { if (!can('marketing', 'create')) return; const d = new Date(day + 'T00:00:00'); d.setHours(hour ?? 18, 0, 0, 0); create('posts', { status: 'planned', platform: ['instagram'], date: d.toISOString() }); };
+  const calView = range as View;
   return <div className="stack" style={{ gap: 14 }}>
-    <div className="row">{mode === 'calendar' && <CalNav view="month" anchor={anchor} setAnchor={setAnchor} />}<span className="spacer" />
-      <Seg value={mode} onChange={setMode} items={[{ key: 'calendar', label: 'Calendar' }, { key: 'table', label: 'Table' }, { key: 'board', label: 'Board' }]} />
+    <div className="row"><CalNav view={calView} anchor={anchor} setAnchor={setAnchor} /><span className="spacer" />
+      <Seg value={range} onChange={setRange} items={RANGES} />
+      {can('marketing', 'edit') && <button className="btn ghost" onClick={() => setEditPillars(true)}>Content pillars</button>}
       {can('marketing', 'create') && <button className="btn" onClick={() => create('posts', { status: 'idea', platform: ['instagram'] })}>{I.plus} New post</button>}</div>
-    {!rows ? <p className="small muted">Loading…</p> : <div className="content-split">
-      <div className="card" style={{ minWidth: 0 }}>
-        {mode === 'calendar' ? <>{hover && <style>{`.ev[data-id="posts:${hover.replace(/[^\w-]/g, '')}"] { outline: 2px solid var(--gold); outline-offset: 1px; }`}</style>}
-          <Calendar view="month" anchor={anchor} items={items} onItem={i => open('posts', i.id)} onSlot={slot} onMoved={reload} />
-          <p className="tiny muted" style={{ marginTop: 10 }}>Drag a post to another day to reschedule it. The feed preview updates to match.</p></>
-        : mode === 'table' ? <RecordTable collection="posts" rows={rows} onOpen={r => open('posts', r.id)} />
-        : <RecordBoard collection="posts" rows={rows} onOpen={r => open('posts', r.id)} onMoved={reload} />}
+    {!rows ? <p className="small muted">Loading…</p> : <>
+      <div className="content-split">
+        <div className="card" style={{ minWidth: 0 }}>
+          <Calendar view={calView} anchor={anchor} items={items} onItem={i => open('posts', i.id)} onSlot={slot}
+            onMove={async (i, day, hour) => setDate(i.id, movedValue(i, day, hour) as string)} />
+          <p className="tiny muted" style={{ marginTop: 10 }}>Drag a post to another day, or drag an idea in from below. Drag a post down into ideas to take its date off.</p>
+        </div>
+        <div className="card flush feed-frame"><iframe ref={frame} src="/feed/" title="Instagram feed preview" /></div>
       </div>
-      <FeedPreview rows={rows} reload={reload} onHover={setHover} />
-    </div>}
+      <IdeasPanel groups={ideasByPillar(rows, pillars)} onOpen={id => open('posts', id)} onDrop={i => i.start && setDate(i.id, null)} />
+    </>}
+    {editPillars && <PillarEditor onClose={() => setEditPillars(false)} onSaved={() => { refresh(); reload().then(pingFeed); }} />}
   </div>;
 }
 
-export const feedPosts = (rows: Rec[], drafts: boolean) => rows
-  .filter(r => (r.platform || []).includes('instagram') && r.format !== 'story' && (drafts || ['scheduled', 'published', 'awaiting approval'].includes(r.status)))
-  .sort((a, b) => String(b.date || '9999').localeCompare(String(a.date || '9999')));
-
-function FeedPreview({ rows, reload, onHover }: { rows: Rec[]; reload: () => void; onHover: (id: string | null) => void }) {
-  const { open } = useActions();
-  const { toast, can } = useSession();
-  const [drafts, setDrafts] = useState(true);
-  const [drag, setDrag] = useState<string | null>(null);
-  const [over, setOver] = useState<string | null>(null);
-  const posts = feedPosts(rows, drafts);
-  // dropping one planned post on another swaps their dates, so the calendar changes too
-  const swap = async (a: Rec, b: Rec) => {
-    if (a.id === b.id) return;
-    if (a.status === 'published' || b.status === 'published') { toast('Published posts stay where they are'); return; }
-    await Promise.all([api(`/records/posts/${a.id}`, { method: 'PATCH', body: { date: b.date || null } }), api(`/records/posts/${b.id}`, { method: 'PATCH', body: { date: a.date || null } })]);
-    toast('Swapped'); reload();
-  };
-  return <div className="card feed">
-    <div className="card-head"><h2>Instagram feed</h2><label className="check small"><input type="checkbox" checked={drafts} onChange={e => setDrafts(e.target.checked)} />Show drafts</label></div>
-    {!posts.length ? <Empty title="No Instagram posts yet">Plan a post for Instagram and add a cover to see your grid.</Empty> :
-      <div className="ig" onMouseLeave={() => onHover(null)}>{posts.map(p => <div key={p.id} className={'cell' + (p.image ? '' : ' ph') + (over === p.id ? ' over' : '') + (p.status === 'published' ? ' live' : '')}
-        draggable={p.status !== 'published' && can('marketing', 'edit', p._created_by)} onDragStart={() => setDrag(p.id)} onDragOver={e => { e.preventDefault(); setOver(p.id); }}
-        onDragLeave={() => setOver(null)} onDrop={() => { setOver(null); const a = posts.find(x => x.id === drag); if (a) swap(a, p); }}
-        onMouseEnter={() => onHover(p.date ? p.id : null)} onClick={() => open('posts', p.id)}>
-        <Media src={p.image} alt={p.title} fallback={<span>{p.title}</span>} />
-        <span className="lbl">{p.date ? fmtDate(p.date) : 'No date'} · {optionLabel(p.status)}</span>
-      </div>)}</div>}
-    <p className="tiny muted" style={{ marginTop: 10 }}>Newest top left, like your profile. Drag one tile onto another to swap their dates. Hover a tile to find it in the calendar.</p>
+function IdeasPanel({ groups, onOpen, onDrop }: { groups: ReturnType<typeof ideasByPillar>; onOpen: (id: string) => void; onDrop: (i: CalItem) => void }) {
+  const [over, setOver] = useState(false);
+  return <div className={'card ideas-panel' + (over ? ' drop' : '')} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+    onDrop={e => { e.preventDefault(); setOver(false); const raw = e.dataTransfer.getData('text/cal'); if (raw) onDrop(JSON.parse(raw)); }}>
+    <div className="card-head"><h2>Ideas</h2><span className="tiny muted">Posts without a date, by content pillar. Drag one onto a day to schedule it.</span></div>
+    <div className="idea-cols">{groups.map(g => <div key={g.name} className="idea-col" style={{ ['--pc' as any]: g.colour }}>
+      <div className="idea-head"><span className="swatch" style={{ background: g.colour }} />{g.name}<span className="muted">{g.posts.length}</span></div>
+      {g.posts.map(r => <div key={r.id} className="idea-card" draggable data-id={r.id}
+        onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify({ id: r.id, collection: 'posts', source: 'hq', title: r.title, start: '', category: 'content' }))}
+        onClick={() => onOpen(r.id)}>{r.title || 'Untitled'}{r.format && <span className="tiny muted"> · {optionLabel(r.format)}</span>}</div>)}
+      {!g.posts.length && <div className="tiny muted idea-empty">No ideas yet</div>}
+    </div>)}</div>
   </div>;
+}
+
+// add, rename, recolour, reorder and remove content pillars. Renaming moves every post across.
+type PillarRow = { optionId: string | null; name: string; colour: string; posts: number };
+function PillarEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const { toast } = useSession();
+  const [list, setList] = useState<PillarRow[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api<{ pillars: PillarRow[] }>('/feed/settings').then(r => setList(r.pillars)).catch(e => setErr(e.message)); }, []);
+  const set = (n: number, p: Partial<PillarRow>) => setList(l => l!.map((x, i) => i === n ? { ...x, ...p } : x));
+  const move = (n: number, d: number) => setList(l => { const a = [...l!]; const [x] = a.splice(n, 1); a.splice(n + d, 0, x); return a; });
+  const remove = (n: number) => { const x = list![n]; if (x.posts && !confirm(`${x.posts} post${x.posts === 1 ? '' : 's'} use “${x.name}”. Remove it? They’ll be left without a pillar.`)) return; setList(l => l!.filter((_, i) => i !== n)); };
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await api('/feed/settings', { body: { pillars: list!.map(x => ({ optionId: x.optionId, name: x.name, colour: x.colour })) } }); toast('Pillars saved'); onSaved(); onClose(); }
+    catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-scrim" onClick={onClose}><div className="modal pillar-editor" style={{ padding: 22 }} onClick={e => e.stopPropagation()}>
+    <h2 style={{ marginBottom: 6 }}>Content pillars</h2>
+    <p className="small muted" style={{ marginTop: 0 }}>Renaming a pillar updates every post that uses it. Colours show in the calendar, ideas and the feed’s content map.</p>
+    {err && <div className="error" style={{ marginBottom: 10 }}>{err}</div>}
+    {!list ? <p className="small muted">Loading…</p> : <div className="stack" style={{ gap: 8 }}>
+      {list.map((x, n) => <div key={x.optionId || 'new' + n} className="row nowrap pillar-row">
+        <input type="color" aria-label="Colour" value={x.colour} onChange={e => set(n, { colour: e.target.value })} />
+        <input className="input" aria-label="Pillar name" value={x.name} onChange={e => set(n, { name: e.target.value })} />
+        <span className="tiny muted nowrap">{x.posts} post{x.posts === 1 ? '' : 's'}</span>
+        <button className="icon-btn" aria-label="Move up" disabled={!n} onClick={() => move(n, -1)}>↑</button>
+        <button className="icon-btn" aria-label="Move down" disabled={n === list.length - 1} onClick={() => move(n, 1)}>↓</button>
+        <button className="icon-btn" aria-label="Remove" onClick={() => remove(n)}>{I.x}</button>
+      </div>)}
+      <button className="btn ghost sm" style={{ alignSelf: 'flex-start' }} onClick={() => setList([...list, { optionId: null, name: '', colour: '#9b9a97', posts: 0 }])}>{I.plus} Add pillar</button>
+    </div>}
+    <div className="row" style={{ marginTop: 18 }}><button className="btn" disabled={!list || busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
+  </div></div>;
 }
 
 function Ideas() {

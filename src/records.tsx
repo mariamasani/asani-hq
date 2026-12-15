@@ -44,6 +44,7 @@ export function Cell({ f, v }: { f: Field; v: any }) {
     case 'relation': case 'relations': return <RelationName collection={f.relation!} id={v} />;
     case 'multiselect': return <span className="row" style={{ gap: 4 }}>{v.map((x: string) => <span key={x} className="badge">{optionLabel(x)}</span>)}</span>;
     case 'select': return f.key === 'status' || f.key === 'priority' ? <Status v={v} /> : <>{optionLabel(v)}</>;
+    case 'pillar': { const p = me.pillars?.find(x => x.name.toLowerCase() === String(v).toLowerCase()); return <span className="row nowrap" style={{ gap: 6 }}><span className="swatch" style={{ background: p?.colour || '#BDB5AA' }} />{p?.name || optionLabel(v)}</span>; }
     case 'category': { const c = me.categories.find(x => x.id === v); return <span className="row nowrap" style={{ gap: 6 }}><span className="swatch" style={{ background: c?.colour }} />{c?.label || v}</span>; }
     case 'media': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{({ video: 'Video', image: 'Image', embed: 'Preview', link: 'Open' } as const)[mediaKind(v) || 'link']} {I.ext}</a>;
     case 'url': case 'image': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{embedUrl(v) ? 'preview' : 'open'} {I.ext}</a>;
@@ -72,6 +73,11 @@ function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v
     case 'date': return <input className="input" type="date" value={String(v).slice(0, 10)} onChange={e => onChange(e.target.value)} />;
     case 'datetime': return <input className="input" type="datetime-local" value={v ? toLocal(v) : ''} onChange={e => onChange(e.target.value ? new Date(e.target.value).toISOString() : '')} />;
     case 'select': return <select className="select input" value={v} onChange={e => onChange(e.target.value)}><option value="">–</option>{f.options!.map(o => <option key={o} value={o}>{optionLabel(o)}</option>)}</select>;
+    case 'pillar': {
+      const names = (me.pillars || []).map(p => p.name);
+      const cur = names.find(n => n.toLowerCase() === String(v).toLowerCase()) ?? v;
+      return <select className="select input" value={cur} onChange={e => onChange(e.target.value)}><option value="">–</option>{cur && !names.includes(cur) && <option value={cur}>{optionLabel(cur)}</option>}{names.map(n => <option key={n} value={n}>{n}</option>)}</select>;
+    }
     case 'multiselect': {
       const arr: string[] = Array.isArray(value) ? value : [];
       return <div className="chips">{f.options!.map(o => <button type="button" key={o} className={'chip' + (arr.includes(o) ? ' on' : '')} onClick={() => onChange(arr.includes(o) ? arr.filter(x => x !== o) : [...arr, o])}>{optionLabel(o)}</button>)}</div>;

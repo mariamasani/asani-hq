@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { SECTIONS, COLLECTIONS, optionLabel } from '../shared/collections';
-import { SUBPAGES, currentTab, settingsPages } from '../src/nav';
+import { SUBPAGES, redirectFor, settingsPages, subPage } from '../src/nav';
 
 const src = (f: string) => readFileSync(f, 'utf8');
 const css = src('src/styles.css');
@@ -10,46 +10,61 @@ const PAGES: Record<string, string> = { marketing: 'Marketing', commerce: 'Comme
 
 describe('page titles', () => {
   for (const s of SECTIONS.filter(s => PAGES[s.key])) {
-    it(`${s.label} is titled just "${s.label}", with no tagline or tab bar`, () => {
+    it(`${s.label} opens on an overview titled "${s.label}"; each page inside is titled with its own name`, () => {
       const page = src(`src/pages/${PAGES[s.key]}.tsx`);
-      expect(page).toContain(`<PageHead title="${s.label}" />`);
+      expect(page).toContain(`if (!sub) return <SectionOverview section="${s.key}" title="${s.label}" />;`);
+      expect(page).toContain('<PageHead title={sub.label} />');
       expect(page).not.toMatch(/<Tabs\b/);
-      expect(page).not.toMatch(/className="eyebrow">/.source.replace('>', '>' + s.label)); // no repeated label above the title
     });
   }
-  it('Settings is titled "Settings"', () => {
-    expect(src('src/pages/Settings.tsx')).toContain('<PageHead title="Settings" />');
+  it('Settings is titled "Settings" and keeps its pages as tabs in the page', () => {
+    const page = src('src/pages/Settings.tsx');
+    expect(page).toContain('<PageHead title="Settings" />');
+    expect(page).toContain('<Tabs value={tab} onChange={setTab} items={pages} />');
+    expect(src('src/main.tsx')).not.toMatch(/<SubNav section="settings"/);
   });
 });
 
-describe('sidebar sub-pages', () => {
-  it('every section with sub-pages lists them, each page uses its own list', () => {
+describe('section pages and addresses', () => {
+  it('every section lists its pages, and each page is handled', () => {
     for (const [key, file] of Object.entries(PAGES)) {
       expect(SUBPAGES[key]?.length, key).toBeGreaterThan(1);
-      expect(src(`src/pages/${file}.tsx`)).toContain(`useTab('${key}')`);
-      // every sub-page key is handled by the page
-      for (const p of SUBPAGES[key]) expect(src(`src/pages/${file}.tsx`), `${key}/${p.key}`).toContain(`tab === '${p.key}'`);
+      expect(src(`src/pages/${file}.tsx`)).toContain(`useSub('${key}')`);
+      for (const p of SUBPAGES[key]) {
+        expect(src(`src/pages/${file}.tsx`), `${key}/${p.key}`).toContain(`tab === '${p.key}'`);
+        expect(p.about, `${key}/${p.key} has a line for the overview`).toBeTruthy();
+      }
     }
   });
-  it('opens the first sub-page when none is chosen, and ignores unknown ones', () => {
-    expect(currentTab('marketing', null)).toBe('content');
-    expect(currentTab('marketing', 'nonsense')).toBe('content');
-    expect(currentTab('commerce', 'inventory')).toBe('inventory');
+  it('no page is chosen until you click one; unknown ones show the overview', () => {
+    expect(subPage('marketing', undefined)).toBeNull();
+    expect(subPage('marketing', 'nonsense')).toBeNull();
+    expect(subPage('commerce', 'inventory')?.label).toBe('Inventory');
   });
-  it('old links to the Instagram grid open the combined Social content page', () => {
-    expect(SUBPAGES.marketing.map(p => p.key)).not.toContain('grid');
-    expect(currentTab('marketing', 'grid')).toBe('content');
+  it('old ?tab= links and the old Instagram grid go to the new addresses', () => {
+    expect(redirectFor('commerce', undefined, 'inventory')).toBe('/commerce/inventory');
+    expect(redirectFor('marketing', undefined, 'grid')).toBe('/marketing/content');
+    expect(redirectFor('marketing', 'grid', null)).toBe('/marketing/content');
+    expect(redirectFor('marketing', 'nonsense', null)).toBe('/marketing');
+    expect(redirectFor('marketing', undefined, 'nonsense')).toBe('/marketing');
+    expect(redirectFor('marketing', 'content', null)).toBeNull();
+    expect(redirectFor('marketing', undefined, null)).toBeNull();
+  });
+  it('links inside the app use the new addresses', () => {
+    expect(src('src/pages/Overview.tsx')).toContain('to="/commerce/inventory"');
+    expect(src('functions/api/[[route]].ts')).not.toContain("'/commerce?tab=");
   });
   it('Settings shows only what the person may open', () => {
     expect(settingsPages({ manageUsers: false, superAdmin: false }).map(p => p.key)).toEqual(['profile']);
     expect(settingsPages({ manageUsers: true, superAdmin: false }).map(p => p.key)).not.toContain('brand');
     expect(settingsPages({ manageUsers: true, superAdmin: true }).map(p => p.key)).toContain('brand');
   });
-  it('the sidebar renders the open section’s sub-pages', () => {
+  it('the sidebar shows the open section’s pages and can fold away to icons', () => {
     const main = src('src/main.tsx');
     expect(main).toMatch(/loc\.pathname\.startsWith\(s\.path\) && <SubNav section=\{s\.key\} pages=\{SUBPAGES\[s\.key\]/);
-    expect(main).toMatch(/<SubNav section="settings" pages=\{settingsPages\(me\.perms\)\}/);
-    expect(css).toMatch(/\.subnav a\.on \{/);
+    expect(main).toContain("'shell' + (collapsed ? ' collapsed' : '')");
+    expect(css).toMatch(/\.shell\.collapsed \{ grid-template-columns: 68px 1fr; \}/);
+    expect(css).toMatch(/\.shell\.collapsed \.brand span, \.shell\.collapsed \.nav \.lbl, \.shell\.collapsed \.subnav \{ display: none; \}/);
   });
 });
 

@@ -1,6 +1,6 @@
 import { Fragment, StrictMode, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import '@fontsource/montserrat/400.css';
 import '@fontsource/montserrat/500.css';
 import '@fontsource/montserrat/600.css';
@@ -13,7 +13,7 @@ import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
 import { ago, api, logoSrc, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I } from './ui';
-import { SUBPAGES, currentTab, settingsPages, type SubPage } from './nav';
+import { SUBPAGES, redirectFor, type SubPage } from './nav';
 import { Login, Setup, Invite } from './pages/Auth';
 import Overview from './pages/Overview';
 import Marketing from './pages/Marketing';
@@ -130,16 +130,19 @@ function Shell({ children }: { children: ReactNode }) {
   }, []);
   const sections = SECTIONS.filter(s => me.access[s.key]?.includes('view'));
   const logo = useLogo('main');
-  return <div className="shell">
+  const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem(SIDEBAR_KEY) === 'collapsed'; } catch { return false; } });
+  const toggleSide = () => setCollapsed(c => { try { localStorage.setItem(SIDEBAR_KEY, c ? 'open' : 'collapsed'); } catch { /* ok */ } return !c; });
+  return <div className={'shell' + (collapsed ? ' collapsed' : '')}>
     {nav && <div className="scrim" onClick={() => setNav(false)} />}
     <nav className={'side' + (nav ? ' open' : '')} aria-label="Main">
-      <Link to="/" className="brand"><img src={logo} alt="Aṣani" /><span>Headquarters</span></Link>
+      <div className="side-top"><Link to="/" className="brand"><img src={logo} alt="Aṣani" /><span>Headquarters</span></Link>
+        <button className="icon-btn side-toggle desk-only" onClick={toggleSide} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>{collapsed ? I.right : I.left}</button></div>
       <div className="nav">{sections.map(s => <Fragment key={s.key}>
-        <NavLink to={s.path} end={s.path === '/'}>{ICON[s.key]}{s.label}</NavLink>
+        <NavLink to={s.path} end={s.path === '/'} title={s.label}>{ICON[s.key]}<span className="lbl">{s.label}</span></NavLink>
         {s.path !== '/' && loc.pathname.startsWith(s.path) && <SubNav section={s.key} pages={SUBPAGES[s.key] || []} />}
       </Fragment>)}</div>
-      <div className="foot nav"><NavLink to="/settings">{I.settings}Settings</NavLink>
-        {loc.pathname.startsWith('/settings') && <SubNav section="settings" pages={settingsPages(me.perms)} />}</div>
+      <div className="foot nav"><NavLink to="/settings" title="Settings">{I.settings}<span className="lbl">Settings</span></NavLink></div>
     </nav>
     <div className="main">
       <header className="topbar">
@@ -154,12 +157,19 @@ function Shell({ children }: { children: ReactNode }) {
   </div>;
 }
 
+const SIDEBAR_KEY = 'asani.sidebar';
+
 function SubNav({ section, pages }: { section: string; pages: SubPage[] }) {
-  const loc = useLocation();
-  const tab = currentTab(section, new URLSearchParams(loc.search).get('tab'), pages);
-  if (pages.length < 2) return null;
   return <div className="subnav" aria-label="Pages in this section">{pages.map(p =>
-    <Link key={p.key} to={`${loc.pathname}?tab=${p.key}`} className={p.key === tab ? 'on' : ''} aria-current={p.key === tab ? 'page' : undefined}>{p.label}</Link>)}</div>;
+    <NavLink key={p.key} to={`/${section}/${p.key}`} className={({ isActive }) => isActive ? 'on' : ''}>{p.label}</NavLink>)}</div>;
+}
+
+// /section and /section/<page>; old ?tab= links and moved pages are sent to their new address
+function SectionRoute({ section, children }: { section: string; children: ReactNode }) {
+  const { sub } = useParams(); const loc = useLocation();
+  const to = redirectFor(section, sub, new URLSearchParams(loc.search).get('tab'));
+  if (to) { const q = new URLSearchParams(loc.search); q.delete('tab'); const qs = q.toString(); return <Navigate to={to + (qs ? '?' + qs : '')} replace />; }
+  return <Guard section={section}>{children}</Guard>;
 }
 
 function Guard({ section, children }: { section: string; children: ReactNode }) {
@@ -174,11 +184,11 @@ function App() {
       <Shell>
         <Routes>
           <Route path="/" element={<Overview />} />
-          <Route path="/marketing" element={<Guard section="marketing"><Marketing /></Guard>} />
-          <Route path="/commerce" element={<Guard section="commerce"><Commerce /></Guard>} />
-          <Route path="/products" element={<Guard section="products"><Products /></Guard>} />
-          <Route path="/planner" element={<Guard section="planner"><Planner /></Guard>} />
-          <Route path="/finance" element={<Guard section="finance"><Finance /></Guard>} />
+          <Route path="/marketing/:sub?" element={<SectionRoute section="marketing"><Marketing /></SectionRoute>} />
+          <Route path="/commerce/:sub?" element={<SectionRoute section="commerce"><Commerce /></SectionRoute>} />
+          <Route path="/products/:sub?" element={<SectionRoute section="products"><Products /></SectionRoute>} />
+          <Route path="/planner/:sub?" element={<SectionRoute section="planner"><Planner /></SectionRoute>} />
+          <Route path="/finance/:sub?" element={<SectionRoute section="finance"><Finance /></SectionRoute>} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>

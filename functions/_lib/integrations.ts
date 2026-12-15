@@ -364,5 +364,15 @@ export async function testIntegration(env: Env, provider: string, userId: string
     await markSync(env, 'google');
     return 'Your Google Calendar is connected.';
   }
+  if (provider === 'drive') {
+    if (!env.GOOGLE_API_KEY) throw new Error('The Google API key is not set.');
+    // asking for a file that doesn't exist: 404 means the key works, anything else says what's wrong
+    const r = await fetch(`https://www.googleapis.com/drive/v3/files/asani-key-check?fields=id&key=${encodeURIComponent(env.GOOGLE_API_KEY)}`);
+    if (r.status === 404) { await markSync(env, 'drive'); return 'The Drive API key works.'; }
+    const j: any = await r.json().catch(() => ({}));
+    const m = j.error?.message || `Google said ${r.status}`;
+    await markSync(env, 'drive', m);
+    throw new Error(/not valid/i.test(m) ? 'Google says that API key is not valid.' : /has not been used|disabled/i.test(m) ? 'Turn on the Google Drive API for this key in console.cloud.google.com.' : m);
+  }
   throw new Error('Unknown integration');
 }

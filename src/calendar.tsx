@@ -4,8 +4,10 @@ import { api, dayKey, useApi, useSession } from './lib';
 import { I } from './ui';
 
 export interface CalItem { id: string; collection: string; source: 'hq' | 'google'; title: string; start: string; end?: string; allDay?: boolean;
-  category: string; status?: string | null; done?: boolean; link?: string | null; meet?: string | null }
-export type View = 'day' | 'week' | 'month' | 'agenda';
+  category: string; status?: string | null; done?: boolean; link?: string | null; meet?: string | null; colour?: string }
+// 'thisweek' and 'twoweeks' are day-cell grids like the month (used by the content calendar)
+export type View = 'day' | 'week' | 'month' | 'agenda' | 'thisweek' | 'twoweeks';
+const CELL_DAYS: Partial<Record<View, number>> = { thisweek: 7, twoweeks: 14 };
 
 const H0 = 6, H1 = 22, SLOT = 48;
 export const itemDay = (s: string) => s.length <= 10 ? s : dayKey(new Date(s));
@@ -16,7 +18,7 @@ const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.get
 
 export function rangeFor(view: View, anchor: Date) {
   if (view === 'day') return { from: new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate()), to: addDays(new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate()), 1) };
-  if (view === 'week') { const s = startOfWeek(anchor); return { from: s, to: addDays(s, 7) }; }
+  if (view === 'week' || CELL_DAYS[view]) { const s = startOfWeek(anchor); return { from: s, to: addDays(s, CELL_DAYS[view] || 7) }; }
   if (view === 'agenda') { const s = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate()); return { from: s, to: addDays(s, 30) }; }
   const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1); const s = startOfWeek(first); return { from: s, to: addDays(s, 42) };
 }
@@ -31,24 +33,24 @@ export function useColour() {
   return (cat: string) => me.categories.find(c => c.id === cat)?.colour || '#BDB5AA';
 }
 
-// move an item to a new day (keeps its time) or a new day + time
-export async function moveItem(i: CalItem, day: string, hour?: number) {
-  const def = COLLECTION_MAP[i.collection]; if (!def?.dateField) return;
+// the new date value for an item moved to a new day (keeps its time) or a new day + time
+export function movedValue(i: CalItem, day: string, hour?: number) {
+  const def = COLLECTION_MAP[i.collection]; if (!def?.dateField) return null;
   const f = def.fields.find(x => x.key === def.dateField)!;
-  let value: string;
-  if (f.type === 'date') value = day;
-  else {
-    const prev = i.start.length > 10 ? new Date(i.start) : null;
-    const d = new Date(day + 'T00:00:00');
-    d.setHours(hour ?? prev?.getHours() ?? 9, hour != null ? 0 : prev?.getMinutes() ?? 0, 0, 0);
-    value = d.toISOString();
-  }
-  await api(`/records/${i.collection}/${i.id}`, { method: 'PATCH', body: { [def.dateField]: value } });
+  if (f.type === 'date') return day;
+  const prev = i.start && i.start.length > 10 ? new Date(i.start) : null;
+  const d = new Date(day + 'T00:00:00');
+  d.setHours(hour ?? prev?.getHours() ?? (i.start ? 9 : 18), hour != null ? 0 : prev?.getMinutes() ?? 0, 0, 0);
+  return d.toISOString();
+}
+export async function moveItem(i: CalItem, day: string, hour?: number) {
+  const value = movedValue(i, day, hour); if (value == null) return;
+  await api(`/records/${i.collection}/${i.id}`, { method: 'PATCH', body: { [COLLECTION_MAP[i.collection].dateField!]: value } });
 }
 
 function Ev({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   const colour = useColour();
-  const c = colour(i.category);
+  const c = i.colour || colour(i.category);
   return <span className={`ev ${i.source}${i.done ? ' done' : ''}`} data-id={`${i.collection}:${i.id}`} title={`${i.title} · ${sourceLabel(i.collection)}`} draggable={i.source === 'hq'}
     style={{ ['--evc' as any]: c, ['--evc-bg' as any]: c + '26' }} onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify(i))}
     onClick={e => { e.stopPropagation(); onItem(i); }}>
@@ -56,8 +58,9 @@ function Ev({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   </span>;
 }
 
-export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, filter }: {
+export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove, filter }: {
   view: View; anchor: Date; items: CalItem[]; onItem: (i: CalItem) => void; onSlot?: (day: string, hour?: number) => void; onMoved?: () => void; filter?: (i: CalItem) => boolean;
+  onMove?: (i: CalItem, day: string, hour?: number) => Promise<void>;   // replaces the default save, e.g. to update the page straight away
 }) {
   const { toast } = useSession();
   const list = useMemo(() => items.filter(filter || (() => true)), [items, filter]);
@@ -66,7 +69,7 @@ export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, filter 
   const drop = async (e: React.DragEvent, day: string, hour?: number) => {
     e.preventDefault(); setOver(null);
     const raw = e.dataTransfer.getData('text/cal'); if (!raw) return;
-    try { await moveItem(JSON.parse(raw), day, hour); toast('Moved'); onMoved?.(); } catch (err: any) { toast(err.message); }
+    try { const i = JSON.parse(raw); if (onMove) await onMove(i, day, hour); else { await moveItem(i, day, hour); toast('Moved'); } onMoved?.(); } catch (err: any) { toast(err.message); }
   };
   const today = dayKey(new Date());
 
@@ -78,11 +81,27 @@ export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, filter 
       {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => <div key={d} className="dow">{d}</div>)}
       {rows.map(d => {
         const k = dayKey(d), its = byDay[k] || [];
-        return <div key={k} className={'day' + (d.getMonth() !== anchor.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (over === k ? ' drop' : '')}
+        return <div key={k} data-day={k} className={'day' + (d.getMonth() !== anchor.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (over === k ? ' drop' : '')}
           onDragOver={e => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver(null)} onDrop={e => drop(e, k)} onDoubleClick={() => onSlot?.(k)}>
           <div className="n">{d.getDate()}</div>
           {its.slice(0, 4).map(i => <Ev key={i.collection + i.id} i={i} onItem={onItem} />)}
           {its.length > 4 && <span className="tiny muted">+{its.length - 4} more</span>}
+        </div>;
+      })}
+    </div>;
+  }
+
+  if (CELL_DAYS[view]) {
+    const { from } = rangeFor(view, anchor);
+    const days = Array.from({ length: CELL_DAYS[view]! }, (_, n) => addDays(from, n));
+    return <div className={'cal cells-' + days.length}>
+      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => <div key={d} className="dow">{d}</div>)}
+      {days.map((d, n) => {
+        const k = dayKey(d), its = byDay[k] || [];
+        return <div key={k} data-day={k} className={'day' + (k === today ? ' today' : '') + (over === k ? ' drop' : '')}
+          onDragOver={e => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver(null)} onDrop={e => drop(e, k)} onDoubleClick={() => onSlot?.(k)}>
+          <div className={'n' + (n === 0 || d.getDate() === 1 ? ' wide' : '')}>{n === 0 || d.getDate() === 1 ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : d.getDate()}</div>
+          {its.map(i => <Ev key={i.collection + i.id} i={i} onItem={onItem} />)}
         </div>;
       })}
     </div>;
@@ -127,7 +146,7 @@ function Block({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   const s = new Date(i.start), e = i.end ? new Date(i.end) : new Date(s.getTime() + 30 * 60000);
   const top = Math.max(0, (s.getHours() + s.getMinutes() / 60 - H0) * SLOT);
   const height = Math.max(20, ((e.getTime() - s.getTime()) / 3600000) * SLOT - 2);
-  const c = colour(i.category);
+  const c = i.colour || colour(i.category);
   return <div className={`block ${i.source}`} style={{ top, height, ['--evc' as any]: c, ['--evc-bg' as any]: c + '2E' }} draggable={i.source === 'hq'}
     onDragStart={ev => ev.dataTransfer.setData('text/cal', JSON.stringify(i))} onClick={() => onItem(i)} title={i.title}>
     <div className="row nowrap" style={{ gap: 4 }}>{i.source === 'google' && <span className="g-mark">G</span>}<b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.title}</b></div>
@@ -154,7 +173,7 @@ export function Legend({ hidden, toggle }: { hidden?: string[]; toggle?: (id: st
 }
 
 export function CalNav({ view, anchor, setAnchor }: { view: View; anchor: Date; setAnchor: (d: Date) => void }) {
-  const step = (n: number) => { const d = new Date(anchor); if (view === 'month') d.setMonth(d.getMonth() + n, 1); else d.setDate(d.getDate() + n * (view === 'week' ? 7 : view === 'agenda' ? 30 : 1)); setAnchor(d); };
+  const step = (n: number) => { const d = new Date(anchor); if (view === 'month') d.setMonth(d.getMonth() + n, 1); else d.setDate(d.getDate() + n * (view === 'week' ? 7 : view === 'agenda' ? 30 : CELL_DAYS[view] || 1)); setAnchor(d); };
   const { from, to } = rangeFor(view, anchor);
   const label = view === 'month' ? anchor.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
     : view === 'day' ? anchor.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })

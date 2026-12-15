@@ -1,14 +1,16 @@
 import { Fragment, useEffect, useState } from 'react';
 import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
 import { api, ago, bumpLogo, download, fmtDate, toCsv, useApi, useSession } from '../lib';
-import { Avatar, Drawer, Empty, I, PageHead, Status } from '../ui';
-import { settingsPages, useTab } from '../nav';
+import { Avatar, Drawer, Empty, I, PageHead, Status, Tabs } from '../ui';
+import { settingsPages, useSettingsTab } from '../nav';
 
 export default function Settings() {
   const { me } = useSession();
-  const tab = useTab('settings', settingsPages(me.perms));
+  const pages = settingsPages(me.perms);
+  const [tab, setTab] = useSettingsTab(pages);
   return <>
     <PageHead title="Settings" />
+    <Tabs value={tab} onChange={setTab} items={pages} />
     {tab === 'profile' && <Profile />}
     {me.perms.manageUsers && tab === 'people' && <People />}
     {me.perms.manageUsers && tab === 'teams' && <Teams />}

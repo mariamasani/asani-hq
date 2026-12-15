@@ -36,6 +36,7 @@ export interface Me {
   teams: { id: string; name: string; colour: string }[];
   access: Record<string, string[]>;
   categories: { id: string; label: string; colour: string }[];
+  pillars: { id: string; name: string; colour: string }[];
   calendarConnected: boolean; calendarCanWrite: boolean; googleAvailable: boolean;
   perms: { manageUsers: boolean; superAdmin: boolean };
 }

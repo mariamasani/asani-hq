@@ -14,6 +14,7 @@ export interface Env {
   SHOPIFY_API_VERSION?: string;
   KLAVIYO_PRIVATE_KEY?: string;
   KLAVIYO_REVISION?: string;
+  GOOGLE_API_KEY?: string;           // Drive media in the feed preview (Settings > Integrations)
 }
 
 export interface User {
@@ -111,6 +112,14 @@ export const can = {
   manageUsers: (u: User) => roleLevel(u.role) >= roleLevel('admin'),
   superAdmin: (u: User) => u.role === 'super_admin',
 };
+
+// the signed-in person for a request, from the session cookie (null if none)
+export async function sessionUser(env: Env, request: Request): Promise<User | null> {
+  const m = (request.headers.get('cookie') || '').match(/(?:^|;\s*)asani_session=([^;]+)/);
+  if (!m) return null;
+  return env.DB.prepare("SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND u.status != 'disabled'")
+    .bind(await sha256(decodeURIComponent(m[1])), now()).first<User>();
+}
 
 // ── audit ─────────────────────────────────────────────────────────
 export async function audit(env: Env, actor: string | null, action: string, entityType: string, entityId: string | null,

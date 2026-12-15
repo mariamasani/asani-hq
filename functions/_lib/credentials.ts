@@ -20,6 +20,10 @@ export const PROVIDERS = {
     name: 'Klaviyo',
     fields: [{ key: 'KLAVIYO_PRIVATE_KEY', label: 'Private API key', placeholder: 'pk_…', secret: true, required: true }],
   },
+  drive: {
+    name: 'Google Drive',
+    fields: [{ key: 'GOOGLE_API_KEY', label: 'Google API key (Drive API turned on)', placeholder: 'AIza…', secret: true, required: true }],
+  },
   google: {
     name: 'Google (sign-in + Calendar)',
     fields: [
