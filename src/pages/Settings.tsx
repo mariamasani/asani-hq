@@ -264,7 +264,7 @@ const KEY_HELP: Record<string, string> = {
 };
 const IG_MESSAGES: Record<string, [boolean, string]> = {
   connected: [true, 'Instagram is connected. The first sync is running; numbers appear in Content Studio in a minute.'],
-  failed: [false, 'Instagram didn’t accept the sign-in. Check the app ID, secret and redirect address, then try again.'],
+  failed: [false, 'The Instagram sign-in didn’t finish. The reason is shown above.'],
   expired: [false, 'That sign-in took too long. Press Connect Instagram again.'],
   cancelled: [false, 'Instagram sign-in was cancelled.'],
   forbidden: [false, 'Only a Super Admin can connect Instagram.'],

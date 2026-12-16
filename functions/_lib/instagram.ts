@@ -126,25 +126,36 @@ async function connectUnified(env: Env, code: string, redirect: string, actor: s
     const lj: any = await l.json().catch(() => ({}));
     if (lj.access_token) { token = lj.access_token; expiresIn = lj.expires_in ? Number(lj.expires_in) : 60 * 86400; }
   }
-  const b: Budget = { left: 6, host: FB_GRAPH };
-  const uid = await findAccount(env, b, token);
-  if (!uid) throw new IgError('No Instagram account was shared during the sign-in. Connect again and choose the Instagram account.');
+  const b: Budget = { left: 8, host: FB_GRAPH };
+  const { id: uid, tried } = await findAccount(env, b, token);
+  if (!uid) throw new IgError(`Meta signed you in but didn't share an Instagram account with Aṣani HQ. In the configuration, make sure the Instagram account is chosen as a business asset, then connect again and select it. (Checked ${tried.join('; ')}.)`);
   const me = await profile(env, b, token, uid);
   return remember(env, me, token, expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : null, actor, 'unified');
 }
 
-// the Instagram account granted to this token: from the permissions it carries, or through a Facebook Page
-async function findAccount(env: Env, b: Budget, token: string): Promise<string | null> {
-  try {
+// The Instagram account granted to this token. Unified login tokens list it under /me/assigned_instagram_accounts;
+// older Facebook-login tokens reach it through the permissions' targets or a Facebook Page.
+// What each place returned is kept, so a failed sign-in can say why.
+async function findAccount(env: Env, b: Budget, token: string): Promise<{ id: string | null; tried: string[] }> {
+  const tried: string[] = [];
+  const attempt = async (label: string, f: () => Promise<string | null>) => {
+    try { const id = await f(); tried.push(`${label}: ${id ? 'found' : 'none'}`); return id; }
+    catch (e: any) { if (e.message === 'budget') throw e; tried.push(`${label}: ${String(e.message).slice(0, 120)}`); return null; }
+  };
+  const id = await attempt('assigned Instagram accounts', async () => {
+    const r = await graph(env, b, 'me/assigned_instagram_accounts', { fields: 'id,username' }, token);
+    return r.data?.[0]?.id ? String(r.data[0].id) : null;
+  }) || await attempt('token permissions', async () => {
     const d = await graph(env, b, 'debug_token', { input_token: token }, `${env.INSTAGRAM_APP_ID}|${env.INSTAGRAM_APP_SECRET}`);
+    tried.push(`permissions granted: ${(d.data?.scopes || []).join(', ') || 'none'}`);
     for (const g of d.data?.granular_scopes || []) if (/^instagram_/.test(g.scope) && g.target_ids?.length) return String(g.target_ids[0]);
-  } catch (e: any) { if (e.message === 'budget') throw e; }
-  try {
+    return null;
+  }) || await attempt('Facebook Pages', async () => {
     const p = await graph(env, b, 'me/accounts', { fields: 'instagram_business_account' }, token);
     const hit = (p.data || []).find((x: any) => x.instagram_business_account?.id);
-    if (hit) return String(hit.instagram_business_account.id);
-  } catch (e: any) { if (e.message === 'budget') throw e; }
-  return null;
+    return hit ? String(hit.instagram_business_account.id) : null;
+  });
+  return { id, tried };
 }
 
 async function profile(env: Env, b: Budget, token: string, uid?: string) {
@@ -265,11 +276,13 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
     const demo = await getSetting<any>(env, 'instagram_audience', null);
     if ((!demo || Date.now() - new Date(demo.at).getTime() > DAY) && b.left >= 3) await setSetting(env, 'instagram_audience', await audience(env, b, account.user_id, token));
 
-    await saveAccount(env, account);
+    if (!(await stillConnected(env, account))) return { ok: false, days: 0, media: 0, message: 'Instagram was disconnected during the sync.' };
+    await saveAccount(env, { ...account, login: (await getAccount(env))?.login ?? account.login });
     await markSync(env, 'instagram');
     const partial = b.left <= 0;
     return { ok: true, days, media: media.length, partial, message: `Synced ${media.length} posts${days ? ` and ${days} day${days === 1 ? '' : 's'} of insights` : ''}.${partial ? ' More history comes with the next sync.' : ''}` };
   } catch (e: any) {
+    if (!(await stillConnected(env, account))) return { ok: false, days: 0, media: 0, message: 'Instagram was disconnected during the sync.' };
     await saveAccount(env, account);
     if (e.message === 'budget') { await markSync(env, 'instagram'); return { ok: true, days: 0, media: 0, partial: true, message: 'Synced part of it; the rest comes with the next sync.' }; }
     const msg = e.code === 190 ? 'Instagram signed Aṣani HQ out. Connect it again in Settings › Integrations.' : e.message;
@@ -311,6 +324,12 @@ async function audience(env: Env, b: Budget, uid: string, token: string) {
     } catch (e: any) { if (e.message === 'budget') break; }
   }
   return out;
+}
+
+// a sync that finishes after a disconnect (or a switch to another account) must not bring the old account back
+async function stillConnected(env: Env, account: IgAccount) {
+  const cur = await getAccount(env);
+  return !!cur && cur.user_id === account.user_id;
 }
 
 async function upsertDay(env: Env, day: string, cols: { followers?: number | null; follows?: number | null; media_count?: number | null }, metrics: Record<string, any>) {

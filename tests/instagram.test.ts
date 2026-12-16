@@ -23,6 +23,7 @@ const MEDIA_INSIGHTS: Record<string, Record<string, number>> = {
   m3: { reach: 100, likes: 10, comments: 1, saved: 1, shares: 0 },
 };
 let followers = 1200;
+const fb = { assigned: true, granular: true };   // what the fake Meta shares on a unified login
 const reply = (body: any, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const graphError = (message: string, code = 100) => reply({ error: { message, type: 'OAuthException', code } }, 400);
 
@@ -37,7 +38,10 @@ async function fakeInstagram(input: RequestInfo | URL, init?: RequestInit) {
       if (q.get('grant_type') === 'fb_exchange_token') return reply({ access_token: 'FB_LONG_TOKEN', token_type: 'bearer', expires_in: 5184000 });
       return q.get('code') === 'fb-code' ? reply({ access_token: 'SYSTEM_USER_TOKEN', token_type: 'bearer' }) : reply({ error: { message: 'Invalid verification code format.', code: 100 } }, 400);
     }
+    if (path.endsWith('/me/assigned_instagram_accounts')) return reply({ data: fb.assigned ? [{ id: UID, username: 'asanibeauty' }] : [] });
+    if (path.endsWith('/me/accounts')) return reply({ data: [] });
     if (path.endsWith('/debug_token')) {
+      if (!fb.granular) return reply({ data: { is_valid: true, scopes: ['instagram_basic'], granular_scopes: [] } });
       expect(q.get('access_token')).toBe('META_APP|meta-secret');
       return reply({ data: { is_valid: true, scopes: ['instagram_basic', 'instagram_manage_insights'], granular_scopes: [{ scope: 'instagram_basic', target_ids: [UID] }, { scope: 'instagram_manage_insights', target_ids: [UID] }] } });
     }
@@ -283,6 +287,28 @@ describe('Unified login (Meta apps created from late 2026)', () => {
     expect(seen.every(x => x.method === 'GET')).toBe(true); // read-only
     const o = await json(owner, '/instagram/overview');
     expect(o.body.connected).toBe(true);
+  });
+  it('falls back to the token’s permissions, and says what it checked when no account was shared', async () => {
+    const connectWith = async () => {
+      const start = await req(owner, '/instagram/connect');
+      const state = new URL(start.headers.get('location')!).searchParams.get('state');
+      return req(owner, `/instagram/callback?code=fb-code&state=${state}`);
+    };
+    fb.assigned = false;
+    expect((await connectWith()).headers.get('location')).toContain('instagram=connected');
+    fb.granular = false;
+    await req(owner, '/instagram/disconnect', 'POST');
+    // the first sync, started in the background by the sign-in above, mustn't reconnect the account
+    await new Promise(r => setTimeout(r, 400));
+    expect((await json(owner, '/instagram/status')).body.connected).toBe(false);
+    expect((await connectWith()).headers.get('location')).toContain('instagram=failed');
+    const list = await json(owner, '/admin/integrations');
+    const err = list.body.find((i: any) => i.key === 'instagram').last_error;
+    expect(err).toContain('didn\'t share an Instagram account');
+    expect(err).toContain('assigned Instagram accounts: none');
+    expect(err).toContain('permissions granted: instagram_basic');
+    fb.assigned = true; fb.granular = true;
+    expect((await connectWith()).headers.get('location')).toContain('instagram=connected');
   });
   it('reports a sign-in Meta refuses, and older apps without a configuration ID keep Instagram login', async () => {
     const start = await req(owner, '/instagram/connect');
