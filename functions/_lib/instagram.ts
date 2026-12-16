@@ -38,6 +38,8 @@ export interface IgAccount {
   followers: number | null; follows: number | null; media_count: number | null;
   connected_at: string; connected_by: string; token_expires_at: string | null;   // null: the token doesn't expire
   login?: LoginMode;
+  session?: string;                 // changes on every sign-in, so a sync started before it can't overwrite it
+  scopes?: string[] | null;         // unified login: the permissions Meta actually granted (null: couldn't tell)
   unsupported: string[];            // account metrics Instagram refused for this account
   unsupported_checked_at?: string;
 }
@@ -102,13 +104,14 @@ export async function connect(env: Env, code: string, redirect: string, actor: s
   return remember(env, me, lj.access_token, new Date(Date.now() + (lj.expires_in || 60 * 86400) * 1000).toISOString(), actor, 'instagram');
 }
 
-async function remember(env: Env, me: Awaited<ReturnType<typeof profile>>, token: string, expires: string | null, actor: string, login: LoginMode) {
+async function remember(env: Env, me: Awaited<ReturnType<typeof profile>>, token: string, expires: string | null, actor: string, login: LoginMode, scopes?: string[] | null) {
   const before = await getAccount(env);
   const same = before?.user_id === me.user_id;
   await saveToken(env, token);
+  // a new sign-in may carry new permissions, so which metrics work is checked again on the next sync
   await saveAccount(env, {
-    ...me, connected_at: same ? before!.connected_at : now(), connected_by: actor, token_expires_at: expires, login,
-    unsupported: same ? before!.unsupported : [], unsupported_checked_at: same ? before!.unsupported_checked_at : undefined,
+    ...me, connected_at: same ? before!.connected_at : now(), connected_by: actor, token_expires_at: expires, login, scopes: scopes ?? null, session: crypto.randomUUID(),
+    unsupported: [], unsupported_checked_at: undefined,
   });
   return me;
 }
@@ -130,8 +133,20 @@ async function connectUnified(env: Env, code: string, redirect: string, actor: s
   const { id: uid, tried } = await findAccount(env, b, token);
   if (!uid) throw new IgError(`Meta signed you in but didn't share an Instagram account with Aṣani HQ. In the configuration, make sure the Instagram account is chosen as a business asset, then connect again and select it. (Checked ${tried.join('; ')}.)`);
   const me = await profile(env, b, token, uid);
-  return remember(env, me, token, expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : null, actor, 'unified');
+  return remember(env, me, token, expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : null, actor, 'unified', await grantedScopes(env, b, token));
 }
+
+// the permissions a unified login token carries, read with the app's own token; null when Meta won't say
+async function grantedScopes(env: Env, b: Budget, token: string): Promise<string[] | null> {
+  try {
+    const d = await graph(env, { ...b, left: 1, host: FB_GRAPH }, 'debug_token', { input_token: token }, `${env.INSTAGRAM_APP_ID}|${env.INSTAGRAM_APP_SECRET}`);
+    b.left--;
+    return Array.isArray(d.data?.scopes) ? d.data.scopes.map(String) : null;
+  } catch { return null; }
+}
+export const INSIGHTS_SCOPE = 'instagram_manage_insights';
+// false only when Meta has said which permissions it granted and insights isn't one of them
+export const hasInsights = (a: IgAccount | null) => !a || a.login !== 'unified' || !a.scopes || a.scopes.includes(INSIGHTS_SCOPE);
 
 // The Instagram account granted to this token. Unified login tokens list it under /me/assigned_instagram_accounts;
 // older Facebook-login tokens reach it through the permissions' targets or a Facebook Page.
@@ -206,12 +221,17 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
     }
     const me = await profile(env, b, token, unified ? account.user_id : undefined);
     Object.assign(account, me);
+    if (unified) {
+      const scopes = await grantedScopes(env, b, token);
+      if (scopes) { if (!account.scopes?.includes(INSIGHTS_SCOPE) && scopes.includes(INSIGHTS_SCOPE)) account.unsupported_checked_at = undefined; account.scopes = scopes; }
+    }
+    const insights = hasInsights(account);
     const today = dayKey(Date.now());
     await upsertDay(env, today, { followers: me.followers, follows: me.follows, media_count: me.media_count }, {});
 
     // daily new followers for the last 30 days (Instagram leaves this out for accounts under 100 followers)
     const since = Math.floor((Date.now() - 29 * DAY) / 1000), until = Math.floor(Date.now() / 1000);
-    if (!account.unsupported.includes('new_followers')) {
+    if (insights && !account.unsupported.includes('new_followers')) {
       try {
         const j = await graph(env, b, `${account.user_id}/insights`, { metric: 'follower_count', period: 'day', since: String(since), until: String(until) }, token);
         for (const v of j.data?.[0]?.values || []) if (v.end_time) await upsertDay(env, dayKey(new Date(v.end_time).getTime() - DAY), {}, { new_followers: num(v.value) });
@@ -219,7 +239,7 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
     }
 
     // which account metrics this account supports: checked once, then weekly
-    if (!account.unsupported_checked_at || Date.now() - new Date(account.unsupported_checked_at).getTime() > 7 * DAY) {
+    if (insights && (!account.unsupported_checked_at || Date.now() - new Date(account.unsupported_checked_at).getTime() > 7 * DAY)) {
       const day = Math.floor((Date.now() - DAY) / 1000);
       const bad: string[] = account.unsupported.filter(m => m === 'new_followers');
       try { await dayInsights(env, b, account.user_id, token, [...DAY_METRICS], day); }
@@ -233,7 +253,7 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
       account.unsupported = [...new Set(bad)];
       account.unsupported_checked_at = now();
     }
-    const metrics = DAY_METRICS.filter(m => !account.unsupported.includes(m));
+    const metrics = insights ? DAY_METRICS.filter(m => !account.unsupported.includes(m)) : [];
 
     // fill in the last N whole days that aren't stored yet, newest first; the rest wait for the next sync
     const { results: have } = await env.DB.prepare("SELECT day FROM ig_daily WHERE metrics LIKE '%\"reach\"%' OR metrics LIKE '%\"_done\"%'").all<{ day: string }>();
@@ -264,7 +284,7 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
     const { results: stale } = await env.DB.prepare(`SELECT id, media_type, product_type FROM ig_media WHERE insights_at IS NULL OR (timestamp > ? AND insights_at < ?) ORDER BY timestamp DESC LIMIT 25`)
       .bind(new Date(Date.now() - 30 * DAY).toISOString(), new Date(Date.now() - 6 * 3600 * 1000 + 60000).toISOString()).all<any>();
     let fetched = 0;
-    for (const m of stale) {
+    for (const m of insights ? stale : []) {
       if (b.left < 1) break;
       const ins = await mediaInsights(env, b, m.id, token);
       await env.DB.prepare('UPDATE ig_media SET insights = ?, insights_at = ? WHERE id = ?').bind(JSON.stringify(ins), now(), m.id).run();
@@ -274,15 +294,15 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
 
     // audience, at most once a day
     const demo = await getSetting<any>(env, 'instagram_audience', null);
-    if ((!demo || Date.now() - new Date(demo.at).getTime() > DAY) && b.left >= 3) await setSetting(env, 'instagram_audience', await audience(env, b, account.user_id, token));
+    if (insights && (!demo || Date.now() - new Date(demo.at).getTime() > DAY) && b.left >= 3) await setSetting(env, 'instagram_audience', await audience(env, b, account.user_id, token));
 
-    if (!(await stillConnected(env, account))) return { ok: false, days: 0, media: 0, message: 'Instagram was disconnected during the sync.' };
-    await saveAccount(env, { ...account, login: (await getAccount(env))?.login ?? account.login });
+    if (!(await stillConnected(env, account))) return { ok: false, days: 0, media: 0, message: 'Instagram was disconnected or signed in again during the sync.' };
+    await saveAccount(env, account);
     await markSync(env, 'instagram');
     const partial = b.left <= 0;
-    return { ok: true, days, media: media.length, partial, message: `Synced ${media.length} posts${days ? ` and ${days} day${days === 1 ? '' : 's'} of insights` : ''}.${partial ? ' More history comes with the next sync.' : ''}` };
+    return { ok: true, days, media: media.length, partial, message: `Synced ${media.length} posts${days ? ` and ${days} day${days === 1 ? '' : 's'} of insights` : ''}.${partial ? ' More history comes with the next sync.' : ''}${insights ? '' : ' Insights (reach, views, saves) need Meta’s instagram_manage_insights permission.'}` };
   } catch (e: any) {
-    if (!(await stillConnected(env, account))) return { ok: false, days: 0, media: 0, message: 'Instagram was disconnected during the sync.' };
+    if (!(await stillConnected(env, account))) return { ok: false, days: 0, media: 0, message: 'Instagram was disconnected or signed in again during the sync.' };
     await saveAccount(env, account);
     if (e.message === 'budget') { await markSync(env, 'instagram'); return { ok: true, days: 0, media: 0, partial: true, message: 'Synced part of it; the rest comes with the next sync.' }; }
     const msg = e.code === 190 ? 'Instagram signed Aṣani HQ out. Connect it again in Settings › Integrations.' : e.message;
@@ -329,7 +349,7 @@ async function audience(env: Env, b: Budget, uid: string, token: string) {
 // a sync that finishes after a disconnect (or a switch to another account) must not bring the old account back
 async function stillConnected(env: Env, account: IgAccount) {
   const cur = await getAccount(env);
-  return !!cur && cur.user_id === account.user_id;
+  return !!cur && cur.user_id === account.user_id && cur.session === account.session;
 }
 
 async function upsertDay(env: Env, day: string, cols: { followers?: number | null; follows?: number | null; media_count?: number | null }, metrics: Record<string, any>) {
@@ -376,7 +396,9 @@ export async function status(env: Env) {
     configured: igConfigured(env), connected: !!a,
     account: a ? { username: a.username, name: a.name, picture: a.picture, account_type: a.account_type, followers: a.followers, follows: a.follows, media_count: a.media_count, connected_at: a.connected_at } : null,
     last_sync: st?.last_sync || null, last_error: st?.last_error || null, last_error_at: st?.last_error_at || null,
-    unsupported: a?.unsupported || [],
+    // without the insights permission every insight is unavailable, and says so, rather than showing as empty
+    unsupported: a && !hasInsights(a) ? [...DAY_METRICS, 'new_followers'] : a?.unsupported || [],
+    login: a?.login || null, scopes: a?.scopes ?? null, insights: a ? hasInsights(a) : null,
   };
 }
 export const needsSync = (s: { connected: boolean; last_sync: string | null; last_error_at?: string | null }) =>

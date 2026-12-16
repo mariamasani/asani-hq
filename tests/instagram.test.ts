@@ -23,7 +23,7 @@ const MEDIA_INSIGHTS: Record<string, Record<string, number>> = {
   m3: { reach: 100, likes: 10, comments: 1, saved: 1, shares: 0 },
 };
 let followers = 1200;
-const fb = { assigned: true, granular: true };   // what the fake Meta shares on a unified login
+const fb = { assigned: true, granular: true, insights: true };   // what the fake Meta shares on a unified login
 const reply = (body: any, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const graphError = (message: string, code = 100) => reply({ error: { message, type: 'OAuthException', code } }, 400);
 
@@ -41,9 +41,10 @@ async function fakeInstagram(input: RequestInfo | URL, init?: RequestInit) {
     if (path.endsWith('/me/assigned_instagram_accounts')) return reply({ data: fb.assigned ? [{ id: UID, username: 'asanibeauty' }] : [] });
     if (path.endsWith('/me/accounts')) return reply({ data: [] });
     if (path.endsWith('/debug_token')) {
-      if (!fb.granular) return reply({ data: { is_valid: true, scopes: ['instagram_basic'], granular_scopes: [] } });
       expect(q.get('access_token')).toBe('META_APP|meta-secret');
-      return reply({ data: { is_valid: true, scopes: ['instagram_basic', 'instagram_manage_insights'], granular_scopes: [{ scope: 'instagram_basic', target_ids: [UID] }, { scope: 'instagram_manage_insights', target_ids: [UID] }] } });
+      const scopes = fb.insights ? ['instagram_basic', 'instagram_manage_insights'] : ['instagram_basic'];
+      if (!fb.granular) return reply({ data: { is_valid: true, scopes, granular_scopes: [] } });
+      return reply({ data: { is_valid: true, scopes, granular_scopes: scopes.map(scope => ({ scope, target_ids: [UID] })) } });
     }
     if (path.endsWith(`/${UID}`)) {
       expect(q.get('fields')).not.toContain('account_type');
@@ -309,6 +310,40 @@ describe('Unified login (Meta apps created from late 2026)', () => {
     expect(err).toContain('permissions granted: instagram_basic');
     fb.assigned = true; fb.granular = true;
     expect((await connectWith()).headers.get('location')).toContain('instagram=connected');
+  });
+  it('without the insights permission, syncs what it can, says what’s missing, and picks insights up after a reconnect', async () => {
+    const connectWith = async () => {
+      const start = await req(owner, '/instagram/connect');
+      const state = new URL(start.headers.get('location')!).searchParams.get('state');
+      return req(owner, `/instagram/callback?code=fb-code&state=${state}`);
+    };
+    await new Promise(r => setTimeout(r, 300)); // let the last background sync finish
+    fb.insights = false;
+    expect((await connectWith()).headers.get('location')).toContain('instagram=connected');
+    await new Promise(r => setTimeout(r, 300));
+    const st = await json(owner, '/instagram/status');
+    expect(st.body).toMatchObject({ connected: true, login: 'unified', insights: false, scopes: ['instagram_basic'] });
+    seen.length = 0;
+    const sync = await json(owner, '/instagram/sync', 'POST');
+    expect(sync.body.ok).toBe(true);
+    expect(sync.body.message).toContain('instagram_manage_insights');
+    expect(seen.some(x => x.url.includes('/insights'))).toBe(false);          // no calls Meta would refuse
+    expect(seen.some(x => x.url.includes(`/${UID}/media`))).toBe(true);        // posts, likes and comments still come in
+    const o = await json(owner, '/instagram/overview');
+    expect(o.body.insights).toBe(false);
+    expect(o.body.unsupported).toEqual(expect.arrayContaining(['reach', 'views', 'new_followers']));
+    expect(o.body.followers).toBe(1200);
+    const list = await json(owner, '/admin/integrations');
+    expect(list.body.find((i: any) => i.key === 'instagram').detail).toContain('instagram_manage_insights');
+    // after the permission is added to the configuration, a reconnect brings insights back
+    fb.insights = true;
+    await connectWith();
+    await new Promise(r => setTimeout(r, 300));
+    expect((await json(owner, '/instagram/status')).body.insights).toBe(true);
+    seen.length = 0;
+    await json(owner, '/instagram/sync', 'POST');
+    expect(seen.some(x => x.url.includes(`/${UID}/insights`))).toBe(true);
+    expect((await json(owner, '/instagram/overview')).body.unsupported).not.toContain('reach');
   });
   it('reports a sign-in Meta refuses, and older apps without a configuration ID keep Instagram login', async () => {
     const start = await req(owner, '/instagram/connect');

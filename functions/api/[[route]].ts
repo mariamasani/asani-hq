@@ -535,7 +535,7 @@ app.get('/admin/integrations', async c => {
     { key: 'klaviyo', name: 'Klaviyo', role: 'Email + SMS performance', configured: klaviyoConfigured(c.env), ...st.klaviyo },
     { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
     { key: 'instagram', name: 'Instagram', role: 'Followers, reach, insights and real post media in Content Studio (read-only, never posts)', configured: ig.igConfigured(c.env),
-      connected: !!igAcc, detail: igAcc ? '@' + igAcc.username + ' is connected' : ig.igConfigured(c.env) ? 'Keys saved: connect your account' : null, ...st.instagram },
+      connected: !!igAcc, detail: igAcc ? '@' + igAcc.username + ' is connected' + (ig.hasInsights(igAcc) ? '' : ' · insights permission (instagram_manage_insights) not granted by Meta') : ig.igConfigured(c.env) ? 'Keys saved: connect your account' : null, ...st.instagram },
     { key: 'drive', name: 'Google Drive', role: 'Drive photos, videos and carousel folders in the feed preview', configured: !!c.env.GOOGLE_API_KEY, detail: 'Drive links preview everywhere else without a key', ...st.drive },
   ]);
 });

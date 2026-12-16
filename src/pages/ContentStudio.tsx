@@ -96,11 +96,12 @@ function StudioOverview({ posts, ig, goto }: { posts: Rec[] | null; ig: Ig; goto
   const metric = (k: string) => !connected ? null : d.unsupported.includes(k) ? 'na' : d.totals[k];
   const history = (d?.history || []).filter((h: any) => h.followers != null);
   const newF = (d?.history || []).filter((h: any) => h.new_followers != null);
-  const why = 'Instagram doesn’t provide this number for this account.';
+  const why = d?.insights === false ? 'Needs Meta’s insights permission (instagram_manage_insights).' : 'Instagram doesn’t provide this number for this account.';
   const dash = !connected ? <span className="muted">–</span> : null;
   const stat = (k: string, f = int) => dash || (metric(k) === 'na' ? <NA why={why} /> : metric(k) == null ? <span className="muted" title="Not synced yet">–</span> : f(metric(k) as number));
   return <div className="stack" style={{ gap: 18 }}>
     {d && !connected && <ConnectCard />}
+    {d && connected && d.insights === false && <InsightsNeeded />}
     <div className="metric-row">
       <Metric label="Followers" value={connected ? int(d.followers) : dash}
         sub={connected && d.followers_change != null ? <Delta n={d.followers_change} suffix={` since ${fmtDate(d.followers_since)}`} /> : connected && d.new_followers != null ? `${int(d.new_followers)} new in 30 days` : null} />
@@ -157,6 +158,17 @@ function ConnectCard() {
     <div style={{ flex: 1 }}><div className="strong">Connect Instagram to see real numbers</div>
       <div className="small soft">Followers, reach, engagement and each post’s insights come from Instagram’s official API. Nothing is estimated, and Aṣani HQ never posts for you.</div></div>
     {me.perms.superAdmin ? <a className="btn sm" href="/settings?tab=integrations">Set up in Settings</a> : <span className="small muted">Ask a Super Admin to connect it.</span>}
+  </div>;
+}
+
+// connected, but Meta didn't grant the insights permission: say exactly what's missing and how to add it
+function InsightsNeeded() {
+  const { me } = useSession();
+  return <div className="card connect-card insights-needed">
+    <span className="cc-icon">{I.insta}</span>
+    <div style={{ flex: 1 }}><div className="strong">Instagram is connected, but Meta hasn’t shared insights</div>
+      <div className="small soft">Followers, posts, likes and comments are syncing. Reach, views, saves, profile visits and audience need Meta’s <b>instagram_manage_insights</b> permission on your Facebook Login for Business configuration. Once it’s added, reconnect in Settings and they’ll come through. Nothing is estimated in the meantime.</div></div>
+    {me.perms.superAdmin && <a className="btn sm ghost" href="/settings?tab=integrations">Open Settings</a>}
   </div>;
 }
 
@@ -452,7 +464,7 @@ function Reporting({ ig }: { ig: Ig }) {
   if (ig.loading) return <p className="small muted">Loading…</p>;
   if (!connected) return <ConnectCard />;
   const na = (k: string) => d?.unsupported?.includes(k);
-  const why = 'Instagram doesn’t provide this number for this account.';
+  const why = d?.insights === false ? 'Needs Meta’s insights permission (instagram_manage_insights).' : 'Instagram doesn’t provide this number for this account.';
   const cell = (k: string, f: (n: number) => string = int) => na(k) ? <NA why={why} /> : d.totals[k] == null ? <span className="muted">–</span> : f(d.totals[k]);
   const prevLabel = d ? `vs ${fmtDate(d.previous_from)} – ${fmtDate(d.previous_to)}` : '';
   return <div className="stack" style={{ gap: 16 }}>
@@ -465,6 +477,7 @@ function Reporting({ ig }: { ig: Ig }) {
       <span className="spacer" />
       <button className="btn" disabled={!d || busy} onClick={pdf}>{I.download} {busy ? 'Making PDF…' : 'Generate report'}</button>
     </div>
+    {ig.status?.insights === false && <InsightsNeeded />}
     {r.error ? <div className="error">{r.error}</div> : !d ? <p className="small muted">Loading Instagram data…</p> : <>
       <p className="tiny muted" style={{ margin: '-4px 0 0' }}>{fmtDate(d.from)} – {fmtDate(d.to)}, compared with the {d.days} days before ({fmtDate(d.previous_from)} – {fmtDate(d.previous_to)}).
         {d.days_covered < d.days && ` Instagram history covers ${d.days_covered} of these ${d.days} days: it starts when Instagram was connected (with up to 30 days filled in) and grows with each sync.`}</p>

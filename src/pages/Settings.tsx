@@ -253,14 +253,14 @@ const HOWTO: Record<string, string[]> = {
     'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile.'],
   instagram: ['Your Instagram account needs to be a Business or Creator account (Instagram app > Settings > Account type and tools).',
     'In developers.facebook.com, open your app’s Instagram use case. New apps show “API setup with Unified login” (older apps may still show “API setup with Instagram login”: then use its Instagram app ID and secret, leave Configuration ID empty and skip the next step).',
-    'Unified login: go to Facebook Login for Business › Configurations › Create configuration. Choose a System-user access token set to never expire, pick your business portfolio and the Instagram account, and tick only the read permissions instagram_basic and instagram_manage_insights. Copy its Configuration ID.',
+    'Unified login: first open Use cases › your Instagram use case › Customise › Permissions and features, and press Add next to instagram_manage_insights (it should then say Ready for testing). Then go to Facebook Login for Business › Configurations and create a configuration (or press Edit on yours: the insights permission may only be offered there, not in the Unified login tab). Choose a System-user access token set to never expire, pick your business portfolio and the Instagram account, and tick only instagram_basic and instagram_manage_insights. Copy its Configuration ID.',
     'Under Facebook Login for Business › Settings, add the redirect address shown below to “Valid OAuth redirect URIs”. While the app is in development, the person connecting must have a role on the app (App roles › Roles).',
     'Paste the App ID and App secret (App settings › Basic) and the Configuration ID below and save, then press Connect Instagram and choose the Instagram account. Aṣani HQ only asks to read the profile and insights: it can’t post or schedule anything.'],
 };
 const KEY_HELP: Record<string, string> = {
   INSTAGRAM_APP_ID: 'Unified login: the App ID in App settings › Basic. Older apps with Instagram login: the Instagram app ID from that setup page.',
   INSTAGRAM_APP_SECRET: 'The secret that goes with the App ID above.',
-  INSTAGRAM_CONFIG_ID: 'Needed for Unified login, which is all new Meta apps offer. Leave empty only for an older app using Instagram login.',
+  INSTAGRAM_CONFIG_ID: 'Needed for Unified login, which is all new Meta apps offer. Leave empty only for an older app using Instagram login. Editing the configuration keeps the same ID: just reconnect.',
 };
 const IG_MESSAGES: Record<string, [boolean, string]> = {
   connected: [true, 'Instagram is connected. The first sync is running; numbers appear in Content Studio in a minute.'],
