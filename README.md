@@ -96,14 +96,15 @@ Use **Settings > Integrations > Test** at any time to check a connection for rea
 ### Brand fonts and colours
 **Changing the logo:** a Super Admin can upload a new logo in **Settings > Brand**, no code change or deploy needed. There are two: the main logo (sidebar and loading screen) and the sign-in page logo. PNG, JPG or WebP under 2 MB; **Use original** goes back to the built-in one. Each change is in the activity log.
 
-The built-in logo in `public/brand/` was cut from your own logo artwork (not retyped). The palette at the top of `src/styles.css` was sampled from the Good Gloss label and logo files: powder blue #9BBFE2, blush #F3C6D0, champagne gold #C6A266.
+The built-in logo in `public/brand/` was cut from your own logo artwork (not retyped).
+
+**Changing the colours:** a Super Admin can change the seven brand colours in **Settings > Brand > Colours**. Each one shows an example of where it's used, and a preview of the app updates as you pick; nothing changes for anyone else until you press **Save colours**. **Back to brand colours** restores #FBF5EA, #F9E6EA, #F3C6D0, #C6A266, #E5EFFA, #9BBFE2 and the navy text colour. Lighter and deeper shades are mixed from these automatically.
 
 Fonts come from your Adobe Fonts web kit (`nui5azi`, linked in `index.html`):
-- **Montserrat** for all body text, buttons and labels
-- **Bookmania** for headings
+- **Montserrat** for everything: text, buttons, labels and headings
 - **Rafaella** only for the biggest titles: add the class `title-xl` to a heading to use it (today that's the Overview greeting)
 
-Adobe only serves the kit to websites listed in it. In fonts.adobe.com > My Adobe Fonts > Web Projects > your project, add `asani-house.pages.dev` (and your custom domain if you add one). If the kit can't load, the app falls back to the bundled Montserrat and Cormorant Garamond.
+Adobe only serves the kit to websites listed in it. In fonts.adobe.com > My Adobe Fonts > Web Projects > your project, add `asani-house.pages.dev` (and your custom domain if you add one). If the kit can't load, the app falls back to the bundled Montserrat.
 
 ---
 

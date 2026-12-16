@@ -5,12 +5,9 @@ import '@fontsource/montserrat/400.css';
 import '@fontsource/montserrat/500.css';
 import '@fontsource/montserrat/600.css';
 import '@fontsource/montserrat/700.css';
-import '@fontsource/cormorant-garamond/500.css';
-import '@fontsource/cormorant-garamond/500-italic.css';
-import '@fontsource/cormorant-garamond/600.css';
 import './styles.css';
 import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
-import { ago, api, logoSrc, useLogo, useSession, SessionProvider } from './lib';
+import { ago, api, loadTheme, logoSrc, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I } from './ui';
 import { SUBPAGES, redirectFor, type SubPage } from './nav';
@@ -197,6 +194,7 @@ function App() {
   </SessionProvider>;
 }
 
+loadTheme();
 createRoot(document.getElementById('root')!).render(<StrictMode><BrowserRouter><Routes>
   <Route path="/login" element={<Login />} />
   <Route path="/setup" element={<Setup />} />

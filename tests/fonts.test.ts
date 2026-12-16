@@ -1,4 +1,4 @@
-// Brand typography: Montserrat for text, Bookmania for headings, Rafaella only for the biggest titles.
+// Brand typography: Montserrat for text and headings, Rafaella only for the Overview greeting.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -30,14 +30,16 @@ describe('font roles', () => {
     expect(fontVar('font-ui')![0]).toBe('montserrat');
     expect(rule('body').font).toContain('var(--font-ui)');
   });
-  it('headings are Bookmania', () => {
-    expect(fontVar('font-display')![0]).toBe('bookmania');
-    expect(rule('h1, h2, h3')['font-family']).toBe('var(--font-display)');
-    expect(rule('.display')['font-family']).toBe('var(--font-display)');
-    expect(rule('h1')['font-family']).toBeUndefined(); // page titles stay Bookmania
+  it('headings and numbers are Montserrat too: modern, no Bookmania', () => {
+    expect(rule('h1, h2, h3')['font-family']).toBe('var(--font-ui)');
+    expect(rule('.display')['font-family']).toBe('var(--font-ui)');
+    expect(css).not.toMatch(/bookmania|--font-display|Cormorant/i);
+    expect(rule('.kpi .value')['font-family']).toBeUndefined();
+    expect(rule('.drawer header h2')['font-family']).toBeUndefined();
+    for (const [f, src] of tsx) expect(src, f).not.toMatch(/bookmania|font-display/i);
   });
-  it('big titles are Rafaella, falling back to Bookmania', () => {
-    expect(fontVar('font-title')!.slice(0, 2)).toEqual(['rafaella', 'bookmania']);
+  it('big titles are Rafaella, falling back to Montserrat', () => {
+    expect(fontVar('font-title')!.slice(0, 2)).toEqual(['rafaella', 'montserrat']);
     expect(rule('.title-xl')['font-family']).toBe('var(--font-title)');
     expect(parseInt(rule('.title-xl')['font-size'])).toBeGreaterThanOrEqual(40);
   });
@@ -51,11 +53,10 @@ describe('font roles', () => {
     expect(big).toEqual([join('src', 'pages', 'Overview.tsx')]);
     expect(readFileSync('src/pages/Overview.tsx', 'utf8')).toMatch(/<h1 className="title-xl">\{greeting\(\)\}/);
   });
-  it('only uses weights the kit has, so nothing is faked bold', () => {
-    // Bookmania in the kit: 400 and 600
-    for (const sel of ['h1, h2, h3', '.display', '.title-xl', 'h2', 'h3']) {
+  it('only uses weights Montserrat has, so nothing is faked bold', () => {
+    for (const sel of ['h1, h2, h3', '.display', 'h1', 'h2', 'h3', '.kpi .value']) {
       const w = rule(sel)['font-weight'];
-      if (w) expect(['400', '600'], sel).toContain(w);
+      if (w) expect(['400', '500', '600', '700'], sel).toContain(w);
     }
   });
 });

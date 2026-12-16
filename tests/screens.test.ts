@@ -138,6 +138,34 @@ describe('layout', () => {
     expect(await page.locator('.drawer input[type=file][accept="image/*,video/*"]').count()).toBe(2);
     expect(await page.$$eval('.drawer select option', o => o.map(x => x.textContent))).toEqual(expect.arrayContaining(['Product', 'Behind the scenes']));
   });
+  it('cards are rounded frosted glass and headings use the modern sans', async () => {
+    await visit('/marketing', '.overview-card');
+    const card = await page.$eval('.overview-card', e => { const c = getComputedStyle(e); return { radius: c.borderRadius, blur: c.backdropFilter || (c as any).webkitBackdropFilter }; });
+    expect(card.radius).toBe('18px');
+    expect(card.blur).toMatch(/blur\(24px\)/);
+    expect(await page.$eval('h1', e => getComputedStyle(e).fontFamily)).toMatch(/^"?montserrat/i);
+  });
+  it('a Super Admin can try colours, see examples and a preview, save them, and go back', async () => {
+    await visit('/settings?tab=brand', '.theme-row');
+    expect(await page.locator('.theme-row').count()).toBe(7);
+    expect(await page.locator('.theme-example').count()).toBe(7);
+    expect(await page.locator('.theme-preview .tp').count()).toBe(1);
+    const gold = page.locator('[data-theme-key="gold"] input.hex');
+    await gold.fill('#AA3366');
+    // the editor and its preview change straight away; the rest of the app waits for Save
+    expect(await page.$eval('.theme-scope', e => getComputedStyle(e).getPropertyValue('--gold').trim())).toBe('#AA3366');
+    expect(await page.$eval('html', e => getComputedStyle(e).getPropertyValue('--gold').trim())).toBe('#C6A266');
+    await page.click('button:has-text("Save colours")');
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--gold').trim() === '#AA3366');
+    await page.goto(base + '/');
+    await page.waitForSelector('h1');
+    expect(await page.$eval('html', e => getComputedStyle(e).getPropertyValue('--gold').trim())).toBe('#AA3366');
+    await visit('/settings?tab=brand', '.theme-row');
+    await page.click('button:has-text("Back to brand colours")');
+    await page.click('button:has-text("Save colours")');
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--gold').trim() === '#C6A266');
+    expect(errors).toEqual([]);
+  });
   it('a Super Admin can open the key form for each app in Settings', async () => {
     await visit('/settings?tab=integrations', '.list-item');
     await page.click('button:has-text("Connect") >> nth=0');

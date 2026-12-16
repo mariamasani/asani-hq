@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
-import { api, ago, bumpLogo, download, fmtDate, toCsv, useApi, useSession } from '../lib';
+import { api, ago, bumpLogo, download, fmtDate, rememberTheme, toCsv, useApi, useSession } from '../lib';
+import { DEFAULT_THEME, THEME_COLOURS, isHex } from '../../shared/theme';
 import { Avatar, Drawer, Empty, I, PageHead, Status, Tabs } from '../ui';
 import { settingsPages, useSettingsTab } from '../nav';
 
@@ -356,7 +357,10 @@ function Brand() {
   };
   if (s.error) return <p className="small muted">{s.error}</p>;
   if (!s.data) return <p className="small muted">Loading…</p>;
-  return <div className="grid g2 top">
+  return <div className="stack" style={{ gap: 22 }}>
+    <ThemeEditor />
+    <h2 style={{ marginTop: 8 }}>Logo</h2>
+    <div className="grid g2 top">
     {Object.entries(s.data).map(([slot, l]) => <div key={slot} className="card" data-logo-slot={slot}>
       <div className="card-head"><h2>{l.label}</h2>{l.custom ? <span className="badge good">Uploaded</span> : <span className="badge">Original</span>}</div>
       <div style={{ background: slot === 'light' ? 'var(--powder, #9BBFE2)' : 'var(--powder-50, #F4F8FC)', borderRadius: 10, padding: 24, display: 'grid', placeItems: 'center', minHeight: 120 }}>
@@ -371,5 +375,101 @@ function Brand() {
       </div>
       <p className="tiny muted" style={{ marginTop: 8 }}>PNG, JPG or WebP, under 2 MB. A transparent PNG looks best.</p>
     </div>)}
+    </div>
+  </div>;
+}
+
+// ── colours (Super Admin): each colour with an example of where it shows, and a live preview ──
+function ThemeEditor() {
+  const { toast } = useSession();
+  const [saved, setSaved] = useState<Record<string, string> | null>(null);
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const [text, setText] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api<Record<string, string>>('/brand/theme').then(t => { setSaved(t); setDraft(t); setText(t); }).catch(e => toast(e.message)); }, []);
+  if (!draft || !saved) return <div className="card"><p className="small muted">Loading colours…</p></div>;
+  const set = (k: string, v: string) => { setText(t => ({ ...t, [k]: v })); if (isHex(v)) setDraft(d => ({ ...d!, [k]: v.toUpperCase() })); };
+  const setAll = (t: Record<string, string>) => { setDraft(t); setText(t); };
+  const changed = THEME_COLOURS.some(c => draft[c.key] !== saved[c.key]);
+  const isDefault = THEME_COLOURS.every(c => draft[c.key] === DEFAULT_THEME[c.key]);
+  const save = async () => {
+    setBusy(true);
+    try { const t = await api<Record<string, string>>('/admin/brand/theme', { method: 'PUT', body: draft }); rememberTheme(t); setSaved(t); setAll(t); toast('Colours saved for everyone'); }
+    catch (e: any) { toast(e.message); } finally { setBusy(false); }
+  };
+  const vars = Object.fromEntries(THEME_COLOURS.map(c => ['--' + c.key, draft[c.key]])) as React.CSSProperties;
+  return <div className="theme-editor theme-scope" style={vars}>
+    <div className="card">
+      <div className="card-head"><h2>Colours</h2>{changed ? <span className="badge gold">Not saved yet</span> : <span className="badge">{isDefault ? 'Brand colours' : 'Saved'}</span>}</div>
+      <p className="small soft" style={{ marginTop: -6 }}>Pick a colour or type a hex code. The examples and the preview change as you go; nothing changes for anyone else until you save.</p>
+      {THEME_COLOURS.map(c => <div key={c.key} className="theme-row" data-theme-key={c.key}>
+        <input type="color" aria-label={c.label} value={draft[c.key].toLowerCase()} onChange={e => set(c.key, e.target.value)} />
+        <div style={{ minWidth: 0 }}>
+          <div className="row nowrap" style={{ gap: 8 }}><b>{c.label}</b>
+            <input className={'input hex' + (isHex(text[c.key]) ? '' : ' bad')} aria-label={`${c.label} hex code`} value={text[c.key] ?? ''} onChange={e => set(c.key, e.target.value.trim())} maxLength={7} />
+            {draft[c.key] !== DEFAULT_THEME[c.key] && <button className="btn link tiny" onClick={() => set(c.key, DEFAULT_THEME[c.key])}>Brand colour</button>}</div>
+          <div className="tiny muted" style={{ marginTop: 4 }}>{c.usedFor}</div>
+          {!isHex(text[c.key]) && <div className="tiny" style={{ color: 'var(--bad)', marginTop: 2 }}>Use a hex code like {c.default}</div>}
+        </div>
+        <ThemeExample k={c.key} />
+      </div>)}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button className="btn" disabled={!changed || busy} onClick={save}>{busy ? 'Saving…' : 'Save colours'}</button>
+        <button className="btn ghost" disabled={!changed} onClick={() => setAll(saved)}>Undo changes</button>
+        <span className="spacer" />
+        <button className="btn ghost" disabled={isDefault} onClick={() => setAll({ ...DEFAULT_THEME })}>Back to brand colours</button>
+      </div>
+    </div>
+    <div className="card theme-preview">
+      <div className="card-head"><h2>Preview</h2><span className="tiny muted">How the app looks with these colours</span></div>
+      <ThemePreview />
+    </div>
+  </div>;
+}
+
+// a small example of where each colour shows up
+function ThemeExample({ k }: { k: string }) {
+  const box = (children: React.ReactNode, style: React.CSSProperties = {}) => <div className="theme-example" data-example={k} style={style}>{children}</div>;
+  switch (k) {
+    case 'cream': return box(<span className="tiny soft">Page</span>, { background: 'var(--cream)', border: '1px solid var(--line)' });
+    case 'blush': return box(<div className="card" style={{ padding: '6px 10px', borderRadius: 10 }}><span className="tiny">Glow</span></div>,
+      { background: 'radial-gradient(circle at 30% 30%, var(--blush), transparent 75%), var(--cream)' });
+    case 'blush-100': return box(<div style={{ width: '100%' }}><div className="tiny" style={{ padding: '5px 8px', borderRadius: 8, background: 'var(--blush-100)', fontWeight: 600 }}>Selected menu</div>
+      <div className="tiny muted" style={{ padding: '4px 8px' }}>Other page</div></div>, { background: 'rgba(255,255,255,.6)' });
+    case 'gold': return box(<div className="row nowrap" style={{ gap: 8 }}><span className="cal" style={{ display: 'contents' }}><span className="day today" style={{ minHeight: 0, padding: 0, border: 0, background: 'none' }}><span className="n">15</span></span></span>
+      <span style={{ position: 'relative', width: 22, height: 22 }}>{I.bell}<span className="dot-count" style={{ top: -6, right: -8 }}>3</span></span>
+      <span className="small" style={{ color: 'var(--gold-deep)', fontWeight: 600 }}>Open</span></div>, { background: 'rgba(255,255,255,.6)' });
+    case 'powder': return box(<div style={{ width: '100%' }}><div className="bar-track"><div className="bar-fill" style={{ width: '62%' }} /></div>
+      <div className="tiny muted" style={{ marginTop: 6 }}>Progress, focus ring</div></div>, { background: 'rgba(255,255,255,.6)' });
+    case 'powder-100': return box(<div className="notice tiny" style={{ padding: '6px 8px' }}>A notice</div>, { background: 'rgba(255,255,255,.6)' });
+    case 'ink': return box(<div className="row nowrap" style={{ gap: 6 }}><button className="btn sm" tabIndex={-1}>Save</button><span className="small" style={{ color: 'var(--ink)', fontWeight: 600 }}>Text</span></div>, { background: 'rgba(255,255,255,.6)' });
+    default: return null;
+  }
+}
+
+// the app in miniature, drawn with the colours being edited
+function ThemePreview() {
+  const [seg, setSeg] = useState('two');
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  return <div className="tp glow-bg">
+    <div className="tp-side"><div className="logo">Aṣani</div><span>Overview</span><span className="on">Brand &amp; Marketing</span><span>Commerce</span><span>Products</span><span>Planner</span></div>
+    <div className="tp-main">
+      <div className="row nowrap"><h1>Social content</h1><span className="spacer" /><button className="btn sm" tabIndex={-1}>{I.plus} New post</button></div>
+      <div className="seg" style={{ alignSelf: 'flex-start' }}>{[['week', 'This week'], ['two', 'Next 2 weeks'], ['month', 'Month']].map(([k, l]) =>
+        <button key={k} className={seg === k ? 'on' : ''} onClick={() => setSeg(k)}>{l}</button>)}</div>
+      <div className="notice tiny">Shopify isn’t connected. Real numbers appear once it is.</div>
+      <div className="grid g3" style={{ gap: 8 }}>{[['Sales', '£4,280'], ['Orders', '126'], ['Returning', '38%']].map(([l, v]) =>
+        <div key={l} className="card kpi"><div className="label">{l}</div><div className="value" style={{ fontSize: 18 }}>{v}</div></div>)}</div>
+      <div className="card">
+        <div className="cal" style={{ fontSize: 10 }}>{days.map(d => <div key={d} className="dow" style={{ padding: '4px 6px' }}>{d}</div>)}
+          {days.map((d, n) => <div key={d} className={'day' + (n === 2 ? ' today' : '')} style={{ minHeight: 54, padding: 4 }}><div className="n" style={{ width: 18, height: 18, fontSize: 10 }}>{14 + n}</div>
+            {n === 1 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--gold)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--gold) 18%, transparent)' }}><span>Launch</span></span>}
+            {n === 4 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--powder)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--powder) 22%, transparent)' }}><span>How to</span></span>}
+            {n === 5 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--blush)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--blush) 30%, transparent)' }}><span>Founder</span></span>}</div>)}</div>
+      </div>
+      <div className="row" style={{ gap: 6 }}><span className="badge">Planned</span><span className="badge blue">Scheduled</span><span className="badge pink">Idea</span><span className="badge gold">Launch</span>
+        <span className="chip on">Instagram</span><span className="chip">TikTok</span></div>
+      <input className="input" style={{ borderColor: 'var(--powder)', boxShadow: '0 0 0 4px color-mix(in srgb, var(--powder) 30%, transparent)' }} defaultValue="A field you’re typing in" tabIndex={-1} />
+    </div>
   </div>;
 }

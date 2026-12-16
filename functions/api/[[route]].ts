@@ -11,6 +11,7 @@ import {
 import { afterCreate, afterUpdate } from '../_lib/automations';
 import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentials, validDomain, withCredentials, writeCredentials } from '../_lib/credentials';
 import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } from '../_lib/brand';
+import { THEME_COLOURS, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -156,6 +157,11 @@ app.get('/auth/google/callback', async c => {
   return c.redirect('/');
 });
 
+// The colours: public, so the sign-in page is in the brand colours too.
+app.get('/brand/theme', async c => {
+  c.header('cache-control', 'no-cache');
+  return c.json(cleanTheme(await getSetting(c.env, 'theme', DEFAULT_THEME)));
+});
 // Brand logo: public, because the sign-in page shows it before anyone is signed in.
 // Serves the super admin's upload if there is one, otherwise the logo that ships with the code.
 app.get('/brand/logo/:slot', async c => {
@@ -438,6 +444,20 @@ const brandView = (b: BrandSettings) => Object.fromEntries(Object.entries(LOGO_S
   const r = b[k as keyof BrandSettings];
   return [k, { label: v.label, custom: !!r, name: r?.name ?? null, size: r?.size ?? null, updated_at: r?.updated_at ?? null, url: `/api/brand/logo/${k}` }];
 }));
+// ── colours (Super Admin only) ──
+app.put('/admin/brand/theme', async c => {
+  const actor = c.get('user');
+  if (!can.superAdmin(actor)) return forbid(c, 'Only a Super Admin can change the colours.');
+  const body = await c.req.json<any>().catch(() => ({}));
+  const bad = THEME_COLOURS.filter(t => body?.[t.key] != null && !isHex(body[t.key]));
+  if (bad.length) return c.json({ error: `${bad.map(t => t.label).join(', ')} must be a colour like #C6A266.` }, 400);
+  const before = cleanTheme(await getSetting(c.env, 'theme', DEFAULT_THEME));
+  const next = cleanTheme(body);
+  await setSetting(c.env, 'theme', next);
+  const changes = Object.fromEntries(THEME_COLOURS.filter(t => before[t.key] !== next[t.key]).map(t => [t.label, { from: before[t.key], to: next[t.key] }]));
+  if (Object.keys(changes).length) await audit(c.env, actor.id, 'config', 'setting', 'theme', `Changed the colours: ${Object.keys(changes).join(', ').toLowerCase()}`, changes, ip(c));
+  return c.json(next);
+});
 app.get('/admin/brand', async c => {
   if (!can.superAdmin(c.get('user'))) return forbid(c, 'Only a Super Admin can change the logo.');
   return c.json(brandView(await getSetting<BrandSettings>(c.env, 'brand', {})));

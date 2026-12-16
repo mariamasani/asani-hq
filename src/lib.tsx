@@ -1,3 +1,4 @@
+import { THEME_COLOURS, isHex } from '../shared/theme';
 import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s; } }
@@ -100,6 +101,20 @@ export const isoDay = (d: Date) => dayKey(d);
 
 // ── brand logo ──
 // Served by the API so a Super Admin can replace it in Settings > Brand without a code change.
+// The brand colours a Super Admin sets in Settings > Brand. Kept in this browser too, so pages open in the right colours.
+const THEME_KEY = 'asani:theme';
+export function applyTheme(t: Record<string, string>, el: HTMLElement = document.documentElement) {
+  for (const c of THEME_COLOURS) if (isHex(t[c.key])) el.style.setProperty('--' + c.key, t[c.key]);
+}
+export function rememberTheme(t: Record<string, string>) {
+  applyTheme(t);
+  try { localStorage.setItem(THEME_KEY, JSON.stringify(t)); } catch { /* private mode */ }
+}
+export function loadTheme() {
+  try { const t = JSON.parse(localStorage.getItem(THEME_KEY) || 'null'); if (t) applyTheme(t); } catch { /* ignore */ }
+  return fetch('/api/brand/theme').then(r => r.ok ? r.json() : null).then((t: any) => { if (t) rememberTheme(t); }).catch(() => {});
+}
+
 // After an upload, bumpLogo() gives every logo on the page a fresh URL so it updates at once.
 export type LogoSlot = 'main' | 'light';
 let logoVersion = 0;

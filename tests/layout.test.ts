@@ -114,7 +114,7 @@ describe('brand colours', () => {
   it('the page sits on the cream, and the brand colours show around the app', () => {
     expect(v('bg')).toBe('var(--cream)');
     expect(css).toContain('.nav a.active { background: var(--blush-100);');
-    expect(css).toMatch(/\.kpi, \.overview-card \{ border-top: 3px solid var\(--accent, var\(--gold\)\); \}/);
+    expect(css).toContain('.kpi, .overview-card { background: linear-gradient(150deg, color-mix(in srgb, var(--accent, var(--gold)) 22%, transparent), transparent 60%), var(--glass); }');
     expect(css).toContain('--accent: var(--powder);');
     expect(css).toContain('--accent: var(--blush);');
   });
