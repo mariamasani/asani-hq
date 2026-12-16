@@ -34,7 +34,7 @@ export const PROVIDERS = {
   instagram: {
     name: 'Instagram',
     fields: [
-      { key: 'INSTAGRAM_APP_ID', label: 'Instagram app ID', placeholder: 'From your Meta app › Instagram › API setup with Instagram login', secret: false, required: true },
+      { key: 'INSTAGRAM_APP_ID', label: 'Instagram app ID', placeholder: 'Instagram app ID (not the Meta App ID)', secret: false, required: true },
       { key: 'INSTAGRAM_APP_SECRET', label: 'Instagram app secret', placeholder: '', secret: true, required: true },
     ],
   },
