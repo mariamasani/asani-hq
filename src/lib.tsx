@@ -38,6 +38,7 @@ export interface Me {
   access: Record<string, string[]>;
   categories: { id: string; label: string; colour: string }[];
   pillars: { id: string; name: string; colour: string }[];
+  lists: Record<'campaign_types' | 'campaign_channels', { name: string; colour: string }[]>;
   calendarConnected: boolean; calendarCanWrite: boolean; googleAvailable: boolean;
   perms: { manageUsers: boolean; superAdmin: boolean };
 }
@@ -124,4 +125,13 @@ export const logoSrc = (slot: LogoSlot, v = logoVersion) => `/api/brand/logo/${s
 export function useLogo(slot: LogoSlot) {
   const v = useSyncExternalStore(f => { logoListeners.add(f); return () => logoListeners.delete(f); }, () => logoVersion);
   return logoSrc(slot, v);
+}
+
+// a value remembered in this browser (view choices, filters)
+export function useStored<T>(key: string, initial: T | (() => T)) {
+  const [v, setV] = useState<T>(() => {
+    try { const raw = localStorage.getItem(key); if (raw != null) return JSON.parse(raw); } catch { /* ignore */ }
+    return typeof initial === 'function' ? (initial as () => T)() : initial;
+  });
+  return [v, (x: T) => { setV(x); try { localStorage.setItem(key, JSON.stringify(x)); } catch { /* ignore */ } }] as const;
 }

@@ -98,7 +98,7 @@ const orderLink = (env: Env, gid: string) => `https://admin.shopify.com/store/${
 
 interface Line { title: string; sku: string | null; qty: number; gross: number; net: number }
 interface Order { id: string; name: string; createdAt: string; total: number; gross: number; discounts: number; refunds: number; currency: string;
-  financial: string; fulfilment: string; customer: string; lines: Line[] }
+  financial: string; fulfilment: string; customer: string; lines: Line[]; codes: string[] }
 
 async function fetchOrders(env: Env, since: Date, until: Date) {
   const q = `query($q: String!, $after: String) {
@@ -108,7 +108,7 @@ async function fetchOrders(env: Env, since: Date, until: Date) {
         currentTotalPriceSet { shopMoney { amount currencyCode } }
         totalDiscountsSet { shopMoney { amount } }
         totalRefundedSet { shopMoney { amount } }
-        customer { displayName }
+        customer { displayName } discountCodes
         lineItems(first: 15) { nodes { title sku quantity originalTotalSet { shopMoney { amount } } discountedTotalSet { shopMoney { amount } } } } } } }`;
   const orders: Order[] = [];
   let after: string | null = null, pages = 0, truncated = false;
@@ -121,7 +121,7 @@ async function fetchOrders(env: Env, since: Date, until: Date) {
         id: o.id, name: o.name, createdAt: o.createdAt, currency: o.currentTotalPriceSet.shopMoney.currencyCode,
         total: +o.currentTotalPriceSet.shopMoney.amount, discounts: +o.totalDiscountsSet.shopMoney.amount, refunds: +o.totalRefundedSet.shopMoney.amount,
         gross: lines.reduce((a, l) => a + l.gross, 0), financial: o.displayFinancialStatus, fulfilment: o.displayFulfillmentStatus,
-        customer: o.customer?.displayName || 'Guest', lines,
+        customer: o.customer?.displayName || 'Guest', lines, codes: Array.isArray(o.discountCodes) ? o.discountCodes : [],
       });
     }
     after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
@@ -135,6 +135,29 @@ function totals(orders: Order[]) {
   const total = orders.reduce((a, o) => a + o.total, 0);
   return { totalSales: r2(total), grossSales: r2(gross), discounts: r2(discounts), refunds: r2(refunds), netSales: r2(gross - discounts - refunds),
     orders: orders.length, aov: orders.length ? r2(total / orders.length) : 0, units: orders.reduce((a, o) => a + o.lines.reduce((b, l) => b + l.qty, 0), 0) };
+}
+
+// Orders count towards a campaign only when they used one of its discount codes. Everything else in the
+// same dates is general store performance, reported separately and never credited to the campaign.
+export const parseCodes = (s?: string | null) => [...new Set(String(s || '').split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))];
+export function attributeOrders<T extends { codes?: string[] }>(orders: T[], codes: string[]) {
+  const want = new Set(codes.map(c => c.toUpperCase()));
+  return want.size ? orders.filter(o => (o.codes || []).some(c => want.has(String(c).toUpperCase()))) : [];
+}
+export async function campaignSales(env: Env, from: string, to: string, codesText?: string | null) {
+  if (!shopifyConfigured(env)) return notConnected('Shopify');
+  const start = new Date(from.slice(0, 10) + 'T00:00:00Z');
+  const endDay = new Date(to.slice(0, 10) + 'T00:00:00Z'); endDay.setUTCDate(endDay.getUTCDate() + 1);
+  const end = new Date(Math.min(endDay.getTime(), Date.now()));
+  if (start.getTime() >= Date.now()) return { connected: true, notStarted: true };
+  const codes = parseCodes(codesText);
+  return cached(env, `shopify:campaign:${from}:${to}:${codes.join(',')}`, 1800, async () => {
+    const { orders, truncated } = await fetchOrders(env, start, end);
+    const attributed = attributeOrders(orders, codes);
+    return { connected: true, from: start.toISOString(), to: end.toISOString(), truncated, currency: orders[0]?.currency || 'GBP',
+      codes, store: totals(orders), attributed: codes.length ? totals(attributed) : null,
+      byCode: codes.map(code => ({ code, ...totals(attributeOrders(orders, [code])) })) };
+  });
 }
 
 export async function salesSummary(env: Env, range: Range, from?: string, to?: string, force = false) {

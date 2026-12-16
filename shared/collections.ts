@@ -6,7 +6,8 @@ export type FieldType =
   | 'select' | 'multiselect' | 'url' | 'user' | 'team' | 'relation' | 'relations' | 'checkbox'
   | 'file' | 'category' | 'image'
   | 'media'                    // upload an image or video, or paste a Drive / web link (previews inline)
-  | 'pillar';                  // a content pillar, from the list edited in Brand & Marketing › Content Studio › Ideas
+  | 'pillar'                   // a content pillar, from the list edited in Brand & Marketing › Content Studio › Ideas
+  | 'list';                    // a value from an editable list (campaign types, campaign channels): see LISTS
 
 export interface Field {
   key: string;
@@ -19,6 +20,7 @@ export interface Field {
   help?: string;
   wide?: boolean;
   system?: boolean;           // set by the server (automations), hidden from forms
+  list?: ListKey;             // for type 'list': which editable list the choices come from
 }
 
 export interface Collection {
@@ -46,6 +48,27 @@ export const SECTIONS: { key: SectionKey; label: string; path: string }[] = [
 ];
 
 export const TASK_STATUS = ['not started', 'in progress', 'awaiting approval', 'completed'];
+export const CAMPAIGN_STAGES = ['planning', 'upcoming', 'active', 'completed'];
+export const TOUCH_STATUS = ['planned', 'in progress', 'scheduled', 'completed'];
+
+// campaigns saved before the redesign used "in production" and "live"; they read as the new stages
+const LEGACY_STAGE: Record<string, string> = { 'in production': 'upcoming', live: 'active' };
+export const campaignStage = (s?: string | null) => (s && (LEGACY_STAGE[s] || (CAMPAIGN_STAGES.includes(s) ? s : null))) || 'planning';
+
+// lists a Brand & Marketing editor can change; values are stored by name
+export type ListKey = 'campaign_types' | 'campaign_channels';
+export type ListItem = { name: string; colour: string };
+export const LISTS: Record<ListKey, { label: string; defaults: ListItem[] }> = {
+  campaign_types: { label: 'Campaign types', defaults: [
+    { name: 'Product Launch', colour: '#F3C6D0' }, { name: 'Seasonal', colour: '#E8D9B5' }, { name: 'Promotional', colour: '#F9E0C7' },
+    { name: 'Brand Awareness', colour: '#CFE0F3' }, { name: 'Influencer & PR', colour: '#E6D5EE' }, { name: 'Event', colour: '#D3E8DA' }, { name: 'Other', colour: '#E4DFD8' },
+  ] },
+  campaign_channels: { label: 'Channels', defaults: [
+    { name: 'Social media', colour: '#F3C6D0' }, { name: 'Email marketing', colour: '#CFE0F3' }, { name: 'SMS marketing', colour: '#D8E6F0' },
+    { name: 'Influencer & PR', colour: '#E6D5EE' }, { name: 'Events & activations', colour: '#D3E8DA' }, { name: 'Website & Shopify', colour: '#E8D9B5' },
+    { name: 'Paid advertising', colour: '#F9E0C7' }, { name: 'Other', colour: '#E4DFD8' },
+  ] },
+};
 export const POST_STATUS = ['idea', 'planned', 'in progress', 'awaiting approval', 'scheduled', 'published'];
 export const POST_FORMATS = ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'];
 export const DEV_STAGES = ['concept', 'manufacturer discussions', 'samples requested', 'samples received', 'feedback + revisions',
@@ -125,19 +148,61 @@ export const COLLECTIONS: Collection[] = [
     statusField: 'status', dateField: 'start', calendarCategory: 'campaign',
     fields: [
       { key: 'name', label: 'Campaign name', type: 'text', required: true },
-      { key: 'objective', label: 'Objective', type: 'text' },
-      { key: 'status', label: 'Status', type: 'select', options: ['planning', 'in production', 'live', 'completed'] },
+      { key: 'type', label: 'Type', type: 'list', list: 'campaign_types' },
+      { key: 'status', label: 'Status', type: 'select', options: CAMPAIGN_STAGES },
       { key: 'start', label: 'Start date', type: 'date' },
       { key: 'end', label: 'End date', type: 'date' },
-      { key: 'products', label: 'Products involved', type: 'relations', relation: 'products' },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+      { key: 'objective', label: 'Objective', type: 'text', wide: true },
+      { key: 'audience', label: 'Target audience', type: 'text', wide: true },
+      { key: 'messaging', label: 'Key messaging', type: 'longtext', wide: true },
       { key: 'budget', label: 'Budget', type: 'money' },
+      { key: 'discount_codes', label: 'Discount codes', type: 'text', placeholder: 'e.g. GLOW15, VIP20', help: 'Shopify orders that used these codes are counted as attributed to this campaign.' },
+      { key: 'cover', label: 'Cover image', type: 'media', help: 'Optional. Upload an image or paste a Drive link.' },
+      { key: 'drive', label: 'Google Drive folder', type: 'url', placeholder: 'https://drive.google.com/…' },
+      { key: 'products', label: 'Products involved', type: 'relations', relation: 'products' },
       { key: 'channels', label: 'Marketing channels', type: 'multiselect', options: ['instagram', 'tiktok', 'email', 'sms', 'paid social', 'influencers', 'pr', 'website', 'events'] },
       { key: 'assets', label: 'Creative assets', type: 'media', help: 'Upload an image or video, or paste a Drive folder link.' },
       { key: 'make_tasks', label: 'Create the key tasks in the Planner for me', type: 'checkbox', help: 'Adds brief, assets, email/SMS, scheduling, go-live and results tasks, dated from the start date. They move if the dates change.' },
       { key: 'brief', label: 'Brief', type: 'longtext', wide: true },
-      { key: 'results', label: 'Results', type: 'longtext', wide: true },
+      // results: every one optional, typed in or confirmed by hand, so nothing is assumed
+      { key: 'r_revenue', label: 'Attributed revenue', type: 'money' },
+      { key: 'r_spend', label: 'Total expenditure', type: 'money' },
+      { key: 'r_orders', label: 'Attributed orders', type: 'number' },
+      { key: 'r_traffic', label: 'Website traffic (sessions)', type: 'number' },
+      { key: 'r_email', label: 'Email & SMS performance', type: 'longtext', wide: true },
+      { key: 'r_social', label: 'Social performance', type: 'longtext', wide: true },
+      { key: 'r_influencer', label: 'Influencer & PR performance', type: 'longtext', wide: true },
+      { key: 'r_outcomes', label: 'Key outcomes', type: 'longtext', wide: true },
+      { key: 'r_worked', label: 'What worked', type: 'longtext', wide: true },
+      { key: 'r_improve', label: 'What could be improved', type: 'longtext', wide: true },
+      { key: 'results', label: 'Notes & learnings', type: 'longtext', wide: true },
     ],
-    listFields: ['name', 'start', 'end', 'budget', 'status'],
+    listFields: ['name', 'type', 'start', 'end', 'status'],
+  },
+  {
+    // one planned activity in a campaign. It links to the post, send, creator, task or expense it is about instead of copying them.
+    key: 'touchpoints', section: 'marketing', label: 'Touchpoints', singular: 'touchpoint', titleField: 'title', statusField: 'status',
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', required: true },
+      { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns', required: true },
+      { key: 'channel', label: 'Channel', type: 'list', list: 'campaign_channels' },
+      { key: 'status', label: 'Status', type: 'select', options: TOUCH_STATUS },
+      { key: 'due', label: 'Due / scheduled', type: 'datetime' },
+      { key: 'owner', label: 'Assigned to', type: 'user' },
+      { key: 'milestone', label: 'Key milestone (launch day, deadline)', type: 'checkbox' },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+      { key: 'link', label: 'Asset or link', type: 'url', placeholder: 'Drive, Canva, Shopify…' },
+      { key: 'est_cost', label: 'Estimated cost', type: 'money' },
+      { key: 'actual_cost', label: 'Actual cost', type: 'money' },
+      { key: 'post', label: 'Content Studio post', type: 'relation', relation: 'posts' },
+      { key: 'send', label: 'Email or SMS send', type: 'relation', relation: 'crm' },
+      { key: 'creator', label: 'Influencer or PR contact', type: 'relation', relation: 'creators' },
+      { key: 'expense', label: 'Finance expense', type: 'relation', relation: 'expenses', help: 'Its amount counts as the actual cost.' },
+      { key: 'task', label: 'Planner task', type: 'relation', relation: 'tasks' },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+    ],
+    listFields: ['title', 'channel', 'due', 'status', 'owner'],
   },
   {
     key: 'crm', section: 'marketing', label: 'Email + SMS plan', singular: 'send', titleField: 'name',

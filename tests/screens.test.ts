@@ -405,3 +405,142 @@ describe('Content Studio', () => {
     await visit('/feed/', '#grid .t');
   });
 });
+
+describe('Campaigns', () => {
+  const drag = async (from: string, to: string) => {
+    const dt = await page.evaluateHandle(() => new DataTransfer());
+    await page.dispatchEvent(from, 'dragstart', { dataTransfer: dt });
+    await page.dispatchEvent(to, 'dragover', { dataTransfer: dt });
+    await page.dispatchEvent(to, 'drop', { dataTransfer: dt });
+  };
+  const data = async (id: string) => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(id).first<{ data: string }>())!.data);
+  const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+  let camp = '';
+  beforeAll(async () => {
+    // a campaign saved before the redesign, with the old "live" stage
+    await env.DB.prepare("INSERT INTO records (id, collection, data, created_by, updated_by) SELECT 'camp_spring', 'campaigns', ?, id, id FROM users LIMIT 1")
+      .bind(JSON.stringify({ name: 'Spring glow', status: 'live', start: day(-3), end: day(10), type: 'Seasonal', budget: 500, objective: 'Grow the body oil range' })).run();
+    camp = 'camp_spring';
+  });
+
+  it('lists campaigns with counts, a sortable table and a board', async () => {
+    await visit('/marketing/campaigns', '.camp-table');
+    expect(await page.textContent('h1')).toBe('Campaigns');
+    expect(await page.textContent('.camp-head p')).toBe('Plan, organise and track everything happening across Aṣani.');
+    expect(await page.textContent('.camp-counts')).toContain('1 Active');
+    expect(await page.$$eval('.camp-table th', t => t.map(x => x.textContent))).toEqual(['Campaign', 'Type', 'Status', 'Start', 'End', 'Progress', 'Outstanding']);
+    expect(await page.textContent('.camp-table tbody tr')).toContain('Spring glow');
+    expect(await page.textContent('.camp-table tbody tr')).toContain('Active');
+    await page.click('.camp-table th button:has-text("Campaign")');
+    await page.click('.icon-seg button:has-text("Board")');
+    expect(await page.$$eval('.cb-col h4', h => h.map(x => x.textContent!.replace(/\d+$/, '')))).toEqual(['Planning', 'Upcoming', 'Active', 'Completed']);
+    await drag('.cb-col[data-stage="active"] .cb-card', '.cb-col[data-stage="completed"]');
+    await expect.poll(async () => (await data(camp)).status).toBe('completed');
+    await page.waitForSelector('.cb-col[data-stage="completed"] .cb-card');
+    await drag('.cb-col[data-stage="completed"] .cb-card', '.cb-col[data-stage="active"]');
+    await expect.poll(async () => (await data(camp)).status).toBe('active');
+    await page.click('.icon-seg button:has-text("Table")');
+    expect(errors).toEqual([]);
+  });
+
+  it('creates a campaign from just a name and opens its workspace', async () => {
+    await visit('/marketing/campaigns', '.camp-table');
+    await page.click('.camp-head button:has-text("New campaign")');
+    await page.fill('.camp-form label.field:has-text("Campaign name") input', 'Holiday gift sets');
+    await page.click('.camp-form button[type=submit]');
+    await page.waitForSelector('.cw-head h1');
+    expect(await page.textContent('.cw-head h1')).toBe('Holiday gift sets');
+    expect(page.url()).toMatch(/\/marketing\/campaigns\/camp_/);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Touchpoints', 'Timeline', 'Results']);
+    // the New menu and old links open the same form
+    await visit('/marketing/campaigns?new=1', '.camp-form');
+    expect(errors).toEqual([]);
+  });
+
+  it('organises touchpoints by channel, linking to tasks and posts instead of copying them', async () => {
+    await visit(`/marketing/campaigns/${camp}/touchpoints`, '.cw-head');
+    await page.click('button:has-text("Add touchpoint")');
+    await page.fill('.drawer label.field:has-text("Title") input', 'Launch reel');
+    await page.selectOption('.drawer label.field:has-text("Channel") select', 'Social media');
+    await page.fill('.drawer label.field:has-text("Due / scheduled") input', `${day(1)}T10:00`);
+    await page.click('.drawer footer .btn:has-text("Add touchpoint")');
+    await page.waitForSelector('.tp-group[data-channel="Social media"] .tp-row');
+    const row = '.tp-group[data-channel="Social media"] .tp-row';
+    expect(await page.textContent(row)).toContain('Launch reel');
+    const tp = await env.DB.prepare("SELECT id FROM records WHERE collection = 'touchpoints' AND json_extract(data, '$.title') = 'Launch reel'").first<{ id: string }>();
+    // a Planner task, linked
+    await page.click(`${row} button:has-text("Planner task")`);
+    await page.waitForSelector(`${row} .lchip-k:text-is("Task")`);
+    const t = await data(tp!.id);
+    expect(t.task).toBeTruthy();
+    expect((await data(t.task)).campaign).toBe(camp);
+    // a post in Content Studio, linked; its drawer opens
+    await page.click(`${row} button:has-text("Start post")`);
+    await page.waitForSelector('.drawer h2:has-text("Launch reel")');
+    await page.click('.drawer [aria-label=Close]');
+    await page.waitForSelector(`${row} .lchip-k:text-is("Post")`);
+    expect((await data((await data(tp!.id)).post)).campaign).toBe(camp);
+    // ticking it off completes the task too
+    await page.click(`${row} .tp-check`);
+    await expect.poll(async () => (await data(t.task)).status).toBe('completed');
+    await page.waitForSelector(`${row}.done`);
+    // duplicate makes a fresh copy without the links
+    await page.click(`${row} [aria-label^="Duplicate"]`);
+    await page.waitForSelector(`.tp-row:has-text("Launch reel (copy)")`);
+    expect(await page.locator('.tp-row:has-text("Launch reel (copy)") .lchip-k').count()).toBe(0);
+    page.once('dialog', d => d.accept());
+    await page.click('.tp-row:has-text("Launch reel (copy)") [aria-label^="Delete"]');
+    await page.waitForSelector('.tp-row:has-text("Launch reel (copy)")', { state: 'detached' });
+    // channels can be edited
+    await page.click('button:has-text("Edit channels")');
+    await page.waitForSelector('.pillar-editor h2:has-text("Channels")');
+    await page.click('.pillar-editor button:has-text("Cancel")');
+    expect(errors).toEqual([]);
+  });
+
+  it('shows progress, budget and deadlines on the overview', async () => {
+    await visit(`/marketing/campaigns/${camp}`, '.prog-big');
+    expect(await page.textContent('.tabs button.on')).toBe('Overview');
+    expect(await page.textContent('.cw-brief')).toContain('Grow the body oil range');
+    expect(await page.textContent('.budget-row')).toContain('£500');
+    expect(await page.textContent('.prog-big')).toContain('100%');
+    expect(await page.textContent('.linked-grid')).toContain('Posts');
+  });
+
+  it('shows the timeline as a list by phase and as a calendar', async () => {
+    await visit(`/marketing/campaigns/${camp}/timeline`, '.timeline');
+    expect(await page.$$eval('.tl-label', l => l.map(x => x.textContent))).toContain('During the campaign');
+    expect(await page.textContent('.timeline')).toContain('Campaign starts');
+    expect(await page.textContent('.timeline')).toContain('Launch reel');
+    await page.click('.icon-seg button:has-text("Calendar")');
+    await page.waitForSelector('.cal-card .cal');
+    expect(await page.textContent('.cal-card')).toContain('Launch reel');
+    await page.click('.icon-seg button:has-text("List")');
+    expect(errors).toEqual([]);
+  });
+
+  it('keeps attributed results apart and saves what you enter', async () => {
+    await visit(`/marketing/campaigns/${camp}/results`, '.res-grid');
+    expect(await page.textContent('.res-grid')).toContain('Shopify isn’t connected');
+    await page.fill('.res-inputs label.field:has-text("Attributed revenue") input', '2000');
+    await page.fill('.res-inputs label.field:has-text("Total expenditure") input', '500');
+    expect(await page.textContent('.roas')).toBe('4×');
+    await page.fill('label.field:has-text("What worked") textarea', 'Reels with the founder');
+    await page.click('button:has-text("Save results")');
+    await expect.poll(async () => (await data(camp)).r_revenue).toBe(2000);
+    expect((await data(camp)).r_worked).toBe('Reels with the founder');
+    expect(errors).toEqual([]);
+  });
+
+  it('a campaign task in the Planner links back to its campaign', async () => {
+    const t = (await data(camp)) && await env.DB.prepare("SELECT id FROM records WHERE collection = 'tasks' AND json_extract(data, '$.campaign') = ?").bind(camp).first<{ id: string }>();
+    await visit('/planner/tasks', 'h1');
+    await page.evaluate(() => 0);
+    const r = await call(env, `/records/tasks/${t!.id}`, { cookie: adminCookie });
+    expect(((await r.json()) as any).title).toBe('Launch reel');
+    await page.click(`text=Launch reel`);
+    await page.click('.drawer .open-campaign');
+    await page.waitForSelector('.cw-head h1:has-text("Spring glow")');
+    expect(errors).toEqual([]);
+  });
+});

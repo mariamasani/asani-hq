@@ -101,6 +101,14 @@ A sync runs in the background when someone opens Content Studio and the last one
 
 Use **Settings > Integrations > Test** at any time to check a connection for real.
 
+**Campaigns.** Brand & Marketing > Campaigns lists every campaign in a table (sortable, filter by type and status) or on a board (Planning, Upcoming, Active, Completed; drag a card to change its status). Only a name is needed to start one. Each campaign opens its own workspace at `/marketing/campaigns/<id>` with four tabs:
+- **Overview**: description, objective, audience and messaging, progress, budget (allocated, estimated, actual, remaining), upcoming deadlines and recent activity.
+- **Touchpoints**: every activity, grouped by channel. A touchpoint *links* to the post, email/SMS send, influencer contact, Finance expense or Planner task it is about instead of copying it. "Planner task" adds one task to the central Planner (it keeps the campaign, and ticking either one off ticks off both); "Start post" and "Start send" create the record in Content Studio or the Email & SMS plan, already linked.
+- **Timeline**: touchpoints, tasks and the start and end dates, as a list split into before launch, during and after, or as a calendar (drag to move a date).
+- **Results**: optional figures and notes you enter, plus what can be traced to the campaign: Shopify orders that used its discount codes, Klaviyo results of its own sends (by Klaviyo campaign ID) and insights of its own Instagram posts. Store-wide sales in the same dates are shown separately as general business performance and are never counted as the campaign's.
+
+Campaign types and channels are editable lists (**Types & channels** on the Campaigns page, or **Edit channels** on a campaign). Renaming one renames it everywhere; removing one leaves existing records as they are. Campaigns saved before the redesign keep all their details; "In production" reads as Upcoming and "Live" as Active.
+
 ### Brand fonts and colours
 **Changing the logo:** a Super Admin can upload a new logo in **Settings > Brand**, no code change or deploy needed. There are two: the main logo (sidebar and loading screen) and the sign-in page logo. PNG, JPG or WebP under 2 MB; **Use original** goes back to the built-in one. Each change is in the activity log.
 
@@ -135,7 +143,7 @@ Every add, edit, delete, invite, sign-in, failed sign-in, permission change and 
 - **Updating:** change the code, then `npm run deploy`.
 - **New database changes:** add a new numbered file in `migrations/`, then `npm run db:migrate`.
 - **Adding a new database** (for example wholesale accounts): add it to `shared/collections.ts`. It gets a form, table, board, search, CSV export, links, permissions and history automatically.
-- **Automations** (launch and campaign tasks that move with their dates) live in `functions/_lib/automations.ts`; the task lists are plain text there if you want to edit them.
+- **Automations** (launch and campaign tasks that move with their dates) live in `functions/_lib/automations.ts`; the task lists are plain text there if you want to edit them. Campaign workspace, list and touchpoint/task syncing live in `functions/_lib/campaigns.ts`.
 - **Cloudflare build settings** (Workers & Pages > asani-house > Settings > Build): build command `npm run build`, build output directory `dist`.
 - **Automated tests:** `npm test` runs the API against a local copy of the database and file storage (a few seconds).
 - **Testing on your computer:** copy `.dev.vars.example` to `.dev.vars`, run `npm run db:migrate:local`, then `npm run dev`.

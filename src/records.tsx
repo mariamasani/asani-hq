@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { COLLECTION_MAP, optionLabel, type Field } from '../shared/collections';
+import { Link, useLocation } from 'react-router-dom';
 import { api, ago, download, fmtDate, gbp, toCsv, useSession } from './lib';
 import { Drawer, Empty, I, MediaPreview, Person, Seg, Status, Embed, embedUrl, mediaKind } from './ui';
 
@@ -44,6 +45,7 @@ export function Cell({ f, v }: { f: Field; v: any }) {
     case 'relation': case 'relations': return <RelationName collection={f.relation!} id={v} />;
     case 'multiselect': return <span className="row" style={{ gap: 4 }}>{v.map((x: string) => <span key={x} className="badge">{optionLabel(x)}</span>)}</span>;
     case 'select': return f.key === 'status' || f.key === 'priority' ? <Status v={v} /> : <>{optionLabel(v)}</>;
+    case 'list': { const it = me.lists?.[f.list!]?.find(x => x.name.toLowerCase() === String(v).toLowerCase()); return <span className="row nowrap" style={{ gap: 6 }}><span className="swatch" style={{ background: it?.colour || '#E4DFD8' }} />{it?.name || v}</span>; }
     case 'pillar': { const p = me.pillars?.find(x => x.name.toLowerCase() === String(v).toLowerCase()); return <span className="row nowrap" style={{ gap: 6 }}><span className="swatch" style={{ background: p?.colour || '#BDB5AA' }} />{p?.name || optionLabel(v)}</span>; }
     case 'category': { const c = me.categories.find(x => x.id === v); return <span className="row nowrap" style={{ gap: 6 }}><span className="swatch" style={{ background: c?.colour }} />{c?.label || v}</span>; }
     case 'media': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{({ video: 'Video', image: 'Image', embed: 'Preview', link: 'Open' } as const)[mediaKind(v) || 'link']} {I.ext}</a>;
@@ -55,7 +57,7 @@ export function Cell({ f, v }: { f: Field; v: any }) {
 }
 const plain = (f: Field, v: any, dir: any) => v == null ? '' : Array.isArray(v) ? v.join('; ') : f.type === 'user' ? dir.users.find((u: any) => u.id === v)?.name || v : v;
 
-function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v: any) => void }) {
+export function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v: any) => void }) {
   const { me, dir } = useSession();
   const [rel, setRel] = useState<Rec[]>([]);
   const [busy, setBusy] = useState(false);
@@ -77,6 +79,11 @@ function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v
       const names = (me.pillars || []).map(p => p.name);
       const cur = names.find(n => n.toLowerCase() === String(v).toLowerCase()) ?? v;
       return <select className="select input" value={cur} onChange={e => onChange(e.target.value)}><option value="">–</option>{cur && !names.includes(cur) && <option value={cur}>{optionLabel(cur)}</option>}{names.map(n => <option key={n} value={n}>{n}</option>)}</select>;
+    }
+    case 'list': {
+      const names = (me.lists?.[f.list!] || []).map(p => p.name);
+      const cur = names.find(n => n.toLowerCase() === String(v).toLowerCase()) ?? v;
+      return <select className="select input" value={cur} onChange={e => onChange(e.target.value)}><option value="">–</option>{cur && !names.includes(cur) && <option value={cur}>{cur}</option>}{names.map(n => <option key={n} value={n}>{n}</option>)}</select>;
     }
     case 'multiselect': {
       const arr: string[] = Array.isArray(value) ? value : [];
@@ -143,6 +150,8 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
   const [history, setHistory] = useState<any[] | null>(null);
   const cd = COLLECTION_MAP[current.collection];
   const rec = current.rec;
+  const path = useLocation().pathname;
+  const campaignId = rec ? (current.collection === 'campaigns' ? rec.id : rec.campaign) : null;
   const canEdit = rec ? can(cd.section, 'edit', rec._created_by) : can(cd.section, 'create');
   const canDelete = rec && can(cd.section, 'delete', rec._created_by);
   useEffect(() => { if (tab === 'history' && rec) api(`/records/${current.collection}/${rec.id}/history`).then(setHistory); }, [tab, rec?.id]);
@@ -178,6 +187,8 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
     </div>}
     {err && <div className="error" style={{ marginBottom: 12 }}>{err}</div>}
     {tab === 'details' ? <>
+      {campaignId && !path.startsWith(`/marketing/campaigns/${campaignId}`) && <Link className="btn ghost sm open-campaign" style={{ marginBottom: 14 }} to={`/marketing/campaigns/${campaignId}`} onClick={onClose}>
+        {current.collection === 'campaigns' ? 'Open the campaign workspace' : 'Open its campaign'} {I.right}</Link>}
       {rec && extra && current.collection === collection && <div style={{ marginBottom: 16 }}>{extra(rec)}</div>}
       {rec?.auto_from && <div className="notice" style={{ marginBottom: 14 }}>Created automatically from a {rec.auto_from}. It moves if that date changes, until it’s completed.</div>}
       <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>

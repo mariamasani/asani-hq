@@ -55,7 +55,7 @@ export function Person({ id, small }: { id?: string | null; small?: boolean }) {
 // colour only where status carries meaning
 const TONE: Record<string, string> = {
   completed: 'good', published: 'good', sent: 'good', live: 'good', launched: 'good', 'in place': 'good', active: 'good', posted: 'good', delivered: 'good',
-  'in progress': 'blue', scheduled: 'blue', planned: 'pink', 'in production': 'blue', 'in review': 'blue', copy: 'blue', design: 'blue', ready: 'blue', agreed: 'blue', gifted: 'blue',
+  'in progress': 'blue', scheduled: 'blue', upcoming: 'blue', planned: 'pink', 'in production': 'blue', 'in review': 'blue', copy: 'blue', design: 'blue', ready: 'blue', agreed: 'blue', gifted: 'blue',
   'awaiting approval': 'gold', requested: 'gold', planning: 'gold', 'on hold': 'gold', invited: 'gold',
   urgent: 'bad', missing: 'bad', expired: 'bad', disabled: 'bad', out: 'bad', overdue: 'bad', 'no post': 'bad',
   high: 'pink', 'love it': 'pink', reorder: 'warn',

@@ -14,6 +14,7 @@ import { SUBPAGES, redirectFor, type SubPage } from './nav';
 import { Login, Setup, Invite } from './pages/Auth';
 import Overview from './pages/Overview';
 import Marketing from './pages/Marketing';
+import { CampaignWorkspace } from './pages/Campaigns';
 import Commerce from './pages/Commerce';
 import Products from './pages/Products';
 import Planner from './pages/Planner';
@@ -75,10 +76,11 @@ function NewMenu() {
   const [open, setOpen] = useState(false);
   const { create, newEvent } = useActions();
   const { can, me } = useSession();
+  const nav = useNavigate();
   const items = [
     { label: 'Task', s: 'planner', go: () => create('tasks', { status: 'not started', assignee: me.user.id }) },
     { label: 'Project', s: 'planner', go: () => create('projects', { status: 'active', owner: me.user.id }) },
-    { label: 'Campaign', s: 'marketing', go: () => create('campaigns', { status: 'planning', make_tasks: true }) },
+    { label: 'Campaign', s: 'marketing', go: () => nav('/marketing/campaigns?new=1') },
     { label: 'Social post', s: 'marketing', go: () => create('posts', { status: 'idea', platform: ['instagram'] }) },
     { label: 'Product', s: 'products', go: () => create('products', { status: 'concept' }) },
     { label: 'Expense', s: 'finance', go: () => create('expenses', { date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }) },
@@ -187,6 +189,7 @@ function App() {
       <Shell>
         <Routes>
           <Route path="/" element={<Overview />} />
+          <Route path="/marketing/campaigns/:id/:view?" element={<Guard section="marketing"><CampaignWorkspace /></Guard>} />
           <Route path="/marketing/:sub?" element={<SectionRoute section="marketing"><Marketing /></SectionRoute>} />
           <Route path="/commerce/:sub?" element={<SectionRoute section="commerce"><Commerce /></SectionRoute>} />
           <Route path="/products/:sub?" element={<SectionRoute section="products"><Products /></SectionRoute>} />

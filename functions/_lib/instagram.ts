@@ -422,3 +422,11 @@ export async function report(env: Env, from: string, to: string, planner: any[])
   };
 }
 const sumOrNull = (vs: any[]) => { const n = vs.filter(v => typeof v === 'number'); return n.length ? n.reduce((a, b) => a + b, 0) : null; };
+
+// the Instagram posts that came from these planned posts, with their insights
+export async function mediaForPosts(env: Env, postIds: string[]) {
+  if (!postIds.length) return [];
+  await ensureTables(env);
+  const { results } = await env.DB.prepare(`SELECT * FROM ig_media WHERE post_id IN (${postIds.map(() => '?').join(',')}) ORDER BY timestamp`).bind(...postIds).all<any>();
+  return results.map(mediaOut).map(m => ({ ...m, format: formatOf(m), interactions: interactions(m), reach: m.insights.reach ?? null, views: m.insights.views ?? null }));
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, fmtDate, money, useApi, useSession, dayKey } from '../lib';
 import { useActions } from '../actions';
 import { Agenda, itemDay, useCalendar, type CalItem } from '../calendar';
@@ -29,6 +29,7 @@ const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good 
 export default function Overview() {
   const { me, refresh, can, toast } = useSession();
   const { create, open, newEvent, version } = useActions();
+  const nav = useNavigate();
   const o = useApi<any>('/overview', [version]);
   const cal = useCalendar('day', new Date());
   const [editing, setEditing] = useState(false);
@@ -45,7 +46,7 @@ export default function Overview() {
   const quick = [
     { label: 'Task', s: 'planner', go: () => create('tasks', { status: 'not started', assignee: me.user.id }) },
     { label: 'Project', s: 'planner', go: () => create('projects', { status: 'active', owner: me.user.id }) },
-    { label: 'Campaign', s: 'marketing', go: () => create('campaigns', { status: 'planning', make_tasks: true }) },
+    { label: 'Campaign', s: 'marketing', go: () => nav('/marketing/campaigns?new=1') },
     { label: 'Social post', s: 'marketing', go: () => create('posts', { status: 'idea', platform: ['instagram'] }) },
     { label: 'Product', s: 'products', go: () => create('products', { status: 'concept' }) },
     { label: 'Expense', s: 'finance', go: () => create('expenses', { date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }) },
@@ -91,7 +92,7 @@ export default function Overview() {
         {d.stock.products.slice(0, 5).map((p: any) => <div key={p.id} className="list-item"><span className="li-title" style={{ flex: 1 }}>{p.title}</span><span className="num small">{p.stock} in stock</span>{p.state !== 'ok' && <Status v={p.state} />}</div>)}
         <Link className="small" to="/commerce/inventory">All stock</Link></>,
     content: () => !d ? null : <List items={d.posts} empty="Nothing scheduled. Plan a post in Brand & Marketing." render={(p: any) => [p.title, fmtDate(p.date, true), p.status]} onOpen={(p: any) => open('posts', p.id)} />,
-    campaigns: () => !d ? null : <List items={d.campaigns} empty="No campaigns planned." render={(x: any) => [x.name, x.start ? fmtDate(x.start) : 'no date', x.status]} onOpen={(x: any) => open('campaigns', x.id)} />,
+    campaigns: () => !d ? null : <List items={d.campaigns} empty="No campaigns planned." render={(x: any) => [x.name, x.start ? fmtDate(x.start) : 'no date', x.status]} onOpen={(x: any) => nav(`/marketing/campaigns/${x.id}`)} />,
     launches: () => !d ? null : <List items={d.launches} empty="No launches planned yet." render={(x: any) => [x.name, x.target ? fmtDate(x.target) : '', x.status]} onOpen={(x: any) => open('launches', x.id)} />,
     development: () => !d ? null : <List items={d.development} empty="No products in development." render={(x: any) => [x.name, '', x.status]} onOpen={(x: any) => open('products', x.id)} />,
   };

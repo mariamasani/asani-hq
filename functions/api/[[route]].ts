@@ -13,6 +13,9 @@ import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentia
 import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } from '../_lib/brand';
 import { THEME_COLOURS, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import * as ig from '../_lib/instagram';
+import * as camp from '../_lib/campaigns';
+import { campaignSales } from '../_lib/integrations';
+import { LISTS, campaignStage } from '../../shared/collections';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -201,6 +204,7 @@ app.get('/me', async c => {
     user: publicUser(u), teams: teams.results, access: c.get('access'),
     categories: await getSetting(c.env, 'categories', []),
     pillars: await getPillars(c.env),
+    lists: await camp.getLists(c.env),
     calendarConnected: !!google?.connected, calendarCanWrite: !!google?.scope?.includes('calendar.events'), googleAvailable: googleConfigured(c.env),
     perms: { manageUsers: can.manageUsers(u), superAdmin: can.superAdmin(u) },
   });
@@ -751,6 +755,8 @@ function cleanData(collection: string, input: Record<string, any>) {
     if (v !== null && (f.type === 'url' || f.type === 'image' || f.type === 'media') && !/^https:\/\//i.test(String(v)) && !String(v).startsWith('/api/files/')) v = 'https://' + String(v).replace(/^\w+:\/\//, '');
     if (v !== null && (f.type === 'multiselect' || f.type === 'relations') && !Array.isArray(v)) v = [v];
     if (f.type === 'checkbox') v = !!v;
+    if (v !== null && f.type === 'list') v = String(v).replace(/\s+/g, ' ').trim().slice(0, 60) || null;
+    if (v !== null && collection === 'campaigns' && f.key === 'status') v = campaignStage(String(v));
     if (typeof v === 'string') v = v.slice(0, 20000);
     out[f.key] = v;
   }
@@ -762,7 +768,7 @@ export function stampPublished(collection: string, before: any, after: any) {
   const planned = after.date ? new Date(after.date) : null;
   return { ...after, published_at: planned && !isNaN(+planned) && planned.getTime() <= Date.now() ? planned.toISOString() : new Date().toISOString() };
 }
-const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...JSON.parse(r.data), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
+const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...(r.collection === 'campaigns' ? camp.normaliseCampaign(JSON.parse(r.data)) : JSON.parse(r.data)), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
 const titleOf = (col: string, d: any) => d[COLLECTION_MAP[col].titleField] || COLLECTION_MAP[col].singular;
 
 app.get('/records/:collection', async c => {
@@ -852,7 +858,7 @@ async function updateRecord(c: any, collection: string, id: string, input: Recor
   const names = Object.keys(changes).map(k => def.fields.find(f => f.key === k)?.label.toLowerCase() || k).join(', ');
   await audit(c.env, u.id, 'update', def.key, row.id, `Changed ${names} on “${titleOf(def.key, after)}”`, changes, ip(c));
   await notifyAssignee(c, def, row.id, before, after);
-  const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after);
+  const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after) || await camp.syncTouchTask(c.env, u.id, def.key, row.id, before, after);
   return { status: 200, body: { ...rowOut({ ...row, data: JSON.stringify(after), updated_by: u.id, updated_at: now() }), _automation: automation } };
 }
 app.patch('/records/:collection/:id', async c => {
@@ -903,6 +909,123 @@ app.post('/records/ideas/:id/convert', async c => {
   await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...idea, status: 'scheduled' }), now(), row.id).run();
   await audit(c.env, u.id, 'create', 'posts', id, `Turned idea “${idea.title}” into a post`, post, ip(c));
   return c.json({ ok: true, id });
+});
+
+// ═════════════════════════ campaigns ═════════════════════════
+// The campaign is the organiser: touchpoints point at posts, sends, creators, tasks and expenses that live in their own sections.
+app.put('/marketing/lists/:key', async c => {
+  const u = c.get('user'); const key = c.req.param('key');
+  if (!camp.isListKey(key)) return c.json({ error: 'Unknown list' }, 404);
+  if (!may(c, 'marketing', 'edit')) return forbid(c, 'Ask someone who can edit Brand & Marketing.');
+  const before = await camp.getList(c.env, key);
+  const body = await c.req.json<any>().catch(() => ({}));
+  let r;
+  try { r = await camp.saveList(c.env, u.id, key, body?.items); } catch (e: any) { return c.json({ error: e.message }, 400); }
+  await audit(c.env, u.id, 'config', 'setting', key, `Changed ${LISTS[key].label.toLowerCase()}` + (r.moved ? ` (${r.moved} records renamed to match)` : ''),
+    { from: before.map(i => i.name), to: r.items.map(i => i.name) }, ip(c));
+  return c.json(r);
+});
+
+app.get('/campaigns/summary', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  return c.json(await camp.summary(c.env, may(c, 'planner')));
+});
+
+app.get('/campaigns/:id/workspace', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  const w = await camp.workspace(c.env, c.req.param('id'), s => may(c, s as SectionKey));
+  return w ? c.json(w) : c.json({ error: 'Not found' }, 404);
+});
+
+async function touchpointFor(c: any) {
+  const row = await c.env.DB.prepare("SELECT * FROM records WHERE id = ? AND collection = 'touchpoints' AND archived = 0").bind(c.req.param('id')).first();
+  return row ? { row, data: JSON.parse(row.data) } : null;
+}
+async function insertRecord(c: any, collection: string, data: any, summary: string) {
+  const u = c.get('user'); const id = newId(collection.slice(0, 4));
+  await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, collection, JSON.stringify(data), u.id, u.id).run();
+  await audit(c.env, u.id, 'create', collection, id, summary, data, ip(c));
+  await notifyAssignee(c, COLLECTION_MAP[collection], id, null, data);
+  return id;
+}
+
+// one Planner task for a touchpoint; it keeps the campaign, and asking twice returns the same task
+app.post('/touchpoints/:id/task', async c => {
+  if (!may(c, 'planner', 'create')) return forbid(c, 'Ask someone who can add Planner tasks.');
+  const t = await touchpointFor(c);
+  if (!t) return c.json({ error: 'Not found' }, 404);
+  if (!may(c, 'marketing', 'edit', t.row.created_by)) return forbid(c);
+  if (t.data.task) {
+    const have = await c.env.DB.prepare("SELECT id FROM records WHERE id = ? AND collection = 'tasks' AND archived = 0").bind(t.data.task).first();
+    if (have) return c.json({ id: t.data.task, existing: true });
+  }
+  const body = await c.req.json<any>().catch(() => ({}));
+  const task: Record<string, any> = {
+    title: String(body.title || t.data.title).slice(0, 300), status: t.data.status === 'completed' ? 'completed' : !t.data.status || t.data.status === 'planned' ? 'not started' : 'in progress',
+    priority: t.data.milestone ? 'high' : 'normal', category: 'campaign', due: body.due || t.data.due || null, assignee: t.data.owner || c.get('user').id,
+    campaign: t.data.campaign, description: t.data.description || null,
+  };
+  for (const k of Object.keys(task)) if (task[k] == null) delete task[k];
+  const id = await insertRecord(c, 'tasks', task, `Added task “${task.title}” from a campaign touchpoint`);
+  await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...t.data, task: id }), now(), t.row.id).run();
+  return c.json({ id, existing: false });
+});
+
+// start the post or send a touchpoint is about, in its own section, linked both ways (never a copy)
+app.post('/touchpoints/:id/make', async c => {
+  if (!may(c, 'marketing', 'create')) return forbid(c);
+  const t = await touchpointFor(c);
+  if (!t) return c.json({ error: 'Not found' }, 404);
+  if (!may(c, 'marketing', 'edit', t.row.created_by)) return forbid(c);
+  const { kind } = await c.req.json<any>().catch(() => ({}));
+  const key = kind === 'post' ? 'post' : kind === 'send' ? 'send' : null;
+  if (!key) return c.json({ error: 'Choose a post or a send.' }, 400);
+  if (t.data[key]) {
+    const have = await c.env.DB.prepare('SELECT id FROM records WHERE id = ? AND archived = 0').bind(t.data[key]).first();
+    if (have) return c.json({ id: t.data[key], collection: key === 'post' ? 'posts' : 'crm', existing: true });
+  }
+  const sms = /sms/i.test(t.data.channel || '');
+  const rec: Record<string, any> = key === 'post'
+    ? { title: t.data.title, status: t.data.due ? 'planned' : 'idea', platform: ['instagram'], date: t.data.due || null, campaign: t.data.campaign, assignee: t.data.owner || null, brief: t.data.description || null }
+    : { name: t.data.title, channel: sms ? 'sms' : 'email', send_at: t.data.due || null, status: 'planning', campaign: t.data.campaign, owner: t.data.owner || null, notes: t.data.description || null };
+  const col = key === 'post' ? 'posts' : 'crm';
+  for (const k of Object.keys(rec)) if (rec[k] == null || !COLLECTION_MAP[col].fields.some(f => f.key === k)) delete rec[k];
+  const id = await insertRecord(c, col, rec, `Added ${COLLECTION_MAP[col].singular} “${t.data.title}” from a campaign touchpoint`);
+  await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...t.data, [key]: id }), now(), t.row.id).run();
+  return c.json({ id, collection: col, existing: false });
+});
+
+// figures from Shopify, Klaviyo and Instagram for the campaign, each labelled for what it is
+app.get('/campaigns/:id/results', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  const id = c.req.param('id');
+  const row = await c.env.DB.prepare("SELECT * FROM records WHERE id = ? AND collection = 'campaigns'").bind(id).first<any>();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  const d = JSON.parse(row.data);
+  const recs = async (col: string) => (await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = ? AND archived = 0 AND json_extract(data, '$.campaign') = ?").bind(col, id).all<any>()).results.map((r: any) => ({ id: r.id, ...JSON.parse(r.data) }));
+  const [posts, sends] = await Promise.all([recs('posts'), recs('crm')]);
+  const safe = async <T,>(f: () => Promise<T>) => { try { return await f(); } catch (e: any) { return { connected: true, error: e.message } as any; } };
+  const shopify = !may(c, 'commerce') ? { hidden: true } : !d.start ? { connected: shopifyConfigured(c.env), needsDates: true }
+    : await safe(() => campaignSales(c.env, d.start, d.end || new Date().toISOString().slice(0, 10), d.discount_codes));
+  const klaviyo = await safe(async () => {
+    const withId = sends.filter(s => s.klaviyo_id);
+    if (!klaviyoConfigured(c.env)) return { connected: false, sends: sends.length, linked: withId.length };
+    if (!withId.length) return { connected: true, sends: sends.length, linked: 0, rows: [] };
+    const k: any = await klaviyoSummary(c.env);
+    const rows = withId.map(s => { const m = (k.campaigns || []).find((x: any) => x.id === s.klaviyo_id);
+      return { id: s.id, name: s.name, channel: s.channel, klaviyo_id: s.klaviyo_id, found: !!m, recipients: m?.recipients ?? null, open_rate: m?.open_rate ?? null,
+        click_rate: m?.click_rate ?? null, conversions: m?.conversions ?? null, conversion_value: m?.conversion_value ?? null }; });
+    return { connected: true, sends: sends.length, linked: withId.length, rows, reportError: k.reportError || null };
+  });
+  const instagram = await safe(async () => {
+    const st = await ig.status(c.env);
+    const media = await ig.mediaForPosts(c.env, posts.map(p => p.id));
+    const sum = (k: string) => { const v = media.map((m: any) => m[k]).filter((x: any) => typeof x === 'number'); return v.length ? v.reduce((a: number, b: number) => a + b, 0) : null; };
+    return { connected: !!st.connected, planned: posts.length, matched: media.length,
+      posts: media.map((m: any) => ({ id: m.id, post_id: m.post_id, title: posts.find(p => p.id === m.post_id)?.title || null, permalink: m.permalink, image: m.image, timestamp: m.timestamp, format: m.format, reach: m.reach, views: m.views, interactions: m.interactions })),
+      totals: { reach: sum('reach'), views: sum('views'), interactions: sum('interactions') } };
+  });
+  return c.json({ period: { from: d.start || null, to: d.end || null }, shopify, klaviyo, instagram });
 });
 
 // ═════════════════════════ planner feed ═════════════════════════

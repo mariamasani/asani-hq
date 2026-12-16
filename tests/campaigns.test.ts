@@ -1,0 +1,274 @@
+// Campaigns: stages, touchpoints that link (never copy), Planner tasks, budget, results and editable lists.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CAMPAIGN_STAGES, COLLECTION_MAP, LISTS, campaignStage } from '../shared/collections';
+import { budgetSummary, campaignProgress, channelKind, duplicateTouchpoint, phaseOf, roas, stageCounts, touchDone } from '../shared/campaigns';
+import { attributeOrders, parseCodes } from '../functions/_lib/integrations';
+import type { Env } from '../functions/_lib/core';
+import { call, makeUser, startEnv } from './helpers';
+
+describe('campaign logic', () => {
+  it('reads old stages as the new ones and defaults to planning', () => {
+    expect(CAMPAIGN_STAGES).toEqual(['planning', 'upcoming', 'active', 'completed']);
+    expect(campaignStage('in production')).toBe('upcoming');
+    expect(campaignStage('live')).toBe('active');
+    expect(campaignStage('completed')).toBe('completed');
+    expect(campaignStage(null)).toBe('planning');
+    expect(campaignStage('nonsense')).toBe('planning');
+    expect(stageCounts([{ status: 'live' }, { status: 'active' }, { status: 'in production' }, {}])).toEqual({ planning: 1, upcoming: 1, active: 2, completed: 0 });
+  });
+
+  it('counts each piece of work once for progress', () => {
+    const tasks = [{ id: 't1', status: 'completed' }, { id: 't2', status: 'in progress', due: '2000-01-01' }];
+    const touches = [{ id: 'a', task: 't1', status: 'planned' }, { id: 'b', status: 'completed' }, { id: 'c', status: 'planned' }];
+    const p = campaignProgress(tasks, touches);
+    expect(p.total).toBe(4); // two tasks + two touchpoints without a task
+    expect(p.done).toBe(2);
+    expect(p.outstanding).toBe(2);
+    expect(p.overdue).toBe(1);
+    expect(p.progress).toBe(0.5);
+    expect(campaignProgress([], []).progress).toBeNull();
+    // a touchpoint with a task follows the task
+    expect(touchDone(touches[0], tasks)).toBe(true);
+    expect(touchDone({ status: 'completed', task: 't2' }, tasks)).toBe(false);
+  });
+
+  it('adds up the budget without counting an expense twice', () => {
+    const touches = [
+      { id: 'a', title: 'Ads', est_cost: 200, expense: 'e1', actual_cost: 999 },
+      { id: 'b', title: 'Gifting', est_cost: 100, actual_cost: 80 },
+      { id: 'c', title: 'Post' },
+    ];
+    const expenses = [{ id: 'e1', name: 'Meta ads', amount: 150 }, { id: 'e2', name: 'Courier', amount: 20 }];
+    const b = budgetSummary({ budget: 500 }, touches, expenses);
+    expect(b.allocated).toBe(500);
+    expect(b.estimated).toBe(300);
+    expect(b.actual).toBe(250); // 150 from the linked expense + 80 + the unlinked 20
+    expect(b.remaining).toBe(250);
+    expect(b.lines.map(l => l.title)).toEqual(['Ads', 'Gifting']);
+    expect(b.lines[0]).toMatchObject({ actual: 150, fromExpense: true });
+    expect(b.expenses.map(e => e.id)).toEqual(['e2']);
+    expect(budgetSummary({}, [], []).allocated).toBeNull();
+    expect(budgetSummary({}, [], []).remaining).toBeNull();
+  });
+
+  it('places dates before, during or after the campaign', () => {
+    expect(phaseOf('2026-03-01', '2026-03-10', '2026-03-20')).toBe('before');
+    expect(phaseOf('2026-03-10T08:00:00Z', '2026-03-10', '2026-03-20')).toBe('during');
+    expect(phaseOf('2026-03-20', '2026-03-10', '2026-03-20')).toBe('during');
+    expect(phaseOf('2026-03-21', '2026-03-10', '2026-03-20')).toBe('after');
+    expect(phaseOf('2026-03-11', '2026-03-10', null)).toBe('after');
+    expect(phaseOf(null, '2026-03-10')).toBe('undated');
+    expect(phaseOf('2026-03-10', null, null)).toBe('undated');
+  });
+
+  it('duplicates a touchpoint without taking over its linked records', () => {
+    const d = duplicateTouchpoint({ id: 'x', title: 'Email 1', campaign: 'c', channel: 'Email marketing', status: 'completed', post: 'p', send: 's', task: 't', expense: 'e', actual_cost: 5, est_cost: 10 });
+    expect(d).toEqual({ title: 'Email 1 (copy)', campaign: 'c', channel: 'Email marketing', status: 'planned', est_cost: 10 });
+  });
+
+  it('knows which record a channel usually links to, and works out ROAS only from real figures', () => {
+    expect(channelKind('Social media')).toBe('post');
+    expect(channelKind('Email marketing')).toBe('send');
+    expect(channelKind('SMS marketing')).toBe('send');
+    expect(channelKind('Influencer & PR')).toBe('creator');
+    expect(channelKind('Paid advertising')).toBeNull();
+    expect(roas(1000, 250)).toBe(4);
+    expect(roas(null, 250)).toBeNull();
+    expect(roas(1000, 0)).toBeNull();
+  });
+
+  it('attributes only orders that used the campaign’s codes', () => {
+    expect(parseCodes(' glow15, VIP20;glow15 ')).toEqual(['GLOW15', 'VIP20']);
+    const orders = [{ id: 1, codes: ['GLOW15'] }, { id: 2, codes: [] }, { id: 3, codes: ['other'] }, { id: 4, codes: ['vip20'] }, { id: 5 }];
+    expect(attributeOrders(orders, ['GLOW15', 'VIP20']).map(o => o.id)).toEqual([1, 4]);
+    expect(attributeOrders(orders, [])).toEqual([]);
+  });
+
+  it('defines touchpoints as links to other records, and every type and channel the brief asks for', () => {
+    const t = COLLECTION_MAP.touchpoints;
+    expect(t.section).toBe('marketing');
+    const rel = Object.fromEntries(t.fields.filter(f => f.type === 'relation').map(f => [f.key, f.relation]));
+    expect(rel).toEqual({ campaign: 'campaigns', post: 'posts', send: 'crm', creator: 'creators', expense: 'expenses', task: 'tasks' });
+    expect(LISTS.campaign_types.defaults.map(i => i.name)).toEqual(['Product Launch', 'Seasonal', 'Promotional', 'Brand Awareness', 'Influencer & PR', 'Event', 'Other']);
+    expect(LISTS.campaign_channels.defaults.map(i => i.name)).toEqual(['Social media', 'Email marketing', 'SMS marketing', 'Influencer & PR', 'Events & activations', 'Website & Shopify', 'Paid advertising', 'Other']);
+    const c = COLLECTION_MAP.campaigns.fields.map(f => f.key);
+    for (const k of ['name', 'description', 'type', 'objective', 'start', 'end', 'status', 'audience', 'messaging', 'budget', 'cover', 'drive']) expect(c).toContain(k);
+    expect(COLLECTION_MAP.campaigns.fields.filter(f => f.required).map(f => f.key)).toEqual(['name']);
+  });
+});
+
+describe('campaigns API', () => {
+  let env: Env, dispose: () => Promise<void>, admin: { id: string; cookie: string };
+  const j = (body: any) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const post = async (path: string, body: any, cookie = admin.cookie) => call(env, path, { method: 'POST', cookie, ...j(body) });
+  const patch = async (path: string, body: any) => call(env, path, { method: 'PATCH', cookie: admin.cookie, ...j(body) });
+  const get = async (path: string, cookie = admin.cookie) => (await call(env, path, { cookie })).json() as Promise<any>;
+  const make = async (col: string, body: any) => (await (await post(`/records/${col}`, body)).json() as any);
+
+  beforeAll(async () => { ({ env, dispose } = await startEnv()); admin = await makeUser(env, 'super_admin'); }, 60_000);
+  afterAll(async () => { await dispose?.(); });
+
+  it('keeps existing campaigns: old stages read as the new ones, nothing else changes', async () => {
+    const data = { name: 'Old summer', status: 'live', channels: ['email'], brief: 'Keep me', results: 'Went well' };
+    await env.DB.prepare("INSERT INTO records (id, collection, data, created_by, updated_by) VALUES ('camp_old', 'campaigns', ?, ?, ?)").bind(JSON.stringify(data), admin.id, admin.id).run();
+    const r = await get('/records/campaigns/camp_old');
+    expect(r).toMatchObject({ name: 'Old summer', status: 'active', channels: ['email'], brief: 'Keep me', results: 'Went well' });
+    const raw = await env.DB.prepare("SELECT data FROM records WHERE id = 'camp_old'").first<{ data: string }>();
+    expect(JSON.parse(raw!.data).status).toBe('live'); // stored as it was until someone changes it
+    const p = await (await patch('/records/campaigns/camp_old', { status: 'in production' })).json() as any;
+    expect(p.status).toBe('upcoming');
+    const s = await get('/campaigns/summary');
+    expect(s.find((x: any) => x.id === 'camp_old').status).toBe('upcoming');
+  });
+
+  it('creates a campaign from just a name', async () => {
+    const r = await post('/records/campaigns', { name: 'Quick idea' });
+    expect(r.status).toBe(200);
+    expect((await r.json() as any).name).toBe('Quick idea');
+    expect((await post('/records/campaigns', { description: 'no name' })).status).toBe(400);
+  });
+
+  it('shares editable types and channels, renames records with them, and keeps removed values', async () => {
+    const me = await get('/me');
+    expect(me.lists.campaign_types.map((x: any) => x.name)).toContain('Product Launch');
+    expect(me.lists.campaign_channels).toHaveLength(8);
+    const camp = await make('campaigns', { name: 'Lists', type: 'Seasonal' });
+    const tp = await make('touchpoints', { title: 'Story', campaign: camp.id, channel: 'Social media' });
+    const tp2 = await make('touchpoints', { title: 'Old', campaign: camp.id, channel: 'Other' });
+    const items = me.lists.campaign_channels.filter((x: any) => x.name !== 'Other').map((x: any) => ({ ...x, from: x.name }));
+    items[0] = { from: 'Social media', name: 'Instagram & TikTok', colour: '#f3c6d0' };
+    items.push({ name: 'Pop-up shop', colour: '#D3E8DA' });
+    const r = await call(env, '/marketing/lists/campaign_channels', { method: 'PUT', cookie: admin.cookie, ...j({ items }) });
+    expect(r.status).toBe(200);
+    expect((await r.json() as any).moved).toBe(1);
+    expect((await get(`/records/touchpoints/${tp.id}`)).channel).toBe('Instagram & TikTok');
+    expect((await get(`/records/touchpoints/${tp2.id}`)).channel).toBe('Other'); // removed from the list, kept on the record
+    const after = await get('/me');
+    expect(after.lists.campaign_channels.map((x: any) => x.name)).toContain('Pop-up shop');
+    expect(after.lists.campaign_channels[0]).toEqual({ name: 'Instagram & TikTok', colour: '#F3C6D0' });
+    // duplicates, empty lists, unknown lists and people who can't edit are refused
+    expect((await call(env, '/marketing/lists/campaign_types', { method: 'PUT', cookie: admin.cookie, ...j({ items: [{ name: 'A' }, { name: 'a' }] }) })).status).toBe(400);
+    expect((await call(env, '/marketing/lists/campaign_types', { method: 'PUT', cookie: admin.cookie, ...j({ items: [] }) })).status).toBe(400);
+    expect((await call(env, '/marketing/lists/nope', { method: 'PUT', cookie: admin.cookie, ...j({ items: [{ name: 'A' }] }) })).status).toBe(404);
+    const viewer = await makeUser(env, 'viewer');
+    expect((await call(env, '/marketing/lists/campaign_types', { method: 'PUT', cookie: viewer.cookie, ...j({ items: [{ name: 'A' }] }) })).status).toBe(403);
+    expect((await call(env, '/marketing/lists/campaign_types', { method: 'PUT', cookie: admin.cookie, csrf: false, ...j({ items: [{ name: 'A' }] }) })).status).toBe(400);
+  });
+
+  it('needs a campaign for every touchpoint', async () => {
+    expect((await post('/records/touchpoints', { title: 'Floating' })).status).toBe(400);
+  });
+
+  it('makes one Planner task from a touchpoint, and the two keep the same status', async () => {
+    const camp = await make('campaigns', { name: 'Gifting drop', start: '2026-05-01', end: '2026-05-14' });
+    const tp = await make('touchpoints', { title: 'Send product samples to influencers', campaign: camp.id, channel: 'Influencer & PR', due: '2026-04-20T09:00:00.000Z', owner: admin.id, milestone: true });
+    const r = await (await post(`/touchpoints/${tp.id}/task`, {})).json() as any;
+    expect(r.existing).toBe(false);
+    const task = await get(`/records/tasks/${r.id}`);
+    expect(task).toMatchObject({ title: 'Send product samples to influencers', campaign: camp.id, due: '2026-04-20T09:00:00.000Z', assignee: admin.id, status: 'not started', priority: 'high' });
+    expect((await get(`/records/touchpoints/${tp.id}`)).task).toBe(r.id);
+    // asking again gives the same task, not a second one
+    const again = await (await post(`/touchpoints/${tp.id}/task`, {})).json() as any;
+    expect(again).toEqual({ id: r.id, existing: true });
+    const all = await get('/records/tasks');
+    expect(all.filter((t: any) => t.campaign === camp.id)).toHaveLength(1);
+    // the task shows the touchpoint and campaign it belongs to
+    const links = await get(`/records/tasks/${r.id}/links`);
+    expect(links.map((l: any) => l.collection)).toContain('touchpoints');
+
+    // completing the task in the Planner completes the touchpoint and moves campaign progress
+    await patch(`/records/tasks/${r.id}`, { status: 'completed' });
+    expect((await get(`/records/touchpoints/${tp.id}`)).status).toBe('completed');
+    const s = (await get('/campaigns/summary')).find((x: any) => x.id === camp.id);
+    expect(s._progress).toBe(1);
+    expect(s._outstanding).toBe(0);
+    // reopening the touchpoint reopens the task
+    const p = await (await patch(`/records/touchpoints/${tp.id}`, { status: 'in progress' })).json() as any;
+    expect(p._automation).toMatch(/task/);
+    expect((await get(`/records/tasks/${r.id}`)).status).toBe('in progress');
+  });
+
+  it('starts the post or send a touchpoint is about, in its own section, once', async () => {
+    const camp = await make('campaigns', { name: 'Launch', start: '2026-06-01' });
+    const tp = await make('touchpoints', { title: 'Launch reel', campaign: camp.id, channel: 'Social media', due: '2026-06-01T10:00:00.000Z' });
+    const r = await (await post(`/touchpoints/${tp.id}/make`, { kind: 'post' })).json() as any;
+    expect(r.collection).toBe('posts');
+    expect(await get(`/records/posts/${r.id}`)).toMatchObject({ title: 'Launch reel', status: 'planned', campaign: camp.id, date: '2026-06-01T10:00:00.000Z', platform: ['instagram'] });
+    expect((await get(`/records/touchpoints/${tp.id}`)).post).toBe(r.id);
+    expect((await (await post(`/touchpoints/${tp.id}/make`, { kind: 'post' })).json() as any)).toMatchObject({ id: r.id, existing: true });
+    const sms = await make('touchpoints', { title: 'Launch SMS', campaign: camp.id, channel: 'SMS marketing' });
+    const s = await (await post(`/touchpoints/${sms.id}/make`, { kind: 'send' })).json() as any;
+    expect(await get(`/records/crm/${s.id}`)).toMatchObject({ name: 'Launch SMS', channel: 'sms', status: 'planning', campaign: camp.id });
+    expect((await post(`/touchpoints/${sms.id}/make`, { kind: 'banana' })).status).toBe(400);
+    // an existing post can be linked instead of creating a new one
+    const existing = await make('posts', { title: 'Already planned', status: 'planned' });
+    const linked = await make('touchpoints', { title: 'Reuse', campaign: camp.id, post: existing.id });
+    const w = await get(`/campaigns/${camp.id}/workspace`);
+    expect(w.touchpoints.find((t: any) => t.id === linked.id).post).toBe(existing.id);
+    expect(w.posts.find((p: any) => p.id === existing.id)._elsewhere).toBe(true);
+    expect((await get('/records/posts')).filter((p: any) => p.title === 'Already planned')).toHaveLength(1);
+  });
+
+  it('brings everything together in the workspace: progress, budget and activity', async () => {
+    const camp = await make('campaigns', { name: 'Black Friday', budget: 1000, start: '2026-11-20', end: '2026-11-30' });
+    const exp = await make('expenses', { name: 'Meta ads', amount: 300, date: '2026-11-21', campaign: camp.id });
+    await make('expenses', { name: 'Courier', amount: 25, date: '2026-11-22', campaign: camp.id });
+    await make('touchpoints', { title: 'Ads', campaign: camp.id, channel: 'Paid advertising', est_cost: 400, expense: exp.id, status: 'completed' });
+    await make('touchpoints', { title: 'Email', campaign: camp.id, channel: 'Email marketing', est_cost: 0, actual_cost: 0 });
+    await make('tasks', { title: 'Brief the designer', status: 'not started', campaign: camp.id });
+    const w = await get(`/campaigns/${camp.id}/workspace`);
+    expect(w.campaign.name).toBe('Black Friday');
+    expect(w.touchpoints).toHaveLength(2);
+    expect(w.progress).toMatchObject({ total: 3, done: 1, outstanding: 2 });
+    expect(w.budget).toMatchObject({ allocated: 1000, estimated: 400, actual: 325, remaining: 675 });
+    expect(w.activity.length).toBeGreaterThan(0);
+    expect(w.activity.some((a: any) => /Black Friday/.test(a.summary))).toBe(true);
+    // a deleted touchpoint leaves the workspace but stays restorable
+    const gone = await make('touchpoints', { title: 'Scrap me', campaign: camp.id });
+    await call(env, `/records/touchpoints/${gone.id}`, { method: 'DELETE', cookie: admin.cookie });
+    expect((await get(`/campaigns/${camp.id}/workspace`)).touchpoints.map((t: any) => t.title)).not.toContain('Scrap me');
+    expect((await env.DB.prepare('SELECT archived FROM records WHERE id = ?').bind(gone.id).first<any>()).archived).toBe(1);
+    expect((await call(env, '/campaigns/nope/workspace', { cookie: admin.cookie })).status).toBe(404);
+  });
+
+  it('hides Finance lines from people who can’t see Finance', async () => {
+    const camp = await make('campaigns', { name: 'Private bits', budget: 100 });
+    await make('tasks', { title: 'Team task', campaign: camp.id });
+    await make('expenses', { name: 'Secret spend', amount: 10, date: '2026-01-01', campaign: camp.id });
+    await env.DB.prepare(`INSERT INTO teams (id, name, sections) VALUES ('team_mk', 'Campaign test team', '["marketing"]')`).run();
+    const u = await makeUser(env, 'contributor');
+    await env.DB.prepare("INSERT INTO team_members (team_id, user_id) VALUES ('team_mk', ?)").bind(u.id).run();
+    const w = await get(`/campaigns/${camp.id}/workspace`, u.cookie);
+    expect(w.campaign.name).toBe('Private bits');
+    expect(w.tasks.map((t: any) => t.title)).toEqual(['Team task']); // the Planner is open to everyone
+    expect(w.expenses).toEqual([]);
+    expect(w.budget.expenses).toEqual([]);
+    expect(w.canSee).toEqual({ planner: true, finance: false });
+    // and nothing at all without Brand & Marketing
+    const outsider = await makeUser(env, 'contributor');
+    expect((await call(env, `/campaigns/${camp.id}/workspace`, { cookie: outsider.cookie })).status).toBe(403);
+    expect((await call(env, '/campaigns/summary', { cookie: outsider.cookie })).status).toBe(403);
+  });
+
+  it('labels results by source and never credits store-wide sales to the campaign', async () => {
+    const camp = await make('campaigns', { name: 'Results', start: '2026-01-01', end: '2026-01-31', discount_codes: 'NEWYEAR' });
+    const p1 = await make('posts', { title: 'Campaign reel', status: 'published', campaign: camp.id });
+    await make('posts', { title: 'Not out yet', status: 'planned', campaign: camp.id });
+    await make('crm', { name: 'Launch email', channel: 'email', campaign: camp.id });
+    await call(env, '/instagram/status', { cookie: admin.cookie }); // makes sure the Instagram tables exist
+    await env.DB.prepare("INSERT INTO ig_media (id, post_id, media_type, permalink, timestamp, like_count, comments_count, insights, updated_at) VALUES ('ig1', ?, 'VIDEO', 'https://instagram.com/p/1', '2026-01-05T10:00:00Z', 10, 2, ?, '2026-01-06')")
+      .bind(p1.id, JSON.stringify({ reach: 1200, views: 3000, total_interactions: 90 })).run();
+    const r = await get(`/campaigns/${camp.id}/results`);
+    expect(r.period).toEqual({ from: '2026-01-01', to: '2026-01-31' });
+    expect(r.shopify.connected).toBe(false); // not connected in tests: no made-up numbers
+    expect(r.shopify.attributed).toBeUndefined();
+    expect(r.klaviyo).toMatchObject({ connected: false, sends: 1, linked: 0 });
+    expect(r.instagram).toMatchObject({ planned: 2, matched: 1, totals: { reach: 1200, views: 3000, interactions: 90 } });
+    expect(r.instagram.posts[0]).toMatchObject({ title: 'Campaign reel', permalink: 'https://instagram.com/p/1' });
+    // results typed in by hand are saved on the campaign
+    const saved = await (await patch(`/records/campaigns/${camp.id}`, { r_revenue: '1200.50', r_spend: 300, r_worked: 'Reels', results: 'Start earlier' })).json() as any;
+    expect(saved).toMatchObject({ r_revenue: 1200.5, r_spend: 300, r_worked: 'Reels', results: 'Start earlier' });
+    const nodates = await make('campaigns', { name: 'No dates' });
+    expect((await get(`/campaigns/${nodates.id}/results`)).shopify.needsDates).toBe(true);
+  });
+});

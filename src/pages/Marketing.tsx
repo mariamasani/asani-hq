@@ -7,17 +7,17 @@ import { useActions } from '../actions';
 import { CollectionView, useRecords } from '../records';
 import { Empty, I, Kpi, NotConnected, PageHead, Seg, embedUrl } from '../ui';
 import ContentStudio from './ContentStudio';
+import { CampaignsHome } from './Campaigns';
 
 export default function Marketing() {
   const sub = useSub('marketing');
   if (!sub) return <SectionOverview section="marketing" title="Brand & Marketing" />;
   const tab = sub.key;
   return <>
-    {tab !== 'content' && <PageHead title={sub.label} />}
+    {tab !== 'content' && tab !== 'campaigns' && <PageHead title={sub.label} />}
     {tab === 'library' && <Library />}
     {tab === 'content' && <ContentStudio />}
-    {tab === 'campaigns' && <CollectionView collection="campaigns" defaults={{ status: 'planning', make_tasks: true }}
-      intro="Open a campaign to see its posts, email and SMS sends, creators, expenses and tasks together. Tick “create the key tasks” and the Planner fills itself in." />}
+    {tab === 'campaigns' && <CampaignsHome />}
     {tab === 'email' && <Email />}
     {tab === 'creators' && <CollectionView collection="creators" board defaults={{ status: 'shortlist' }} intro="Who you’ve contacted, what you sent, what it cost and what they posted." />}
   </>;
