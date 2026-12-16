@@ -17,6 +17,7 @@ export interface Env {
   GOOGLE_API_KEY?: string;           // Drive media in the feed preview (Settings > Integrations)
   INSTAGRAM_APP_ID?: string;         // Instagram API with Instagram Login (read-only: profile + insights)
   INSTAGRAM_APP_SECRET?: string;
+  INSTAGRAM_CONFIG_ID?: string;      // Unified login (Facebook Login for Business) configuration, for Meta apps made from late 2026
   IG_API_VERSION?: string;
 }
 

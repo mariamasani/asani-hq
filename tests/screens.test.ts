@@ -546,14 +546,16 @@ describe('Campaigns', () => {
 });
 
 describe('Instagram setup guidance', () => {
-  it('points to the Instagram app ID, not the Meta App ID', async () => {
+  it('explains Unified login and asks for its Configuration ID', async () => {
     await visit('/settings?tab=integrations', '.list-item');
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('.list-item', { has: page.locator('b', { hasText: /^Instagram$/ }) }).locator('button', { hasText: /^(Connect|Edit keys)$/ }).click();
     await page.waitForSelector('.key-form input');
     const form = await page.textContent('.key-form');
-    expect(form).toContain('not the Meta App ID in App settings > Basic');
-    expect(form).toContain('Invalid platform app');
+    expect(form).toContain('API setup with Unified login');
+    expect(form).toContain('Configuration ID');
+    expect(form).toContain('instagram_basic and instagram_manage_insights');
+    expect(await page.isVisible('.key-form label.field:has-text("Configuration ID") input')).toBe(true);
     // once keys are saved but the sign-in hasn't worked, the likely cause is shown next to Connect Instagram
     await call(env, '/instagram/disconnect', { method: 'POST', cookie: adminCookie }); // an earlier test may have connected one
     const saved = await call(env, '/admin/integrations/instagram/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { INSTAGRAM_APP_ID: '123456', INSTAGRAM_APP_SECRET: 'app-secret-value' } }) });

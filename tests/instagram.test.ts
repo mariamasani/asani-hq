@@ -28,9 +28,24 @@ const graphError = (message: string, code = 100) => reply({ error: { message, ty
 
 async function fakeInstagram(input: RequestInfo | URL, init?: RequestInit) {
   const u = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-  if (!/(^|\.)instagram\.com$/.test(u.hostname)) return realFetch(input as any, init);
+  if (!/(^|\.)instagram\.com$/.test(u.hostname) && u.hostname !== 'graph.facebook.com') return realFetch(input as any, init);
   seen.push({ method: init?.method || 'GET', url: u.href });
   const q = u.searchParams, path = u.pathname;
+  // Unified login (Facebook Login for Business) on graph.facebook.com
+  if (u.hostname === 'graph.facebook.com') {
+    if (path.endsWith('/oauth/access_token')) {
+      if (q.get('grant_type') === 'fb_exchange_token') return reply({ access_token: 'FB_LONG_TOKEN', token_type: 'bearer', expires_in: 5184000 });
+      return q.get('code') === 'fb-code' ? reply({ access_token: 'SYSTEM_USER_TOKEN', token_type: 'bearer' }) : reply({ error: { message: 'Invalid verification code format.', code: 100 } }, 400);
+    }
+    if (path.endsWith('/debug_token')) {
+      expect(q.get('access_token')).toBe('META_APP|meta-secret');
+      return reply({ data: { is_valid: true, scopes: ['instagram_basic', 'instagram_manage_insights'], granular_scopes: [{ scope: 'instagram_basic', target_ids: [UID] }, { scope: 'instagram_manage_insights', target_ids: [UID] }] } });
+    }
+    if (path.endsWith(`/${UID}`)) {
+      expect(q.get('fields')).not.toContain('account_type');
+      return reply({ id: UID, username: 'asanibeauty', name: 'Aṣani', profile_picture_url: 'https://cdn.ig/me.jpg', followers_count: followers, follows_count: 210, media_count: 3 });
+    }
+  }
   if (u.hostname === 'api.instagram.com' && path === '/oauth/access_token') {
     const body = new URLSearchParams(String(init?.body));
     return body.get('code') === 'good-code' ? reply({ access_token: 'SHORT_TOKEN', user_id: UID, permissions: ['instagram_business_basic'] }) : reply({ error_message: 'Invalid code' }, 400);
@@ -228,5 +243,54 @@ describe('disconnecting', () => {
     expect((await json(owner, '/instagram/status')).body.connected).toBe(false);
     expect(await setting('instagram_token')).toBe('null');
     expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM ig_daily').first<number>('n')).toBe(rows);
+  });
+});
+
+describe('Unified login (Meta apps created from late 2026)', () => {
+  it('signs in through Facebook Login for Business with the configuration ID, asking for no scopes itself', async () => {
+    await req(owner, '/instagram/disconnect', 'POST');
+    const k = await req(owner, '/admin/integrations/instagram/keys', 'PUT', { values: { INSTAGRAM_APP_ID: 'META_APP', INSTAGRAM_APP_SECRET: 'meta-secret', INSTAGRAM_CONFIG_ID: '998877' } });
+    expect(k.status).toBe(200);
+    const r = await req(owner, '/instagram/connect');
+    const to = new URL(r.headers.get('location')!);
+    expect(to.origin).toBe('https://www.facebook.com');
+    expect(to.pathname).toMatch(/^\/v\d+\.\d+\/dialog\/oauth$/);
+    expect(to.searchParams.get('client_id')).toBe('META_APP');
+    expect(to.searchParams.get('config_id')).toBe('998877');
+    expect(to.searchParams.get('response_type')).toBe('code');
+    expect(to.searchParams.get('redirect_uri')).toBe('https://hq.test/api/instagram/callback');
+    expect(to.searchParams.get('scope')).toBeNull();
+  });
+  it('finds the shared Instagram account, keeps the token sealed and syncs from graph.facebook.com', async () => {
+    const start = await req(owner, '/instagram/connect');
+    const state = new URL(start.headers.get('location')!).searchParams.get('state');
+    seen.length = 0;
+    const r = await req(owner, `/instagram/callback?code=fb-code&state=${state}`);
+    expect(r.headers.get('location')).toBe('/settings?tab=integrations&instagram=connected');
+    const s = await json(owner, '/instagram/status');
+    expect(s.body).toMatchObject({ connected: true, account: { username: 'asanibeauty', followers: 1200 } });
+    expect(await setting('instagram_token')).not.toContain('SYSTEM_USER_TOKEN');
+    const acc = JSON.parse((await setting('instagram_account'))!);
+    expect(acc).toMatchObject({ login: 'unified', user_id: UID, token_expires_at: null });
+    // a non-expiring token isn't swapped
+    expect(seen.some(x => x.url.includes('fb_exchange_token'))).toBe(false);
+    seen.length = 0;
+    const sync = await json(owner, '/instagram/sync', 'POST');
+    expect(sync.body.ok).toBe(true);
+    expect(seen.length).toBeGreaterThan(3);
+    expect(seen.every(x => new URL(x.url).hostname === 'graph.facebook.com')).toBe(true);
+    expect(seen.some(x => x.url.includes('refresh_access_token'))).toBe(false);
+    expect(seen.every(x => x.method === 'GET')).toBe(true); // read-only
+    const o = await json(owner, '/instagram/overview');
+    expect(o.body.connected).toBe(true);
+  });
+  it('reports a sign-in Meta refuses, and older apps without a configuration ID keep Instagram login', async () => {
+    const start = await req(owner, '/instagram/connect');
+    const state = new URL(start.headers.get('location')!).searchParams.get('state');
+    const bad = await req(owner, `/instagram/callback?code=wrong&state=${state}`);
+    expect(bad.headers.get('location')).toContain('instagram=failed');
+    await req(owner, '/admin/integrations/instagram/keys', 'PUT', { values: { INSTAGRAM_CONFIG_ID: '' } });
+    const r = await req(owner, '/instagram/connect');
+    expect(new URL(r.headers.get('location')!).origin).toBe('https://www.instagram.com');
   });
 });

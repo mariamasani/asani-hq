@@ -34,8 +34,9 @@ export const PROVIDERS = {
   instagram: {
     name: 'Instagram',
     fields: [
-      { key: 'INSTAGRAM_APP_ID', label: 'Instagram app ID', placeholder: 'Instagram app ID (not the Meta App ID)', secret: false, required: true },
-      { key: 'INSTAGRAM_APP_SECRET', label: 'Instagram app secret', placeholder: '', secret: true, required: true },
+      { key: 'INSTAGRAM_APP_ID', label: 'App ID', placeholder: 'Meta App ID (Unified login) or Instagram app ID (older apps)', secret: false, required: true },
+      { key: 'INSTAGRAM_APP_SECRET', label: 'App secret', placeholder: '', secret: true, required: true },
+      { key: 'INSTAGRAM_CONFIG_ID', label: 'Configuration ID (Unified login)', placeholder: 'From Facebook Login for Business › Configurations', secret: false, required: false },
     ],
   },
 } as const;

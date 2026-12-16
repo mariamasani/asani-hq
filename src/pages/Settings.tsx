@@ -252,14 +252,15 @@ const HOWTO: Record<string, string[]> = {
   google: ['In console.cloud.google.com, create a project, turn on the Google Calendar API and set up the OAuth consent screen (Internal if you use Google Workspace).',
     'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile.'],
   instagram: ['Your Instagram account needs to be a Business or Creator account (Instagram app > Settings > Account type and tools).',
-    'In developers.facebook.com, create an app (use case: “Manage messaging & content on Instagram”), then open Use cases > Customise (or Instagram) > API setup with Instagram login.',
-    'Under “Set up Instagram business login”, open Business login settings and add the redirect address shown below. While the app is in development, add your account under App roles > Roles > Instagram testers and accept the invite in Instagram (Settings > Website permissions > Apps and websites).',
-    'Copy the Instagram app ID and Instagram app secret from the top of the “API setup with Instagram login” page. These are not the App ID and App secret in App settings > Basic: those belong to the Meta app, and Instagram answers “Invalid platform app” if they’re used.',
-    'Paste them below and save, then press Connect Instagram and sign in. Aṣani HQ only asks to read the profile and insights: it can’t post or schedule anything.'],
+    'In developers.facebook.com, open your app’s Instagram use case. New apps show “API setup with Unified login” (older apps may still show “API setup with Instagram login”: then use its Instagram app ID and secret, leave Configuration ID empty and skip the next step).',
+    'Unified login: go to Facebook Login for Business › Configurations › Create configuration. Choose a System-user access token set to never expire, pick your business portfolio and the Instagram account, and tick only the read permissions instagram_basic and instagram_manage_insights. Copy its Configuration ID.',
+    'Under Facebook Login for Business › Settings, add the redirect address shown below to “Valid OAuth redirect URIs”. While the app is in development, the person connecting must have a role on the app (App roles › Roles).',
+    'Paste the App ID and App secret (App settings › Basic) and the Configuration ID below and save, then press Connect Instagram and choose the Instagram account. Aṣani HQ only asks to read the profile and insights: it can’t post or schedule anything.'],
 };
 const KEY_HELP: Record<string, string> = {
-  INSTAGRAM_APP_ID: 'The “Instagram app ID” on the API setup with Instagram login page, not the Meta App ID in App settings > Basic.',
-  INSTAGRAM_APP_SECRET: 'The “Instagram app secret” from the same page (press Show), not the Meta App secret.',
+  INSTAGRAM_APP_ID: 'Unified login: the App ID in App settings › Basic. Older apps with Instagram login: the Instagram app ID from that setup page.',
+  INSTAGRAM_APP_SECRET: 'The secret that goes with the App ID above.',
+  INSTAGRAM_CONFIG_ID: 'Needed for Unified login, which is all new Meta apps offer. Leave empty only for an older app using Instagram login.',
 };
 const IG_MESSAGES: Record<string, [boolean, string]> = {
   connected: [true, 'Instagram is connected. The first sync is running; numbers appear in Content Studio in a minute.'],
@@ -294,7 +295,7 @@ function Integrations() {
           <div className="tiny muted">{i.linkOnly ? 'Paste Drive links anywhere in Aṣani HQ; Docs, Sheets, Slides, files and folders preview inline.' : !i.configured ? 'Not connected' : [i.detail, i.last_sync ? `Last sync ${ago(i.last_sync)}` : 'Not synced yet'].filter(Boolean).join(' · ')}</div>
           {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
           {msg[i.key] && <div className={'tiny ' + (msg[i.key].ok ? 'up' : 'down')}>{msg[i.key].message}</div>}
-          {i.key === 'instagram' && i.configured && !i.connected && <div className="tiny muted ig-tip">If Instagram says “Invalid platform app”, the saved ID is the Meta App ID. Use Edit keys to paste the Instagram app ID and secret instead.</div>}</div>
+          {i.key === 'instagram' && i.configured && !i.connected && <div className="tiny muted ig-tip">If the sign-in says “Invalid platform app”, your Meta app uses Unified login: add its Configuration ID under Edit keys.</div>}</div>
         {i.linkOnly ? <span className="badge blue">Links</span> : i.key === 'instagram' && i.configured && !i.connected ? <span className="badge gold">Keys saved</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
         {!i.linkOnly && i.configured && (i.key !== 'instagram' || i.connected) && <button className="btn ghost sm" onClick={() => test(i.key)}>{i.key === 'instagram' ? 'Sync now' : 'Test'}</button>}
         {i.key === 'instagram' && i.configured && me.perms.superAdmin && <a className={'btn sm' + (i.connected ? ' ghost' : '')} href="/api/instagram/connect">{i.connected ? 'Reconnect' : 'Connect Instagram'}</a>}

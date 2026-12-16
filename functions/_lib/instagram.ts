@@ -1,4 +1,8 @@
-// Instagram (business or creator account) through Meta's official "Instagram API with Instagram Login".
+// Instagram (business or creator account) through Meta's official Instagram API. Two sign-ins are supported:
+//   "unified"    Meta apps created from late 2026 only offer "API setup with Unified login": Facebook Login for
+//                Business with a configuration ID (the configuration holds the permissions). Calls go to graph.facebook.com.
+//   "instagram"  older apps with "API setup with Instagram login": Instagram's own sign-in, calls to graph.instagram.com.
+// Saving a configuration ID in Settings switches to unified login.
 // Read-only by design: the only permissions asked for are the basic profile and insights. Aṣani HQ never
 // publishes, schedules or posts anything to Instagram, so there is no code here that could.
 //
@@ -11,6 +15,11 @@ import { openSealed, seal } from './credentials';
 
 export const IG_SCOPES = 'instagram_business_basic,instagram_business_manage_insights';
 const GRAPH = 'https://graph.instagram.com';
+const FB_GRAPH = 'https://graph.facebook.com';
+export type LoginMode = 'instagram' | 'unified';
+export const loginMode = (env: Env): LoginMode => (env.INSTAGRAM_CONFIG_ID ? 'unified' : 'instagram');
+// the read-only permissions to tick in the unified login configuration
+export const UNIFIED_PERMISSIONS = ['instagram_basic', 'instagram_manage_insights'];
 const version = (env: Env) => env.IG_API_VERSION || 'v24.0';
 export const SYNC_EVERY_MS = 6 * 3600 * 1000;
 const DAY = 86400000;
@@ -27,7 +36,8 @@ export const METRIC_LABELS: Record<string, string> = {
 export interface IgAccount {
   user_id: string; username: string; name: string; picture: string | null; account_type: string | null;
   followers: number | null; follows: number | null; media_count: number | null;
-  connected_at: string; connected_by: string; token_expires_at: string;
+  connected_at: string; connected_by: string; token_expires_at: string | null;   // null: the token doesn't expire
+  login?: LoginMode;
   unsupported: string[];            // account metrics Instagram refused for this account
   unsupported_checked_at?: string;
 }
@@ -53,12 +63,12 @@ export async function ensureTables(env: Env) {
 
 // ═════════════════════════ talking to Instagram ═════════════════════════
 export class IgError extends Error { constructor(msg: string, public status = 0, public code = 0) { super(msg); } }
-type Budget = { left: number };
+type Budget = { left: number; host?: string };
 
 async function graph(env: Env, b: Budget, path: string, params: Record<string, string>, token: string) {
   if (b.left <= 0) throw new IgError('budget');
   b.left--;
-  const url = `${GRAPH}/${version(env)}/${path}?` + new URLSearchParams({ ...params, access_token: token });
+  const url = `${b.host || GRAPH}/${version(env)}/${path}?` + new URLSearchParams({ ...params, access_token: token });
   const r = await fetch(url);
   const j: any = await r.json().catch(() => ({}));
   if (!r.ok || j.error) throw new IgError(j.error?.message || `Instagram said ${r.status}`, r.status, j.error?.code || 0);
@@ -66,6 +76,9 @@ async function graph(env: Env, b: Budget, path: string, params: Record<string, s
 }
 
 export function authorizeUrl(env: Env, redirect: string, state: string) {
+  if (loginMode(env) === 'unified') return `https://www.facebook.com/${version(env)}/dialog/oauth?` + new URLSearchParams({
+    client_id: env.INSTAGRAM_APP_ID!, redirect_uri: redirect, response_type: 'code', config_id: env.INSTAGRAM_CONFIG_ID!, override_default_response_type: 'true', state,
+  });
   return 'https://www.instagram.com/oauth/authorize?' + new URLSearchParams({
     client_id: env.INSTAGRAM_APP_ID!, redirect_uri: redirect, response_type: 'code', scope: IG_SCOPES, state,
   });
@@ -73,6 +86,7 @@ export function authorizeUrl(env: Env, redirect: string, state: string) {
 
 // code -> short-lived token -> long-lived token (60 days), then the account's profile
 export async function connect(env: Env, code: string, redirect: string, actor: string) {
+  if (loginMode(env) === 'unified') return connectUnified(env, code, redirect, actor);
   const r = await fetch('https://api.instagram.com/oauth/access_token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: env.INSTAGRAM_APP_ID!, client_secret: env.INSTAGRAM_APP_SECRET!, grant_type: 'authorization_code', redirect_uri: redirect, code: code.replace(/#_$/, '') }),
@@ -85,18 +99,58 @@ export async function connect(env: Env, code: string, redirect: string, actor: s
   if (!lj.access_token) throw new IgError(lj.error?.message || 'Instagram did not give a long-lived token.');
   const b = { left: 5 };
   const me = await profile(env, b, lj.access_token);
+  return remember(env, me, lj.access_token, new Date(Date.now() + (lj.expires_in || 60 * 86400) * 1000).toISOString(), actor, 'instagram');
+}
+
+async function remember(env: Env, me: Awaited<ReturnType<typeof profile>>, token: string, expires: string | null, actor: string, login: LoginMode) {
   const before = await getAccount(env);
-  await saveToken(env, lj.access_token);
+  const same = before?.user_id === me.user_id;
+  await saveToken(env, token);
   await saveAccount(env, {
-    ...me, connected_at: before?.user_id === me.user_id ? before.connected_at : now(), connected_by: actor,
-    token_expires_at: new Date(Date.now() + (lj.expires_in || 60 * 86400) * 1000).toISOString(),
-    unsupported: before?.user_id === me.user_id ? before.unsupported : [], unsupported_checked_at: before?.user_id === me.user_id ? before.unsupported_checked_at : undefined,
+    ...me, connected_at: same ? before!.connected_at : now(), connected_by: actor, token_expires_at: expires, login,
+    unsupported: same ? before!.unsupported : [], unsupported_checked_at: same ? before!.unsupported_checked_at : undefined,
   });
   return me;
 }
 
-async function profile(env: Env, b: Budget, token: string) {
-  const me = await graph(env, b, 'me', { fields: 'user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,account_type' }, token);
+// Unified login: code -> access token on graph.facebook.com, then the Instagram account the person shared
+async function connectUnified(env: Env, code: string, redirect: string, actor: string) {
+  const ver = version(env);
+  const r = await fetch(`${FB_GRAPH}/${ver}/oauth/access_token?` + new URLSearchParams({ client_id: env.INSTAGRAM_APP_ID!, client_secret: env.INSTAGRAM_APP_SECRET!, redirect_uri: redirect, code: code.replace(/#_$/, '') }));
+  const j: any = await r.json().catch(() => ({}));
+  if (!j.access_token) throw new IgError(j.error?.message || 'Meta did not accept the sign-in.');
+  let token: string = j.access_token, expiresIn: number | null = j.expires_in ? Number(j.expires_in) : null;
+  // a short-lived user token is swapped for a 60-day one; system-user tokens set to "Never" come back without expires_in
+  if (expiresIn && expiresIn < 7 * 86400) {
+    const l = await fetch(`${FB_GRAPH}/${ver}/oauth/access_token?` + new URLSearchParams({ grant_type: 'fb_exchange_token', client_id: env.INSTAGRAM_APP_ID!, client_secret: env.INSTAGRAM_APP_SECRET!, fb_exchange_token: token }));
+    const lj: any = await l.json().catch(() => ({}));
+    if (lj.access_token) { token = lj.access_token; expiresIn = lj.expires_in ? Number(lj.expires_in) : 60 * 86400; }
+  }
+  const b: Budget = { left: 6, host: FB_GRAPH };
+  const uid = await findAccount(env, b, token);
+  if (!uid) throw new IgError('No Instagram account was shared during the sign-in. Connect again and choose the Instagram account.');
+  const me = await profile(env, b, token, uid);
+  return remember(env, me, token, expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : null, actor, 'unified');
+}
+
+// the Instagram account granted to this token: from the permissions it carries, or through a Facebook Page
+async function findAccount(env: Env, b: Budget, token: string): Promise<string | null> {
+  try {
+    const d = await graph(env, b, 'debug_token', { input_token: token }, `${env.INSTAGRAM_APP_ID}|${env.INSTAGRAM_APP_SECRET}`);
+    for (const g of d.data?.granular_scopes || []) if (/^instagram_/.test(g.scope) && g.target_ids?.length) return String(g.target_ids[0]);
+  } catch (e: any) { if (e.message === 'budget') throw e; }
+  try {
+    const p = await graph(env, b, 'me/accounts', { fields: 'instagram_business_account' }, token);
+    const hit = (p.data || []).find((x: any) => x.instagram_business_account?.id);
+    if (hit) return String(hit.instagram_business_account.id);
+  } catch (e: any) { if (e.message === 'budget') throw e; }
+  return null;
+}
+
+async function profile(env: Env, b: Budget, token: string, uid?: string) {
+  const me = uid
+    ? await graph(env, b, uid, { fields: 'id,username,name,profile_picture_url,followers_count,follows_count,media_count' }, token)
+    : await graph(env, b, 'me', { fields: 'user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,account_type' }, token);
   return {
     user_id: String(me.user_id || me.id), username: me.username || '', name: me.name || '', picture: me.profile_picture_url || null,
     account_type: me.account_type || null, followers: num(me.followers_count), follows: num(me.follows_count), media_count: num(me.media_count),
@@ -129,16 +183,17 @@ export async function sync(env: Env, opts: { budget?: number; backfillDays?: num
   const account = await getAccount(env);
   let token = await getToken(env);
   if (!account || !token) return { ok: false, days: 0, media: 0, message: 'Instagram is not connected.' };
-  const b: Budget = { left: opts.budget ?? 40 };
+  const unified = account.login === 'unified';
+  const b: Budget = { left: opts.budget ?? 40, host: unified ? FB_GRAPH : GRAPH };
   try {
-    // keep the 60-day token alive
-    if (new Date(account.token_expires_at).getTime() - Date.now() < 20 * DAY) {
+    // keep Instagram login's 60-day token alive (unified login tokens can't be refreshed this way)
+    if (!unified && account.token_expires_at && new Date(account.token_expires_at).getTime() - Date.now() < 20 * DAY) {
       b.left--;
       const r = await fetch(`${GRAPH}/refresh_access_token?` + new URLSearchParams({ grant_type: 'ig_refresh_token', access_token: token }));
       const j: any = await r.json().catch(() => ({}));
       if (j.access_token) { token = j.access_token as string; await saveToken(env, token); account.token_expires_at = new Date(Date.now() + (j.expires_in || 60 * 86400) * 1000).toISOString(); }
     }
-    const me = await profile(env, b, token);
+    const me = await profile(env, b, token, unified ? account.user_id : undefined);
     Object.assign(account, me);
     const today = dayKey(Date.now());
     await upsertDay(env, today, { followers: me.followers, follows: me.follows, media_count: me.media_count }, {});
