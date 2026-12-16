@@ -28,6 +28,18 @@ export const I = {
   drag: ic(<><circle cx="9" cy="7" r="1" /><circle cx="15" cy="7" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="17" r="1" /><circle cx="15" cy="17" r="1" /></>, 14),
   link: ic(<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />, 14),
   logout: ic(<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10" />, 16),
+  check: ic(<path d="M5 12.5l4.2 4.2L19 7" />, 14),
+  clock: ic(<><circle cx="12" cy="12" r="8" /><path d="M12 8v4.5l3 1.8" /></>, 14),
+  copy: ic(<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>, 15),
+  trash: ic(<path d="M5 7h14M10 7V4.5h4V7M7 7l1 12.5a1 1 0 0 0 1 .9h6a1 1 0 0 0 1-.9L17 7" />, 15),
+  edit: ic(<path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" />, 15),
+  grid: ic(<><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>, 15),
+  list: ic(<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />, 15),
+  insta: ic(<><rect x="4" y="4" width="16" height="16" rx="5" /><circle cx="12" cy="12" r="3.6" /><path d="M16.8 7.2h.01" /></>, 16),
+  play: ic(<path d="M8 5.5v13l10.5-6.5z" />, 12),
+  stack: ic(<><rect x="7" y="7" width="12" height="12" rx="2" /><path d="M4 15V6a2 2 0 0 1 2-2h9" /></>, 12),
+  download: ic(<path d="M12 4v11M7 10l5 5 5-5M5 20h14" />, 15),
+  spark: ic(<path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.5 6.5l2.5 2.5M15 15l2.5 2.5M6.5 17.5L9 15M15 9l2.5-2.5" />, 15),
 };
 
 export function Avatar({ name, src, lg }: { name: string; src?: string | null; lg?: boolean }) {
@@ -43,7 +55,7 @@ export function Person({ id, small }: { id?: string | null; small?: boolean }) {
 // colour only where status carries meaning
 const TONE: Record<string, string> = {
   completed: 'good', published: 'good', sent: 'good', live: 'good', launched: 'good', 'in place': 'good', active: 'good', posted: 'good', delivered: 'good',
-  'in progress': 'blue', scheduled: 'blue', planned: 'blue', 'in production': 'blue', 'in review': 'blue', copy: 'blue', design: 'blue', ready: 'blue', agreed: 'blue', gifted: 'blue',
+  'in progress': 'blue', scheduled: 'blue', planned: 'pink', 'in production': 'blue', 'in review': 'blue', copy: 'blue', design: 'blue', ready: 'blue', agreed: 'blue', gifted: 'blue',
   'awaiting approval': 'gold', requested: 'gold', planning: 'gold', 'on hold': 'gold', invited: 'gold',
   urgent: 'bad', missing: 'bad', expired: 'bad', disabled: 'bad', out: 'bad', overdue: 'bad', 'no post': 'bad',
   high: 'pink', 'love it': 'pink', reorder: 'warn',
@@ -105,27 +117,29 @@ export function NotConnected({ what, children }: { what: string; children?: Reac
   </div>;
 }
 
-export function LineChart({ labels, series, previous, height = 220, fmt }: { labels: string[]; series: number[]; previous?: number[]; height?: number; fmt: (n: number) => string }) {
+export function LineChart({ labels, series, previous, height = 220, fmt, zero = true, label = 'Chart' }: { labels: string[]; series: number[]; previous?: number[]; height?: number; fmt: (n: number) => string; zero?: boolean; label?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(600);
   const [hover, setHover] = useState<number | null>(null);
   useEffect(() => { const ro = new ResizeObserver(e => setW(e[0].contentRect.width)); if (ref.current) ro.observe(ref.current); return () => ro.disconnect(); }, []);
   if (!series.length) return null;
   const pad = { l: 48, r: 8, t: 10, b: 24 };
-  const max = Math.max(1, ...series, ...(previous || [])) * 1.12;
+  const hi = Math.max(...series, ...(previous || [])), lo0 = Math.min(...series, ...(previous || []));
+  // totals like followers sit far from zero: fit the axis to the values instead
+  const lo = zero ? 0 : lo0 - Math.max(1, hi - lo0) * .2;
+  const max = zero ? Math.max(1, hi) * 1.12 : hi + Math.max(1, hi - lo0) * .2;
+  const top = zero ? max / 1.12 : hi;
   const x = (i: number) => pad.l + (series.length <= 1 ? (w - pad.l - pad.r) / 2 : (i / (series.length - 1)) * (w - pad.l - pad.r));
-  const y = (v: number) => pad.t + (1 - v / max) * (height - pad.t - pad.b);
+  const y = (v: number) => pad.t + (1 - (v - lo) / (max - lo)) * (height - pad.t - pad.b);
   const path = (arr: number[]) => arr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
   const every = Math.ceil(labels.length / Math.max(2, Math.floor(w / 74)));
   return <div ref={ref} style={{ position: 'relative' }}>
-    <svg width="100%" height={height} onMouseLeave={() => setHover(null)} role="img" aria-label="Chart"
+    <svg width="100%" height={height} onMouseLeave={() => setHover(null)} role="img" aria-label={label}
       onMouseMove={e => { const r = (e.currentTarget as SVGElement).getBoundingClientRect(); const i = Math.round(((e.clientX - r.left - pad.l) / (w - pad.l - pad.r)) * (series.length - 1)); setHover(Math.max(0, Math.min(series.length - 1, i))); }}>
-      <defs><linearGradient id="area" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#9BBFE2" stopOpacity=".28" /><stop offset="1" stopColor="#9BBFE2" stopOpacity="0" /></linearGradient></defs>
-      {[0, .5, 1].map(f => { const v = (max / 1.12) * f; return <g key={f}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} stroke="#F0ECE5" /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" fontSize="10" fill="#8A90A0">{fmt(v)}</text></g>; })}
+      {[0, .5, 1].map(f => { const v = zero ? top * f : lo0 + (top - lo0) * f; return <g key={f}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} stroke="#F0ECE5" /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" fontSize="10" fill="#8A90A0">{fmt(v)}</text></g>; })}
       {labels.map((l, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 6} textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'} fontSize="10" fill="#8A90A0">{l}</text>)}
       {previous && <path d={path(previous)} fill="none" stroke="#E3BAC5" strokeWidth="1.5" strokeDasharray="3 4" />}
-      <path d={path(series) + `L${x(series.length - 1)},${y(0)}L${x(0)},${y(0)}Z`} fill="url(#area)" />
-      <path d={path(series)} fill="none" stroke="#2B3245" strokeWidth="1.8" strokeLinejoin="round" />
+      <path d={path(series)} fill="none" stroke="#2B3245" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} stroke="#C6A266" strokeDasharray="2 3" /><circle cx={x(hover)} cy={y(series[hover])} r="3.5" fill="#2B3245" /></g>}
     </svg>
     {hover != null && <div className="pop small" style={{ top: 0, left: Math.min(Math.max(0, x(hover) - 80), w - 170), padding: '6px 10px', pointerEvents: 'none' }}>

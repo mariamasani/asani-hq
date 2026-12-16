@@ -6,8 +6,7 @@ export type SubPage = { key: string; label: string; about?: string };
 
 export const SUBPAGES: Record<string, SubPage[]> = {
   marketing: [
-    { key: 'content', label: 'Social content', about: 'Content calendar, Instagram feed preview and ideas by pillar.' },
-    { key: 'ideas', label: 'Ideas', about: 'Hooks, concepts, references, UGC ideas and trends.' },
+    { key: 'content', label: 'Content Studio', about: 'Instagram at a glance, the content calendar with its feed preview, the ideas library and reports.' },
     { key: 'campaigns', label: 'Campaigns', about: 'Each campaign’s posts, sends, creators, spend and tasks together.' },
     { key: 'email', label: 'Email & SMS', about: 'Klaviyo performance and the send plan.' },
     { key: 'creators', label: 'Influencer & PR', about: 'Who you’ve contacted, what you sent and what they posted.' },
@@ -40,8 +39,10 @@ export const SUBPAGES: Record<string, SubPage[]> = {
   ],
 };
 
-// old links that now live elsewhere
-const MOVED: Record<string, Record<string, string>> = { marketing: { grid: 'content' } };
+// old links that now live elsewhere: the page, and the tab inside it
+const MOVED: Record<string, Record<string, { to: string; tab?: string }>> = {
+  marketing: { grid: { to: 'content', tab: 'calendar' }, ideas: { to: 'content', tab: 'ideas' } },
+};
 
 export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean }): SubPage[] {
   return [{ key: 'profile', label: 'Profile' },
@@ -52,7 +53,7 @@ export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean
 
 // the sub-page a section URL names, or null for the section overview
 export function subPage(section: string, raw: string | null | undefined, pages: SubPage[] = SUBPAGES[section] || []): SubPage | null {
-  const t = raw && (MOVED[section]?.[raw] || raw);
+  const t = raw && (MOVED[section]?.[raw]?.to || raw);
   return pages.find(p => p.key === t) || null;
 }
 
@@ -61,8 +62,10 @@ export function redirectFor(section: string, sub: string | undefined, tab: strin
   const want = sub || tab;
   if (!want) return null;
   const p = subPage(section, want);
-  if (tab && !sub) return p ? `/${section}/${p.key}` : `/${section}`;
-  if (p && p.key !== sub) return `/${section}/${p.key}`;
+  const moved = MOVED[section]?.[want];
+  const to = p && `/${section}/${p.key}` + (moved?.tab ? `?tab=${moved.tab}` : '');
+  if (tab && !sub) return to || `/${section}`;
+  if (p && p.key !== sub) return to;
   return p ? null : `/${section}`;
 }
 

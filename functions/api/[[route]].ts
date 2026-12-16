@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import {
   type Env, type User, type Access, audit, can, diff, hashPassword, verifyPassword, newId, randomToken, sha256, now,
-  userAccess, allowed, permissionMatrix, publicUser, getSetting, setSetting, notify,
+  userAccess, allowed, permissionMatrix, publicUser, getSetting, setSetting, notify, markSync,
 } from '../_lib/core';
 import {
   salesSummary, inventory, klaviyoSummary, calendarEvents, createCalendarEvent, shopifyOrderSearch, testIntegration,
@@ -12,6 +12,7 @@ import { afterCreate, afterUpdate } from '../_lib/automations';
 import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentials, validDomain, withCredentials, writeCredentials } from '../_lib/credentials';
 import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } from '../_lib/brand';
 import { THEME_COLOURS, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
+import * as ig from '../_lib/instagram';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -524,10 +525,13 @@ app.get('/admin/integrations', async c => {
   const { results } = await c.env.DB.prepare('SELECT * FROM integration_status').all<any>();
   const st = Object.fromEntries(results.map(r => [r.provider, r]));
   const me = await c.env.DB.prepare("SELECT refresh_token IS NOT NULL AS ok FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(c.get('user').id).first<any>();
+  const igAcc = await ig.getAccount(c.env);
   return c.json([
     { key: 'shopify', name: 'Shopify', role: 'Sales, orders, products and stock', configured: shopifyConfigured(c.env), detail: c.env.SHOPIFY_STORE_DOMAIN || null, ...st.shopify },
     { key: 'klaviyo', name: 'Klaviyo', role: 'Email + SMS performance', configured: klaviyoConfigured(c.env), ...st.klaviyo },
     { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
+    { key: 'instagram', name: 'Instagram', role: 'Followers, reach, insights and real post media in Content Studio (read-only, never posts)', configured: ig.igConfigured(c.env),
+      connected: !!igAcc, detail: igAcc ? '@' + igAcc.username + ' is connected' : ig.igConfigured(c.env) ? 'Keys saved: connect your account' : null, ...st.instagram },
     { key: 'drive', name: 'Google Drive', role: 'Drive photos, videos and carousel folders in the feed preview', configured: !!c.env.GOOGLE_API_KEY, detail: 'Drive links preview everywhere else without a key', ...st.drive },
   ]);
 });
@@ -537,6 +541,7 @@ app.get('/admin/integrations/keys', async c => {
   const saved = await readCredentials(c.env);
   return c.json({
     googleRedirect: origin(c) + '/api/auth/google/callback',
+    instagramRedirect: origin(c) + '/api/instagram/callback',
     providers: Object.fromEntries(Object.entries(PROVIDERS).map(([p, def]) => [p, def.fields.map(f => {
       const v = saved[f.key] || (c.env as any)[f.key] || '';
       return { key: f.key, label: f.label, placeholder: f.placeholder, secret: f.secret, required: f.required,
@@ -593,6 +598,80 @@ app.post('/admin/integrations/:p/test', async c => {
   if (!can.manageUsers(c.get('user'))) return forbid(c);
   try { return c.json({ ok: true, message: await testIntegration(c.env, c.req.param('p'), c.get('user').id) }); }
   catch (e: any) { return c.json({ ok: false, message: e.message }); }
+});
+
+// ═════════════════════════ Instagram account: read-only analytics (no publishing, ever) ═════════════════════════
+let igSyncing: Promise<any> | null = null;
+function igSync(env: Env, opts?: any) {
+  if (!igSyncing) igSyncing = ig.sync(env, opts).finally(() => { igSyncing = null; });
+  return igSyncing;
+}
+// Pages has no scheduler, so a sync starts in the background when someone looks and the last one is over 6 hours old
+function igAutoSync(c: any, s: { connected: boolean; last_sync: string | null; last_error_at?: string | null }) {
+  if (!ig.needsSync(s)) return false;
+  try { c.executionCtx.waitUntil(igSync(c.env).catch(() => {})); return true; } catch { return false; }
+}
+const igRedirect = (c: any) => origin(c) + '/api/instagram/callback';
+app.get('/instagram/status', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  await ig.ensureTables(c.env);
+  const s = await ig.status(c.env);
+  return c.json({ ...s, syncing: igAutoSync(c, s) || !!igSyncing, can_connect: can.superAdmin(c.get('user')) });
+});
+app.get('/instagram/connect', async c => {
+  if (!can.superAdmin(c.get('user'))) return c.redirect('/settings?tab=integrations&instagram=forbidden');
+  if (!ig.igConfigured(c.env)) return c.redirect('/settings?tab=integrations&instagram=keys');
+  const state = randomToken(18);
+  await c.env.DB.prepare('INSERT INTO oauth_states (id, purpose) VALUES (?, ?)').bind(state, 'instagram').run();
+  return c.redirect(ig.authorizeUrl(c.env, igRedirect(c), state));
+});
+app.get('/instagram/callback', async c => {
+  const back = (r: string) => c.redirect('/settings?tab=integrations&instagram=' + r);
+  const state = c.req.query('state') || '';
+  const st = await c.env.DB.prepare("SELECT * FROM oauth_states WHERE id = ? AND purpose = 'instagram' AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')").bind(state).first();
+  await c.env.DB.prepare('DELETE FROM oauth_states WHERE id = ?').bind(state).run();
+  if (!can.superAdmin(c.get('user'))) return back('forbidden');
+  if (!st) return back('expired');
+  if (!c.req.query('code')) return back('cancelled');
+  try {
+    const me = await ig.connect(c.env, c.req.query('code')!, igRedirect(c), c.get('user').id);
+    await audit(c.env, c.get('user').id, 'config', 'integration', 'instagram', `Connected Instagram @${me.username}`, null, ip(c));
+    try { c.executionCtx.waitUntil(igSync(c.env).catch(() => {})); } catch { /* first sync starts on the next visit */ }
+    return back('connected');
+  } catch (e: any) {
+    await markSync(c.env, 'instagram', e.message);
+    return back('failed');
+  }
+});
+app.post('/instagram/sync', async c => {
+  if (!may(c, 'marketing', 'edit')) return forbid(c);
+  const r = await igSync(c.env);
+  return c.json({ ...r, status: await ig.status(c.env) }, r.ok ? 200 : 400);
+});
+app.post('/instagram/disconnect', async c => {
+  if (!can.superAdmin(c.get('user'))) return forbid(c, 'Only a Super Admin can disconnect Instagram.');
+  const a = await ig.disconnect(c.env);
+  if (a) await audit(c.env, c.get('user').id, 'config', 'integration', 'instagram', `Disconnected Instagram @${a.username} (history kept)`, null, ip(c));
+  return c.json({ ok: true });
+});
+app.get('/instagram/media', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  return c.json(await ig.mediaList(c.env));
+});
+app.get('/instagram/overview', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  const o = await ig.overview(c.env);
+  return c.json({ ...o, syncing: igAutoSync(c, o) || !!igSyncing });
+});
+app.get('/instagram/report', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  const d = (s?: string) => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(+new Date(s!)) ? s! : null;
+  const to = d(c.req.query('to')) || ig.dayKey(Date.now() - 86400000);
+  const from = d(c.req.query('from')) || ig.dayKey(new Date(to).getTime() - 29 * 86400000);
+  if (from > to) return c.json({ error: 'The start date is after the end date.' }, 400);
+  if ((new Date(to).getTime() - new Date(from).getTime()) / 86400000 > 400) return c.json({ error: 'Pick a period of up to a year.' }, 400);
+  const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'posts' AND archived = 0").all<any>();
+  return c.json(await ig.report(c.env, from, to, results.map(r => ({ id: r.id, ...JSON.parse(r.data || '{}') }))));
 });
 
 // ═════════════════════════ Instagram feed preview (feed/app.html + feed/settings.html) ═════════════════════════
@@ -677,6 +756,12 @@ function cleanData(collection: string, input: Record<string, any>) {
   }
   return out;
 }
+// a post marked Published gets its publication date, unless one was given: the scheduled time if that has passed, otherwise now
+export function stampPublished(collection: string, before: any, after: any) {
+  if (collection !== 'posts' || after.status !== 'published' || after.published_at || before?.status === 'published' && before?.published_at) return after;
+  const planned = after.date ? new Date(after.date) : null;
+  return { ...after, published_at: planned && !isNaN(+planned) && planned.getTime() <= Date.now() ? planned.toISOString() : new Date().toISOString() };
+}
 const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...JSON.parse(r.data), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
 const titleOf = (col: string, d: any) => d[COLLECTION_MAP[col].titleField] || COLLECTION_MAP[col].singular;
 
@@ -739,7 +824,7 @@ app.post('/records/:collection', async c => {
   const def = COLLECTION_MAP[c.req.param('collection')];
   if (!def) return c.json({ error: 'Unknown list' }, 404);
   if (!may(c, def.section, 'create')) return forbid(c);
-  const data = cleanData(def.key, await c.req.json<any>());
+  const data = stampPublished(def.key, null, cleanData(def.key, await c.req.json<any>()));
   for (const f of def.fields.filter(f => f.required)) if (data[f.key] == null) return c.json({ error: `Add ${f.label.toLowerCase()}.` }, 400);
   const id = newId(def.key.slice(0, 4));
   await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, def.key, JSON.stringify(data), u.id, u.id).run();
@@ -759,7 +844,7 @@ async function updateRecord(c: any, collection: string, id: string, input: Recor
   if (!row) return { status: 404, body: { error: 'Not found' } };
   if (!may(c, def.section, 'edit', row.created_by)) return { status: 403, body: { error: 'You can only edit things you added.' } };
   const before = JSON.parse(row.data);
-  const after = { ...before, ...cleanData(def.key, input) };
+  const after = stampPublished(def.key, before, { ...before, ...cleanData(def.key, input) });
   for (const k of Object.keys(after)) if (after[k] === null) delete after[k];
   const changes = diff(before, after);
   if (!Object.keys(changes).length) return { status: 200, body: rowOut(row) };
@@ -797,6 +882,14 @@ app.post('/records/:collection/:id/restore', async c => {
 });
 
 // turn an idea into a planned post, without retyping it
+// an idea becomes a planned post with everything carried across, so nothing is typed twice
+export function ideaToPost(ideaId: string, idea: any, date?: string | null) {
+  const brief = [idea.description, idea.notes, idea.reference ? `Reference: ${idea.reference}` : ''].filter(Boolean).join('\n\n');
+  const post: Record<string, any> = { title: idea.title, status: date ? 'planned' : 'idea', platform: idea.platform?.length ? idea.platform : ['instagram'],
+    format: idea.format || null, pillar: idea.pillar || null, image: idea.image || null, caption: idea.hook || null, brief: brief || null, idea: ideaId, date: date || null };
+  for (const k of Object.keys(post)) if (post[k] == null) delete post[k];
+  return post;
+}
 app.post('/records/ideas/:id/convert', async c => {
   const u = c.get('user');
   if (!may(c, 'marketing', 'create')) return forbid(c);
@@ -804,7 +897,7 @@ app.post('/records/ideas/:id/convert', async c => {
   if (!row) return c.json({ error: 'Not found' }, 404);
   const idea = JSON.parse(row.data);
   const { date } = await c.req.json<any>().catch(() => ({}));
-  const post = { title: idea.title, status: date ? 'planned' : 'idea', platform: idea.platform || ['instagram'], pillar: idea.pillar || null, caption: idea.notes || null, idea: row.id, date: date || null };
+  const post = ideaToPost(row.id, idea, date);
   const id = newId('post');
   await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, 'posts', JSON.stringify(post), u.id, u.id).run();
   await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...idea, status: 'scheduled' }), now(), row.id).run();

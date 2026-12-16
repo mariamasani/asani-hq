@@ -12,7 +12,7 @@ import type { Env } from '../functions/_lib/core';
 import { call, makeUser, startEnv } from './helpers';
 
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff' };
-let env: Env, dispose: () => Promise<void>, server: Server, browser: Browser, page: Page, base = '';
+let env: Env, dispose: () => Promise<void>, server: Server, browser: Browser, page: Page, base = '', adminCookie = '';
 const ids: Record<string, string> = {};
 const errors: string[] = [];
 
@@ -20,6 +20,7 @@ beforeAll(async () => {
   execSync('npx vite build --logLevel error && node scripts/build-feed.mjs', { stdio: 'pipe' });
   ({ env, dispose } = await startEnv());
   const admin = await makeUser(env, 'super_admin');
+  adminCookie = admin.cookie;
   await env.DB.prepare("UPDATE users SET name = 'Mariam' WHERE id = ?").bind(admin.id).run();
   const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString();
   for (const [title, d, status, pillar] of [['Launch teaser', 1, 'planned', 'Product'], ['Founder story', -1, 'published', 'Community'], ['Gift guide idea', null, 'idea', 'Product']] as const) {
@@ -110,7 +111,7 @@ describe('layout', () => {
     await page.waitForURL(/tab=activity/);
   });
   it('the sidebar folds away to make the page wider, and stays that way', async () => {
-    await visit('/marketing/content', '.content-split');
+    await visit('/marketing/content?tab=calendar', '.studio-split');
     const before = (await page.locator('main .content, .main .content').first().boundingBox())!.width;
     await page.click('button[aria-label="Collapse sidebar"]');
     await page.waitForTimeout(300);
@@ -127,16 +128,6 @@ describe('layout', () => {
     const date = await box('.page-head.hero .eyebrow'), h1 = await box('.page-head.hero h1'), p = await box('.page-head.hero p');
     expect(h1.y - (date.y + date.height)).toBeGreaterThanOrEqual(16);
     expect(p.y - (h1.y + h1.height)).toBeGreaterThanOrEqual(12);
-  });
-  it('a new post shows proper names and lets you upload or link the creative', async () => {
-    await visit('/marketing/content', '.content-split');
-    await page.click('button:has-text("New post")');
-    await page.waitForSelector('.drawer');
-    expect(errors).toEqual([]);
-    const chips = await page.$$eval('.drawer .chip', c => c.map(x => x.textContent));
-    expect(chips).toEqual(expect.arrayContaining(['Instagram', 'TikTok', 'YouTube', 'Pinterest']));
-    expect(await page.locator('.drawer input[type=file][accept="image/*,video/*"]').count()).toBe(2);
-    expect(await page.$$eval('.drawer select option', o => o.map(x => x.textContent))).toEqual(expect.arrayContaining(['Product', 'Behind the scenes']));
   });
   it('cards are rounded frosted glass and headings use the modern sans', async () => {
     await visit('/marketing', '.overview-card');
@@ -174,95 +165,243 @@ describe('layout', () => {
   });
 });
 
-describe('content planning', () => {
-  const feedTiles = () => page.frameLocator('iframe[title="Instagram feed preview"]').locator('#grid .t');
-  // the ideas sit below the fold, and a real mouse drag can't scroll the page mid-drag, so send the drag events directly
+describe('Content Studio', () => {
+  // a real mouse drag can't scroll mid-drag, so send the drag events directly
   const drag = async (from: string, to: string) => {
     const dt = await page.evaluateHandle(() => new DataTransfer());
     await page.dispatchEvent(from, 'dragstart', { dataTransfer: dt });
     await page.dispatchEvent(to, 'dragover', { dataTransfer: dt });
     await page.dispatchEvent(to, 'drop', { dataTransfer: dt });
   };
-  const date = async (id: string) => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(id).first<{ data: string }>())!.data).date ?? null;
+  const data = async (id: string) => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(id).first<{ data: string }>())!.data);
+  const keyOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const tiles = () => page.locator('.feed-panel .fp-tile');
+  const calendar = async () => {
+    await visit('/marketing/content?tab=calendar', '.feed-panel .fp-tile');
+    if (await page.isVisible('.seg button.on:has-text("List")')) await page.click('.icon-seg button:has-text("Calendar")');
+    await page.click('.planner-filters .seg button:has-text("Month")');
+  };
 
-  it('calendar and feed side by side, ideas by pillar below', async () => {
-    await visit('/marketing/content', '.content-split iframe');
-    const cal = (await page.locator('.content-split > .card').first().boundingBox())!, feed = (await page.locator('.feed-frame').boundingBox())!;
-    expect(feed.x).toBeGreaterThan(cal.x + cal.width - 1);
-    expect(Math.abs(feed.y - cal.y)).toBeLessThan(5);
-    await expect.poll(() => feedTiles().count(), { timeout: 5000 }).toBe(3);
-    const ideas = (await page.locator('.ideas-panel').boundingBox())!;
-    expect(ideas.y).toBeGreaterThan(cal.y + cal.height - 1);
-    expect(await page.textContent('.idea-col:has(.idea-head:has-text("Product"))')).toContain('Gift guide idea');
-    // pillar colours on the calendar
-    expect(await page.$eval('.ev[data-id="posts:' + ids['Launch teaser'] + '"]', e => getComputedStyle(e).getPropertyValue('--evc').trim())).toBe('#c98b6b');
+  it('opens on the Overview, with four tabs and no Grid tab', async () => {
+    await visit('/marketing/content', '.metric-row');
+    expect(await page.textContent('h1')).toBe('Content Studio');
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Calendar', 'Ideas', 'Reporting']);
+    expect(await page.textContent('.tabs button.on')).toBe('Overview');
+    expect(await page.textContent('.connect-card')).toContain('Connect Instagram');
+    expect(await page.textContent('.upcoming')).toContain('Launch teaser');
+    expect(await page.$$eval('.nav a', a => a.map(x => x.textContent))).not.toContain('Ideas');
   });
-  it('switches between this week, the next 2 weeks and the month', async () => {
-    await visit('/marketing/content', '.cal');
-    await page.click('.seg button:has-text("This week")');
+  it('old links to the grid and the ideas page land on the right tab', async () => {
+    await visit('/marketing/grid', '.feed-panel');
+    expect(page.url()).toContain('/marketing/content?tab=calendar');
+    await visit('/marketing?tab=ideas', '.ideas-bar');
+    expect(page.url()).toContain('/marketing/content?tab=ideas');
+  });
+  it('the planner and the Instagram feed sit side by side, showing the same posts', async () => {
+    await calendar();
+    const plan = (await page.locator('.planner').boundingBox())!, feed = (await page.locator('.feed-panel').boundingBox())!;
+    expect(feed.x).toBeGreaterThan(plan.x + plan.width - 1);
+    expect(Math.abs(feed.y - plan.y)).toBeLessThan(5);
+    expect(feed.width).toBeLessThan(plan.width / 1.8);
+    await expect.poll(() => tiles().count()).toBe(2);
+    expect(await page.getAttribute(`.fp-tile[data-key="${ids['Launch teaser']}"]`, 'data-state')).toBe('planned');
+    expect(await page.getAttribute(`.fp-tile[data-key="${ids['Founder story']}"]`, 'data-state')).toBe('published');
+    // calendar cards: pillar colour, status dot, and published posts can't be dragged
+    const card = page.locator(`.ev-card[data-id="posts:${ids['Launch teaser']}"]`);
+    expect(await card.evaluate(e => getComputedStyle(e).getPropertyValue('--pc').trim())).toBe('#c98b6b');
+    expect(await card.locator('.sdot.pink').count()).toBe(1);
+    expect(await page.getAttribute(`.ev-card[data-id="posts:${ids['Founder story']}"]`, 'draggable')).toBe('false');
+    expect(await page.textContent('.unscheduled')).toContain('Gift guide idea');
+    expect(await page.textContent('.feed-panel')).toContain('Not connected');
+  });
+  it('the calendar runs Monday to Sunday, by week, two weeks or month', async () => {
+    await calendar();
+    expect(await page.$$eval('.cal .dow', d => d.map(x => x.textContent))).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    await page.click('.planner-filters .seg button:has-text("Week")');
     expect(await page.locator('.cal .day').count()).toBe(7);
-    await page.click('.seg button:has-text("Next 2 weeks")');
+    await page.click('.planner-filters .seg button:has-text("2 weeks")');
     expect(await page.locator('.cal .day').count()).toBe(14);
-    await page.click('.seg button:has-text("Month")');
+    await page.click('.planner-filters .seg button:has-text("Month")');
     expect(await page.locator('.cal .day').count()).toBeGreaterThanOrEqual(35);
-    await page.click('.seg button:has-text("Next 2 weeks")');
   });
-  it('dragging an idea onto a day schedules it and it appears in the feed with no reload', async () => {
-    await visit('/marketing/content', '.idea-card');
-    const frame = page.frameLocator('iframe[title="Instagram feed preview"]');
-    await expect.poll(() => frame.locator('#grid .t.undated').count(), { timeout: 5000 }).toBe(1);
-    const target = new Date(Date.now() + 3 * 86400000); const key = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
-    await drag('.idea-card:has-text("Gift guide idea")', `.cal .day[data-day="${key}"]`);
-    await page.waitForSelector(`.cal .day[data-day="${key}"] .ev:has-text("Gift guide idea")`);
-    await expect.poll(() => date(ids['Gift guide idea'])).not.toBeNull();
-    await expect.poll(() => frame.locator('#grid .t.undated').count(), { timeout: 5000 }).toBe(0);
+  it('dragging an unscheduled post onto a day schedules it, and the feed shows it at once', async () => {
+    await calendar();
+    const key = keyOf(new Date(Date.now() + 3 * 86400000));
+    if (!(await page.$(`.cal .day[data-day="${key}"]`))) await page.click('button[aria-label="Next"]');
+    await drag('.unscheduled .idea-card:has-text("Gift guide idea")', `.cal .day[data-day="${key}"]`);
+    await page.waitForSelector(`.cal .day[data-day="${key}"] .ev-card:has-text("Gift guide idea")`);
+    await expect.poll(() => tiles().count()).toBe(3);
+    await expect.poll(async () => (await data(ids['Gift guide idea'])).date).not.toBeUndefined();
   });
-  it('dragging a post back into ideas takes its date off', async () => {
-    await visit('/marketing/content', '.ev');
-    await drag(`.ev[data-id="posts:${ids['Gift guide idea']}"]`, '.ideas-panel');
-    await page.waitForSelector('.idea-card:has-text("Gift guide idea")');
-    await expect.poll(() => date(ids['Gift guide idea'])).toBeNull();
-    await expect.poll(() => page.frameLocator('iframe[title="Instagram feed preview"]').locator('#grid .t.undated').count(), { timeout: 5000 }).toBe(1);
+  it('dragging a post back to Unscheduled takes its date off', async () => {
+    await calendar();
+    if (!(await page.$(`.ev-card[data-id="posts:${ids['Gift guide idea']}"]`))) await page.click('button[aria-label="Next"]');
+    await drag(`.ev-card[data-id="posts:${ids['Gift guide idea']}"]`, '.unscheduled');
+    await page.waitForSelector('.unscheduled .idea-card:has-text("Gift guide idea")');
+    await expect.poll(async () => (await data(ids['Gift guide idea'])).date ?? null).toBeNull();
+    await expect.poll(() => tiles().count()).toBe(2);
   });
-  it('moving a post in the calendar updates the feed straight away', async () => {
-    await visit('/marketing/content', '.ev');
-    const frame = page.frameLocator('iframe[title="Instagram feed preview"]');
-    await expect.poll(() => frame.locator('#grid .t').count(), { timeout: 5000 }).toBe(3);
-    const target = new Date(Date.now() - 2 * 86400000); const key = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
-    if (!(await page.$(`.cal .day[data-day="${key}"]`))) await page.click('.seg button:has-text("Month")');
-    await page.locator(`.ev[data-id="posts:${ids['Launch teaser']}"]`).dragTo(page.locator(`.cal .day[data-day="${key}"]`));
-    // Launch teaser is now older than Founder story, so it moves after it in the grid
-    await expect.poll(async () => (await frame.locator('#grid .t:not(.undated)').allTextContents()).length, { timeout: 5000 }).toBe(2);
-    await expect.poll(async () => (await date(ids['Launch teaser']))?.slice(0, 10) <= key, { timeout: 5000 }).toBe(true);
-    await expect.poll(() => frame.locator('#grid .t:not(.undated)').first().getAttribute('data-id'), { timeout: 5000 }).toBe(ids['Founder story']);
+  it('swapping two planned posts in the feed swaps their dates everywhere', async () => {
+    const mk = async (title: string, d: number) => { const r = await call(env, '/records/posts', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title, status: 'planned', date: new Date(Date.now() + d * 86400000).toISOString(), platform: ['instagram'], format: 'carousel' }) }); return ((await r.json()) as any).id; };
+    ids['Swap A'] = await mk('Swap A', 4); ids['Swap B'] = await mk('Swap B', 6);
+    await calendar();
+    const before = [(await data(ids['Swap A'])).date, (await data(ids['Swap B'])).date];
+    const order = async () => (await page.$$eval('.fp-tile', t => t.map(x => x.getAttribute('data-key'))));
+    expect((await order()).indexOf(ids['Swap B'])).toBeLessThan((await order()).indexOf(ids['Swap A']));
+    await drag(`.fp-tile[data-key="${ids['Swap A']}"]`, `.fp-tile[data-key="${ids['Swap B']}"]`);
+    await expect.poll(async () => (await data(ids['Swap A'])).date).toBe(before[1]);
+    await expect.poll(async () => (await data(ids['Swap B'])).date).toBe(before[0]);
+    await expect.poll(async () => (await order()).indexOf(ids['Swap A']) < (await order()).indexOf(ids['Swap B'])).toBe(true);
+    // the published post can't be dragged
+    expect(await page.getAttribute(`.fp-tile[data-key="${ids['Founder story']}"]`, 'draggable')).toBe('false');
   });
-  it('changing a date in the feed’s plan grid updates the calendar', async () => {
-    await visit('/marketing/content', '.ev');
-    const frame = page.frameLocator('iframe[title="Instagram feed preview"]');
-    await expect.poll(() => frame.locator('#grid .t').count(), { timeout: 5000 }).toBe(3);
-    // what the plan grid's Save sends, from inside the frame
-    const day = new Date(Date.now() + 5 * 86400000).toISOString();
-    const fr = page.frames().find(f => f.url().endsWith('/feed/'))!;
-    await fr.evaluate(async ([id, d]) => {
-      await fetch('/api/feed/save', { method: 'POST', headers: { 'content-type': 'application/json', 'x-asani': '1' }, body: JSON.stringify({ updates: [{ id, date: d }] }) });
-      parent.postMessage({ type: 'asani:changed' }, location.origin);
-    }, [ids['Launch teaser'], day]);
-    const key = day.slice(0, 10);
-    if (!(await page.$(`.cal .day[data-day="${key}"]`))) await page.click('.seg button:has-text("Month")');
-    await page.waitForSelector(`.cal .day .ev[data-id="posts:${ids['Launch teaser']}"]`);
-    expect(await page.$eval(`.ev[data-id="posts:${ids['Launch teaser']}"]`, e => (e.closest('.day') as HTMLElement).dataset.day)).toBe(new Date(day).toLocaleDateString('en-CA'));
+  it('the feed shows 9 at a time, with more on request', async () => {
+    for (let n = 0; n < 8; n++) await call(env, '/records/posts', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: `Filler ${n}`, status: 'planned', date: new Date(Date.now() + (10 + n) * 86400000).toISOString(), platform: ['instagram'] }) });
+    await calendar();
+    expect(await tiles().count()).toBe(9);
+    await page.click('.fp-more');
+    expect(await tiles().count()).toBeGreaterThan(9);
   });
-  it('the pillar editor renames a pillar and the posts follow', async () => {
-    await visit('/marketing/content', '.content-split');
+  it('the list view has the same posts, sorts, filters, duplicates, marks published and deletes', async () => {
+    await visit('/marketing/content?tab=calendar', '.planner');
+    await page.click('.icon-seg button:has-text("List")');
+    await page.click('.planner-filters .seg button:has-text("All dates")');
+    await page.waitForSelector('.post-table');
+    const titles = () => page.$$eval('.post-table tbody tr td:nth-child(2) b', b => b.map(x => x.textContent));
+    expect(await titles()).toEqual(expect.arrayContaining(['Launch teaser', 'Founder story', 'Gift guide idea', 'Swap A']));
+    await page.click('.th-sort:has-text("Post")');
+    const asc = await titles();
+    expect(asc).toEqual([...asc].sort((a, b) => a!.localeCompare(b!)));
+    await page.selectOption('select[aria-label="Status filter"]', 'published');
+    expect(await titles()).toEqual(['Founder story']);
+    expect(await page.textContent('.post-table tbody')).toContain('Published');
+    await page.selectOption('select[aria-label="Status filter"]', '');
+    // duplicate
+    await page.click(`tr[data-id="${ids['Launch teaser']}"] button[aria-label="Duplicate"]`);
+    await page.waitForSelector('.drawer');
+    await page.keyboard.press('Escape');
+    await expect.poll(titles).toContain('Launch teaser (copy)');
+    // mark published: the date is recorded
+    await page.click(`tr[data-id="${ids['Swap B']}"] button[aria-label="Mark as published"]`);
+    await expect.poll(async () => (await data(ids['Swap B'])).published_at).toBeTruthy();
+    expect((await data(ids['Swap B'])).status).toBe('published');
+    // delete: archived, not erased
+    page.once('dialog', d => d.accept());
+    await page.click(`tr[data-id="${ids['Swap A']}"] button[aria-label="Delete"]`);
+    await expect.poll(async () => (await env.DB.prepare('SELECT archived FROM records WHERE id = ?').bind(ids['Swap A']).first<any>()).archived).toBe(1);
+    await expect.poll(titles).not.toContain('Swap A');
+    // the calendar view is remembered as List
+    await page.reload(); await page.waitForSelector('.post-table');
+    await page.click('.icon-seg button:has-text("Calendar")');
+    expect(errors).toEqual([]);
+  });
+  it('the feed panel folds away and stays folded', async () => {
+    await calendar();
+    await page.click('button[aria-label="Hide the feed preview"]');
+    await page.waitForSelector('.feed-panel.closed');
+    const wide = (await page.locator('.planner').boundingBox())!.width;
+    await page.reload(); await page.waitForSelector('.feed-panel.closed');
+    await page.click('button[aria-label="Show the Instagram feed preview"]');
+    await page.waitForSelector('.fp-grid');
+    expect((await page.locator('.planner').boundingBox())!.width).toBeLessThan(wide - 200);
+  });
+  it('on a small screen the feed is a panel you open', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 820, height: 1000 } });
+    await ctx.route(u => !u.href.startsWith(base), r => r.abort());
+    await ctx.addCookies([{ name: 'asani_session', value: adminCookie.split('=')[1], url: base }]);
+    const small = await ctx.newPage();
+    await small.goto(base + '/marketing/content?tab=calendar');
+    await small.waitForSelector('.feed-panel.closed');
+    expect(await small.isVisible('.fp-grid')).toBe(false);
+    await small.click('button[aria-label="Show the Instagram feed preview"]');
+    await small.waitForSelector('.fp-grid');
+    const feed = (await small.locator('.feed-panel').boundingBox())!, plan = (await small.locator('.planner').boundingBox())!;
+    expect(feed.y + feed.height).toBeLessThanOrEqual(plan.y + 1);
+    await ctx.close();
+  });
+  it('a new post shows proper names, the publication date field and lets you upload or link the creative', async () => {
+    await visit('/marketing/content?tab=calendar', '.planner');
+    await page.click('button:has-text("New post")');
+    await page.waitForSelector('.drawer');
+    expect(errors).toEqual([]);
+    const chips = await page.$$eval('.drawer .chip', c => c.map(x => x.textContent));
+    expect(chips).toEqual(expect.arrayContaining(['Instagram', 'TikTok', 'YouTube', 'Pinterest']));
+    expect(await page.locator('.drawer input[type=file][accept="image/*,video/*"]').count()).toBe(2);
+    expect(await page.textContent('.drawer')).toContain('Published on');
+    expect(await page.$$eval('.drawer select option', o => o.map(x => x.textContent))).toEqual(expect.arrayContaining(['Product', 'Behind the scenes']));
+    await page.keyboard.press('Escape');
+  });
+  it('ideas: cards and a list, and “Plan it” makes a post without typing it again', async () => {
+    const r = await call(env, '/records/ideas', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Mirror routine', hook: 'Three steps to glass skin', description: 'Morning light, bathroom mirror.', pillar: 'Education', format: 'reel', reference: 'https://example.com/r' }) });
+    const idea = ((await r.json()) as any).id;
+    await visit('/marketing/content?tab=ideas', '.idea-tile');
+    const tile = page.locator(`.idea-tile[data-id="${idea}"]`);
+    expect(await tile.textContent()).toContain('Three steps to glass skin');
+    expect(await tile.textContent()).toContain('Reel');
+    await page.click('.icon-seg button:has-text("List")');
+    await page.waitForSelector(`tr[data-id="${idea}"]`);
+    await page.click('.icon-seg button:has-text("Cards")');
+    await tile.locator('button:has-text("Plan it")').click();
+    const day = new Date(Date.now() + 8 * 86400000);
+    await page.fill('.modal input[type=date]', keyOf(day));
+    await page.click('.modal button:has-text("Add to the calendar")');
+    await page.waitForSelector('.drawer');
+    const post = await env.DB.prepare("SELECT id, data FROM records WHERE collection = 'posts' AND data LIKE ?").bind('%Mirror routine%').first<any>();
+    expect(JSON.parse(post.data)).toMatchObject({ title: 'Mirror routine', caption: 'Three steps to glass skin', format: 'reel', pillar: 'Education', status: 'planned', idea });
+    await page.keyboard.press('Escape');
+    await page.waitForSelector(`.idea-tile[data-id="${idea}"] button:has-text("Open post")`);
+    // and it's in the calendar and the feed
+    await calendar();
+    await expect.poll(() => page.locator(`.fp-tile[data-key="${post.id}"]`).count()).toBe(1);
+  });
+  it('the pillar editor lives with the ideas, and renaming a pillar moves the posts with it', async () => {
+    await visit('/marketing/content?tab=ideas', '.ideas-bar');
     await page.click('button:has-text("Content pillars")');
     await page.waitForSelector('.pillar-row');
     const row = page.locator('.pillar-row').filter({ has: page.locator('input[value="Community"]') });
     await row.locator('input[aria-label="Pillar name"]').fill('Our community');
     await page.click('.pillar-editor button:has-text("Save")');
     await page.waitForSelector('.pillar-editor', { state: 'detached' });
-    const d = JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(ids['Founder story']).first<{ data: string }>())!.data);
-    expect(d.pillar).toBe('Our community');
-    await page.waitForSelector('.idea-head:has-text("Our community")');
+    expect((await data(ids['Founder story'])).pillar).toBe('Our community');
     expect(errors).toEqual([]);
+  });
+  it('reporting asks for Instagram rather than showing made-up numbers', async () => {
+    await visit('/marketing/content?tab=reporting', '.connect-card');
+    expect(await page.$('.report-stats')).toBeNull();
+  });
+  it('with Instagram connected: real numbers, unavailable ones labelled, and a branded PDF report', async () => {
+    // a synced account, as the sync leaves it (no calls to Instagram from the browser test)
+    const { ensureTables } = await import('../functions/_lib/instagram');
+    await ensureTables(env);
+    const day = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+    await env.DB.prepare("INSERT INTO app_settings (key, value) VALUES ('instagram_account', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify({
+      user_id: '1', username: 'asanibeauty', name: 'Aṣani', picture: null, account_type: 'BUSINESS', followers: 1240, follows: 200, media_count: 2,
+      connected_at: new Date(Date.now() - 40 * 86400000).toISOString(), connected_by: 'x', token_expires_at: new Date(Date.now() + 50 * 86400000).toISOString(), unsupported: ['website_clicks'], unsupported_checked_at: new Date().toISOString() })).run();
+    await env.DB.prepare("INSERT INTO integration_status (provider, last_sync) VALUES ('instagram', ?) ON CONFLICT(provider) DO UPDATE SET last_sync = excluded.last_sync, last_error = NULL").bind(new Date().toISOString()).run();
+    for (let n = 0; n <= 35; n++) await env.DB.prepare('INSERT OR REPLACE INTO ig_daily (day, followers, metrics, updated_at) VALUES (?,?,?,?)')
+      .bind(day(n), 1240 - n * 2, JSON.stringify({ reach: 300 + n, views: 800, likes: 40, comments: 5, shares: 3, saves: 7, accounts_engaged: 30, profile_views: 20, _done: 1 }), new Date().toISOString()).run();
+    await env.DB.prepare('INSERT OR REPLACE INTO ig_media (id, post_id, caption, media_type, product_type, media_url, permalink, timestamp, like_count, comments_count, insights, insights_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .bind('m9', ids['Founder story'], 'Founder story', 'VIDEO', 'REELS', null, 'https://www.instagram.com/reel/x/', new Date(Date.now() - 86400000).toISOString(), 80, 8, JSON.stringify({ reach: 900, total_interactions: 120 }), new Date().toISOString(), new Date().toISOString()).run();
+
+    await visit('/marketing/content', '.metric-row');
+    await page.waitForSelector('.conn-chip:has-text("@asanibeauty")');
+    expect(await page.textContent('.metric-row')).toContain('1,240');
+    expect(await page.textContent('.stat-list')).toContain('Not available');
+    expect(await page.locator('.ov-split svg[aria-label="Followers by day"]').count()).toBe(1);
+
+    await visit('/marketing/content?tab=reporting', '.report-stats');
+    expect(await page.textContent('.report-stats')).toContain('Accounts reached');
+    expect(await page.textContent('.best')).toContain('Founder story');
+    await page.click('.report-bar .seg button:has-text("7 days")');
+    await page.waitForSelector('.report-stats');
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.click('button:has-text("Generate report")')]);
+    expect(download.suggestedFilename()).toMatch(/^asani-instagram-report-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.pdf$/);
+    const bytes = readFileSync((await download.path())!);
+    expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(bytes.length).toBeGreaterThan(3000);
+    expect(errors).toEqual([]);
+    // the full feed preview widget still opens on its own
+    await visit('/feed/', '#grid .t');
   });
 });

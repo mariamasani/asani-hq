@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
 import { api, ago, bumpLogo, download, fmtDate, rememberTheme, toCsv, useApi, useSession } from '../lib';
 import { DEFAULT_THEME, THEME_COLOURS, isHex } from '../../shared/theme';
@@ -250,13 +251,31 @@ const HOWTO: Record<string, string[]> = {
   klaviyo: ['In Klaviyo, go to Settings > API keys > Create private API key.', 'Give it read access to Campaigns, Flows and Metrics, then paste it below.'],
   google: ['In console.cloud.google.com, create a project, turn on the Google Calendar API and set up the OAuth consent screen (Internal if you use Google Workspace).',
     'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile.'],
+  instagram: ['Your Instagram account needs to be a Business or Creator account (Instagram app > Settings > Account type and tools).',
+    'In developers.facebook.com, create an app (use case: “Manage messaging & content on Instagram”), then open Instagram > API setup with Instagram login.',
+    'Under “Set up Instagram business login”, add the redirect address shown below. While the app is in development, add your account under App roles > Roles > Instagram testers and accept the invite in Instagram.',
+    'Paste the Instagram app ID and secret below and save, then press Connect Instagram and sign in. Aṣani HQ only asks to read the profile and insights: it can’t post or schedule anything.'],
+};
+const IG_MESSAGES: Record<string, [boolean, string]> = {
+  connected: [true, 'Instagram is connected. The first sync is running; numbers appear in Content Studio in a minute.'],
+  failed: [false, 'Instagram didn’t accept the sign-in. Check the app ID, secret and redirect address, then try again.'],
+  expired: [false, 'That sign-in took too long. Press Connect Instagram again.'],
+  cancelled: [false, 'Instagram sign-in was cancelled.'],
+  forbidden: [false, 'Only a Super Admin can connect Instagram.'],
+  keys: [false, 'Save the Instagram app ID and secret first.'],
 };
 function Integrations() {
   const list = useApi<any[]>('/admin/integrations');
   const { me } = useSession();
   const keys = useApi<any>(me.perms.superAdmin ? '/admin/integrations/keys' : null);
   const [editing, setEditing] = useState<string | null>(null);
-  const [msg, setMsg] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [params] = useSearchParams();
+  const igMsg = IG_MESSAGES[params.get('instagram') || ''];
+  const [msg, setMsg] = useState<Record<string, { ok: boolean; message: string }>>(() => igMsg ? { instagram: { ok: igMsg[0], message: igMsg[1] } } : {});
+  const igDisconnect = async () => {
+    if (!confirm('Disconnect the Instagram account? The history already synced is kept.')) return;
+    await api('/instagram/disconnect', { method: 'POST' }); list.reload();
+  };
   const test = async (k: string) => { setMsg(m => ({ ...m, [k]: { ok: true, message: 'Testing…' } })); const r = await api(`/admin/integrations/${k}/test`, { method: 'POST' }); setMsg(m => ({ ...m, [k]: r })); list.reload(); };
   const saved = async (k: string) => { setEditing(null); keys.reload(); await list.reload(); test(k); };
   return <div className="stack" style={{ gap: 14 }}>
@@ -270,12 +289,14 @@ function Integrations() {
           <div className="tiny muted">{i.linkOnly ? 'Paste Drive links anywhere in Aṣani HQ; Docs, Sheets, Slides, files and folders preview inline.' : !i.configured ? 'Not connected' : [i.detail, i.last_sync ? `Last sync ${ago(i.last_sync)}` : 'Not synced yet'].filter(Boolean).join(' · ')}</div>
           {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
           {msg[i.key] && <div className={'tiny ' + (msg[i.key].ok ? 'up' : 'down')}>{msg[i.key].message}</div>}</div>
-        {i.linkOnly ? <span className="badge blue">Links</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
-        {!i.linkOnly && i.configured && <button className="btn ghost sm" onClick={() => test(i.key)}>Test</button>}
+        {i.linkOnly ? <span className="badge blue">Links</span> : i.key === 'instagram' && i.configured && !i.connected ? <span className="badge gold">Keys saved</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
+        {!i.linkOnly && i.configured && (i.key !== 'instagram' || i.connected) && <button className="btn ghost sm" onClick={() => test(i.key)}>{i.key === 'instagram' ? 'Sync now' : 'Test'}</button>}
+        {i.key === 'instagram' && i.configured && me.perms.superAdmin && <a className={'btn sm' + (i.connected ? ' ghost' : '')} href="/api/instagram/connect">{i.connected ? 'Reconnect' : 'Connect Instagram'}</a>}
+        {i.key === 'instagram' && i.connected && me.perms.superAdmin && <button className="btn ghost sm" onClick={igDisconnect}>Disconnect</button>}
         {!i.linkOnly && keys.data?.providers?.[i.key] && <button className={'btn sm' + (i.configured ? ' ghost' : '')} onClick={() => setEditing(editing === i.key ? null : i.key)}>
           {editing === i.key ? 'Close' : i.configured ? 'Edit keys' : 'Connect'}</button>}
       </div>
-      {editing === i.key && keys.data && <KeyForm provider={i.key} name={i.name} fields={keys.data.providers[i.key]} redirect={keys.data.googleRedirect} onSaved={() => saved(i.key)} />}
+      {editing === i.key && keys.data && <KeyForm provider={i.key} name={i.name} fields={keys.data.providers[i.key]} redirect={i.key === 'instagram' ? keys.data.instagramRedirect : keys.data.googleRedirect} onSaved={() => saved(i.key)} />}
     </div>)}</div>
   </div>;
 }
@@ -295,7 +316,7 @@ function KeyForm({ provider, name, fields, redirect, onSaved }: { provider: stri
   };
   return <div className="key-form" data-provider={provider}>
     <ol className="small soft">{HOWTO[provider]?.map((s, n) => <li key={n}>{s}</li>)}</ol>
-    {provider === 'google' && <div className="field">Redirect address to give Google<div className="row nowrap"><input className="input" readOnly value={redirect} onFocus={e => e.target.select()} />
+    {(provider === 'google' || provider === 'instagram') && <div className="field">Redirect address to give {provider === 'google' ? 'Google' : 'Meta'}<div className="row nowrap"><input className="input" readOnly value={redirect} onFocus={e => e.target.select()} />
       <button type="button" className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(redirect); toast('Copied'); }}>Copy</button></div></div>}
     <div className="form-grid">{fields.map(f => <label key={f.key} className="field">{f.label}{f.required && ' *'}
       <input className="input" type={f.secret ? 'password' : 'text'} autoComplete="off" spellCheck={false} value={vals[f.key] || ''}
@@ -432,8 +453,8 @@ function ThemeExample({ k }: { k: string }) {
   const box = (children: React.ReactNode, style: React.CSSProperties = {}) => <div className="theme-example" data-example={k} style={style}>{children}</div>;
   switch (k) {
     case 'cream': return box(<span className="tiny soft">Page</span>, { background: 'var(--cream)', border: '1px solid var(--line)' });
-    case 'blush': return box(<div className="card" style={{ padding: '6px 10px', borderRadius: 10 }}><span className="tiny">Glow</span></div>,
-      { background: 'radial-gradient(circle at 30% 30%, var(--blush), transparent 75%), var(--cream)' });
+    case 'blush': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge pink">Idea</span><span className="tiny soft">Labels, sign-in art</span></div>,
+      { background: 'rgba(255,255,255,.6)' });
     case 'blush-100': return box(<div style={{ width: '100%' }}><div className="tiny" style={{ padding: '5px 8px', borderRadius: 8, background: 'var(--blush-100)', fontWeight: 600 }}>Selected menu</div>
       <div className="tiny muted" style={{ padding: '4px 8px' }}>Other page</div></div>, { background: 'rgba(255,255,255,.6)' });
     case 'gold': return box(<div className="row nowrap" style={{ gap: 8 }}><span className="cal" style={{ display: 'contents' }}><span className="day today" style={{ minHeight: 0, padding: 0, border: 0, background: 'none' }}><span className="n">15</span></span></span>
@@ -451,10 +472,10 @@ function ThemeExample({ k }: { k: string }) {
 function ThemePreview() {
   const [seg, setSeg] = useState('two');
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  return <div className="tp glow-bg">
+  return <div className="tp">
     <div className="tp-side"><div className="logo">Aṣani</div><span>Overview</span><span className="on">Brand &amp; Marketing</span><span>Commerce</span><span>Products</span><span>Planner</span></div>
     <div className="tp-main">
-      <div className="row nowrap"><h1>Social content</h1><span className="spacer" /><button className="btn sm" tabIndex={-1}>{I.plus} New post</button></div>
+      <div className="row nowrap"><h1>Content Studio</h1><span className="spacer" /><button className="btn sm" tabIndex={-1}>{I.plus} New post</button></div>
       <div className="seg" style={{ alignSelf: 'flex-start' }}>{[['week', 'This week'], ['two', 'Next 2 weeks'], ['month', 'Month']].map(([k, l]) =>
         <button key={k} className={seg === k ? 'on' : ''} onClick={() => setSeg(k)}>{l}</button>)}</div>
       <div className="notice tiny">Shopify isn’t connected. Real numbers appear once it is.</div>

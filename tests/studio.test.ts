@@ -1,0 +1,192 @@
+// Content Studio: the shared planner logic, the new idea and post fields, publication dates and turning ideas into posts.
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { COLLECTION_MAP } from '../shared/collections';
+import {
+  DATE_RANGES, change, duplicateOf, feedTiles, filterPosts, periodBounds, postItems, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf,
+} from '../src/studio';
+import { changeText, pdfText } from '../src/report-pdf';
+import { rangeFor } from '../src/calendar';
+import type { Env } from '../functions/_lib/core';
+import { call, makeUser, startEnv } from './helpers';
+
+const pillars = [{ name: 'Product', colour: '#c98b6b' }, { name: 'Education', colour: '#8a9a7b' }];
+const DRIVE = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view';
+const rows = [
+  { id: 'a', title: 'Launch', date: '2026-12-18T18:00:00Z', status: 'planned', format: 'reel', pillar: 'product', image: DRIVE, platform: ['instagram'] },
+  { id: 'b', title: 'Behind', date: '2026-12-10T18:00:00Z', published_at: '2026-12-11T09:00:00Z', status: 'published', format: 'static', pillar: 'Education' },
+  { id: 'c', title: 'Gift guide', status: 'idea', pillar: 'Product' },
+  { id: 'd', title: 'Countdown', date: '2026-12-20T18:00:00Z', status: 'scheduled', format: 'story' },
+  { id: 'e', title: 'Pinterest only', date: '2026-12-21T18:00:00Z', status: 'planned', platform: ['pinterest'] },
+];
+
+describe('one set of posts for the calendar, list and feed', () => {
+  it('a published post sits on the day it went out; others on their planned date', () => {
+    expect(postWhen(rows[1])).toBe('2026-12-11T09:00:00Z');
+    expect(postWhen(rows[0])).toBe('2026-12-18T18:00:00Z');
+    expect(postWhen(rows[2])).toBeNull();
+  });
+  it('calendar cards carry a thumbnail, the format and a status colour; published ones stay put', () => {
+    const items = postItems(rows, pillars);
+    expect(items.map(i => i.id)).toEqual(['a', 'b', 'd', 'e']);
+    expect(items[0]).toMatchObject({ card: true, sub: 'Reel', tone: 'pink', colour: '#c98b6b', locked: false, thumb: '/t/1AbCdEfGhIjKlMnOpQrStUvWxYz?w=240' });
+    expect(items[1]).toMatchObject({ locked: true, tone: 'good', start: '2026-12-11T09:00:00Z' });
+    expect(toneOf('scheduled')).toBe('blue');
+    expect(toneOf('idea')).toBe('');
+  });
+  it('a matched Instagram post gives the card its real picture when the plan has none', () => {
+    const items = postItems([rows[1]], pillars, new Map([['b', { image: 'https://cdn.example/ig.jpg' }]]));
+    expect(items[0].thumb).toBe('https://cdn.example/ig.jpg');
+  });
+  it('thumbnails: Drive through our route, pictures as they are, videos get an icon instead', () => {
+    expect(thumbUrl(DRIVE, 100)).toBe('/t/1AbCdEfGhIjKlMnOpQrStUvWxYz?w=100');
+    expect(thumbUrl('/api/files/f1/cover.png')).toBe('/api/files/f1/cover.png');
+    expect(thumbUrl('/api/files/f1/clip.mp4')).toBeNull();
+    expect(thumbUrl(null)).toBeNull();
+  });
+  it('filters by status, format and the dates on show', () => {
+    const from = new Date('2026-12-14T00:00:00'), to = new Date('2026-12-21T00:00:00');
+    const f = (p: any) => filterPosts(rows, { status: '', format: '', range: 'thisweek', ...p }, from, to, true).map(r => r.id);
+    expect(f({})).toEqual(['a', 'd']);
+    expect(f({ status: 'scheduled' })).toEqual(['d']);
+    expect(f({ format: 'reel' })).toEqual(['a']);
+    expect(f({ range: 'all' })).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(DATE_RANGES.map(r => r.key)).toEqual(['thisweek', 'twoweeks', 'month', 'all']);
+  });
+  it('sorts the list by date, title or status, either way', () => {
+    expect(sortPosts(rows, 'date', 1).map(r => r.id)).toEqual(['b', 'a', 'd', 'e', 'c']);
+    expect(sortPosts(rows, 'title', -1).map(r => r.id)[0]).toBe('e');
+    expect(sortPosts(rows, 'status', 1).map(r => r.status)).toEqual(['idea', 'planned', 'planned', 'scheduled', 'published']);
+  });
+  it('duplicating keeps the plan but not the publication', () => {
+    const copy = duplicateOf({ ...rows[1], permalink: 'https://instagram.com/p/x', idea: 'idea_1', pinned: true, _created_by: 'u', id: 'b' });
+    expect(copy).toMatchObject({ title: 'Behind (copy)', status: 'planned', format: 'static', pillar: 'Education' });
+    for (const k of ['id', 'published_at', 'permalink', 'idea', 'pinned', '_created_by']) expect(copy).not.toHaveProperty(k);
+  });
+  it('the feed: newest first, Instagram posts only, no stories, and real posts not in the plan are added', () => {
+    const media = [
+      { id: 'm1', post_id: 'b', timestamp: '2026-12-11T09:00:00Z', image: 'https://cdn/1.jpg', media_type: 'IMAGE' },
+      { id: 'm2', post_id: null, timestamp: '2026-11-30T09:00:00Z', image: 'https://cdn/2.jpg', media_type: 'CAROUSEL_ALBUM', caption: 'Old favourite\nmore' },
+      { id: 'm3', post_id: null, timestamp: '2026-12-01T09:00:00Z', product_type: 'STORY' },
+    ];
+    const t = feedTiles(rows, media);
+    expect(t.map(x => x.key)).toEqual(['a', 'b', 'ig:m2']);
+    expect(t.map(x => x.state)).toEqual(['planned', 'published', 'published']);
+    expect(t[1].image).toBe('https://cdn/1.jpg');
+    expect(t[2]).toMatchObject({ movable: false, format: 'carousel', title: 'Old favourite', post: null });
+    expect(t[0].movable).toBe(true);
+    expect(feedTiles([{ ...rows[1], pinned: true }, rows[0]]).map(x => x.key)).toEqual(['b', 'a']);
+  });
+  it('rearranging the feed swaps two planned posts’ dates, never a published one', () => {
+    expect(swapDates(rows, 'a', 'e')).toEqual([{ id: 'a', date: rows[4].date }, { id: 'e', date: rows[0].date }]);
+    expect(swapDates(rows, 'a', 'b')).toBeNull();
+    expect(swapDates(rows, 'a', 'c')).toBeNull();
+    expect(swapDates(rows, 'a', 'a')).toBeNull();
+  });
+  it('comparisons are only shown when there is something to compare with', () => {
+    expect(change(120, 100)).toBeCloseTo(.2);
+    expect(change(5, 0)).toBeNull();
+    expect(change(null, 3)).toBeNull();
+  });
+  it('report periods are whole days ending yesterday, or calendar months', () => {
+    const today = new Date(2026, 11, 16);
+    expect(periodBounds('7', today)).toEqual({ from: '2026-12-09', to: '2026-12-15' });
+    expect(periodBounds('30', today)).toEqual({ from: '2026-11-16', to: '2026-12-15' });
+    expect(periodBounds('this_month', today)).toEqual({ from: '2026-12-01', to: '2026-12-15' });
+    expect(periodBounds('last_month', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
+  });
+  it('the calendar runs Monday to Sunday', () => {
+    expect(rangeFor('month', new Date(2026, 11, 16)).from.getDay()).toBe(1);
+    expect(rangeFor('thisweek', new Date(2026, 11, 16)).from.getDay()).toBe(1);
+  });
+});
+
+describe('Content Studio pages', () => {
+  const page = readFileSync('src/pages/ContentStudio.tsx', 'utf8');
+  it('has four tabs, Overview first, and no separate Grid tab', () => {
+    expect(studioTab(null)).toBe('overview');
+    expect(studioTab('grid')).toBe('overview');
+    expect(studioTab('reporting')).toBe('reporting');
+    expect(readFileSync('src/studio.ts', 'utf8')).toMatch(/\{ key: 'overview', label: 'Overview' \}, \{ key: 'calendar', label: 'Calendar' \}, \{ key: 'ideas', label: 'Ideas' \}, \{ key: 'reporting', label: 'Reporting' \}/);
+  });
+  it('the feed preview is part of the calendar page, beside the planner', () => {
+    expect(page).toMatch(/<div className=\{'studio-split'[\s\S]*<section className="card planner">[\s\S]*<FeedPanel/);
+    expect(page).not.toContain('<iframe');
+  });
+  it('never offers publishing or scheduling to Instagram', () => {
+    const all = page + readFileSync('functions/_lib/instagram.ts', 'utf8') + readFileSync('src/studio.ts', 'utf8');
+    expect(all).not.toMatch(/content_publish|media_publish|\/media\?[^'"]*image_url|publish to instagram/i);
+    expect(readFileSync('functions/_lib/instagram.ts', 'utf8')).toContain("IG_SCOPES = 'instagram_business_basic,instagram_business_manage_insights'");
+  });
+  it('the PDF only has letters its font can draw', () => {
+    expect(pdfText('Aṣani “glow” — 💄 launch')).toBe('Asani "glow" - launch');
+    expect(changeText(110, 100)).toBe('+10% vs previous period');
+    expect(changeText(90, 0)).toBe('');
+  });
+  it('no gradients anywhere in the app’s styles or charts', () => {
+    expect(readFileSync('src/styles.css', 'utf8')).not.toMatch(/gradient\(/);
+    expect(readFileSync('src/ui.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
+    expect(page).not.toMatch(/gradient/i);
+  });
+});
+
+describe('ideas and posts: new fields, publication dates, ideas into posts', () => {
+  let env: Env, dispose: () => Promise<void>, admin: { id: string; cookie: string };
+  beforeAll(async () => { ({ env, dispose } = await startEnv()); admin = await makeUser(env, 'super_admin'); });
+  afterAll(async () => { await dispose?.(); });
+  const json = (path: string, method = 'GET', body?: any) => call(env, path, { method, cookie: admin.cookie, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async r => ({ status: r.status, body: await r.json() as any }));
+  const stored = async (id: string) => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(id).first<{ data: string }>())!.data);
+
+  it('ideas hold a description, hook, reference image and URL, pillar, suggested format and notes', () => {
+    const keys = COLLECTION_MAP.ideas.fields.map(f => f.key);
+    for (const k of ['title', 'description', 'hook', 'image', 'reference', 'pillar', 'format', 'notes']) expect(keys).toContain(k);
+    expect(COLLECTION_MAP.ideas.fields.find(f => f.key === 'image')!.type).toBe('media');
+    expect(COLLECTION_MAP.posts.fields.find(f => f.key === 'published_at')!.type).toBe('datetime');
+  });
+  it('marking a post Published records when it went out: its planned time if that has passed', async () => {
+    const past = new Date(Date.now() - 2 * 86400000).toISOString();
+    const r = await json('/records/posts', 'POST', { title: 'Went out', date: past, status: 'published' });
+    expect((await stored(r.body.id)).published_at).toBe(past);
+  });
+  it('…or now, if it was planned for later', async () => {
+    const r = await json('/records/posts', 'POST', { title: 'Early', date: new Date(Date.now() + 5 * 86400000).toISOString(), status: 'planned' });
+    expect((await stored(r.body.id)).published_at).toBeUndefined();
+    const t = Date.now();
+    await json(`/records/posts/${r.body.id}`, 'PATCH', { status: 'published' });
+    expect(Math.abs(new Date((await stored(r.body.id)).published_at).getTime() - t)).toBeLessThan(60000);
+  });
+  it('a date typed in by hand is kept, and saving again doesn’t move it', async () => {
+    const r = await json('/records/posts', 'POST', { title: 'Manual', status: 'published', published_at: '2026-10-01T10:00:00.000Z' });
+    expect((await stored(r.body.id)).published_at).toBe('2026-10-01T10:00:00.000Z');
+    await json(`/records/posts/${r.body.id}`, 'PATCH', { caption: 'Edited later' });
+    expect((await stored(r.body.id)).published_at).toBe('2026-10-01T10:00:00.000Z');
+  });
+  it('an idea becomes a planned post with everything carried across, and the idea stays', async () => {
+    const idea = await json('/records/ideas', 'POST', {
+      title: 'Glass skin routine', description: 'Three steps, morning light.', hook: 'Your skin, but glassier', image: '/api/files/f1/ref.png',
+      reference: 'https://example.com/ref', pillar: 'Education', format: 'reel', notes: 'Use the new serum.', platform: ['instagram', 'tiktok'],
+    });
+    const when = new Date(Date.now() + 3 * 86400000).toISOString();
+    const conv = await json(`/records/ideas/${idea.body.id}/convert`, 'POST', { date: when });
+    expect(conv.status).toBe(200);
+    const post = await stored(conv.body.id);
+    expect(post).toMatchObject({ title: 'Glass skin routine', status: 'planned', format: 'reel', pillar: 'Education', image: '/api/files/f1/ref.png',
+      caption: 'Your skin, but glassier', idea: idea.body.id, date: when, platform: ['instagram', 'tiktok'] });
+    expect(post.brief).toContain('Three steps, morning light.');
+    expect(post.brief).toContain('Use the new serum.');
+    expect(post.brief).toContain('https://example.com/ref');
+    const kept = await env.DB.prepare('SELECT archived, data FROM records WHERE id = ?').bind(idea.body.id).first<any>();
+    expect(kept.archived).toBe(0);
+    expect(JSON.parse(kept.data)).toMatchObject({ title: 'Glass skin routine', hook: 'Your skin, but glassier', status: 'scheduled' });
+  });
+  it('an idea with no date becomes an unscheduled post', async () => {
+    const idea = await json('/records/ideas', 'POST', { title: 'Someday' });
+    const conv = await json(`/records/ideas/${idea.body.id}/convert`, 'POST', {});
+    expect(await stored(conv.body.id)).toMatchObject({ title: 'Someday', status: 'idea', platform: ['instagram'] });
+  });
+  it('deleting a post from the list archives it rather than erasing it', async () => {
+    const r = await json('/records/posts', 'POST', { title: 'To bin' });
+    await json(`/records/posts/${r.body.id}`, 'DELETE');
+    expect((await env.DB.prepare('SELECT archived FROM records WHERE id = ?').bind(r.body.id).first<any>()).archived).toBe(1);
+  });
+});

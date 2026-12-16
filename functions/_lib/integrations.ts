@@ -374,5 +374,13 @@ export async function testIntegration(env: Env, provider: string, userId: string
     await markSync(env, 'drive', m);
     throw new Error(/not valid/i.test(m) ? 'Google says that API key is not valid.' : /has not been used|disabled/i.test(m) ? 'Turn on the Google Drive API for this key in console.cloud.google.com.' : m);
   }
+  if (provider === 'instagram') {
+    const { igConfigured, getAccount, sync } = await import('./instagram');
+    if (!igConfigured(env)) throw new Error('The Instagram app ID and secret are not set.');
+    if (!(await getAccount(env))) throw new Error('The keys are saved. Now press Connect Instagram and sign in with the business account.');
+    const r = await sync(env);
+    if (!r.ok) throw new Error(r.message);
+    return r.message;
+  }
   throw new Error('Unknown integration');
 }

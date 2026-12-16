@@ -6,7 +6,7 @@ export type FieldType =
   | 'select' | 'multiselect' | 'url' | 'user' | 'team' | 'relation' | 'relations' | 'checkbox'
   | 'file' | 'category' | 'image'
   | 'media'                    // upload an image or video, or paste a Drive / web link (previews inline)
-  | 'pillar';                  // a content pillar, from the list edited in Brand & Marketing › Social content
+  | 'pillar';                  // a content pillar, from the list edited in Brand & Marketing › Content Studio › Ideas
 
 export interface Field {
   key: string;
@@ -47,6 +47,7 @@ export const SECTIONS: { key: SectionKey; label: string; path: string }[] = [
 
 export const TASK_STATUS = ['not started', 'in progress', 'awaiting approval', 'completed'];
 export const POST_STATUS = ['idea', 'planned', 'in progress', 'awaiting approval', 'scheduled', 'published'];
+export const POST_FORMATS = ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'];
 export const DEV_STAGES = ['concept', 'manufacturer discussions', 'samples requested', 'samples received', 'feedback + revisions',
   'sample approved', 'packaging approved', 'production', 'quality control', 'delivered', 'live', 'discontinued'];
 export const COMPLIANCE_TYPES = ['CPSR', 'PIF', 'SCPN record', 'INCI list', 'Fragrance allergen declaration', 'Product specification',
@@ -87,7 +88,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'date', label: 'Scheduled date', type: 'datetime' },
       { key: 'status', label: 'Status', type: 'select', options: POST_STATUS },
       { key: 'platform', label: 'Platform', type: 'multiselect', options: PLATFORMS },
-      { key: 'format', label: 'Content format', type: 'select', options: ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'] },
+      { key: 'format', label: 'Content format', type: 'select', options: POST_FORMATS },
       { key: 'pillar', label: 'Content pillar', type: 'pillar' },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
       { key: 'image', label: 'Cover for the grid', type: 'media', help: 'Upload the image or video, or paste a Drive link. Shown in the Instagram feed preview.' },
@@ -95,6 +96,9 @@ export const COLLECTIONS: Collection[] = [
       { key: 'owner', label: 'Owner', type: 'user' },
       { key: 'caption', label: 'Caption', type: 'longtext', wide: true },
       { key: 'pinned', label: 'Pinned to the top of the grid', type: 'checkbox' },
+      { key: 'permalink', label: 'Instagram link', type: 'url', help: 'Optional. Paste the post’s Instagram link so its insights are matched to it; otherwise a single Instagram post on the same day is matched automatically.' },
+      { key: 'published_at', label: 'Published on', type: 'datetime', help: 'When it actually went live. Filled in for you when you mark it Published; change it if it went out at a different time.' },
+      { key: 'brief', label: 'Brief', type: 'longtext', wide: true, help: 'The idea behind the post: description, notes and references.' },
       { key: 'idea', label: 'From idea', type: 'relation', relation: 'ideas', system: true },
     ],
     listFields: ['date', 'title', 'platform', 'format', 'status'],
@@ -102,15 +106,19 @@ export const COLLECTIONS: Collection[] = [
   {
     key: 'ideas', section: 'marketing', label: 'Ideas library', singular: 'idea', titleField: 'title', statusField: 'status',
     fields: [
-      { key: 'title', label: 'Idea', type: 'text', required: true },
+      { key: 'title', label: 'Idea title', type: 'text', required: true },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+      { key: 'hook', label: 'Hook', type: 'text', wide: true, placeholder: 'The first line people read or hear' },
+      { key: 'image', label: 'Reference image', type: 'media', help: 'Upload an image or paste a Drive link.' },
+      { key: 'reference', label: 'Reference URL', type: 'url' },
+      { key: 'pillar', label: 'Content pillar', type: 'pillar' },
+      { key: 'format', label: 'Suggested format', type: 'select', options: POST_FORMATS },
       { key: 'type', label: 'Type', type: 'select', options: ['content idea', 'hook', 'campaign concept', 'creative reference', 'ugc idea', 'trend'] },
       { key: 'status', label: 'Status', type: 'select', options: ['new', 'love it', 'scheduled', 'parked'] },
       { key: 'platform', label: 'Platform', type: 'multiselect', options: PLATFORMS },
-      { key: 'pillar', label: 'Content pillar', type: 'pillar' },
-      { key: 'reference', label: 'Reference link', type: 'url' },
       { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
     ],
-    listFields: ['title', 'type', 'status', 'pillar'],
+    listFields: ['title', 'pillar', 'format', 'status'],
   },
   {
     key: 'campaigns', section: 'marketing', label: 'Campaigns', singular: 'campaign', titleField: 'name',

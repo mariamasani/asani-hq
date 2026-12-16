@@ -43,8 +43,11 @@ describe('section pages and addresses', () => {
   });
   it('old ?tab= links and the old Instagram grid go to the new addresses', () => {
     expect(redirectFor('commerce', undefined, 'inventory')).toBe('/commerce/inventory');
-    expect(redirectFor('marketing', undefined, 'grid')).toBe('/marketing/content');
-    expect(redirectFor('marketing', 'grid', null)).toBe('/marketing/content');
+    expect(redirectFor('marketing', undefined, 'grid')).toBe('/marketing/content?tab=calendar');
+    expect(redirectFor('marketing', 'grid', null)).toBe('/marketing/content?tab=calendar');
+    expect(redirectFor('marketing', 'ideas', null)).toBe('/marketing/content?tab=ideas');
+    expect(redirectFor('marketing', undefined, 'ideas')).toBe('/marketing/content?tab=ideas');
+    expect(redirectFor('marketing', 'content', 'calendar')).toBeNull();
     expect(redirectFor('marketing', 'nonsense', null)).toBe('/marketing');
     expect(redirectFor('marketing', undefined, 'nonsense')).toBe('/marketing');
     expect(redirectFor('marketing', 'content', null)).toBeNull();
@@ -114,8 +117,6 @@ describe('brand colours', () => {
   it('the page sits on the cream, and the brand colours show around the app', () => {
     expect(v('bg')).toBe('var(--cream)');
     expect(css).toContain('.nav a.active { background: var(--blush-100);');
-    expect(css).toContain('.kpi, .overview-card { background: linear-gradient(150deg, color-mix(in srgb, var(--accent, var(--gold)) 22%, transparent), transparent 60%), var(--glass); }');
-    expect(css).toContain('--accent: var(--powder);');
-    expect(css).toContain('--accent: var(--blush);');
+    expect(css).not.toMatch(/gradient\(/);
   });
 });

@@ -15,6 +15,9 @@ export interface Env {
   KLAVIYO_PRIVATE_KEY?: string;
   KLAVIYO_REVISION?: string;
   GOOGLE_API_KEY?: string;           // Drive media in the feed preview (Settings > Integrations)
+  INSTAGRAM_APP_ID?: string;         // Instagram API with Instagram Login (read-only: profile + insights)
+  INSTAGRAM_APP_SECRET?: string;
+  IG_API_VERSION?: string;
 }
 
 export interface User {

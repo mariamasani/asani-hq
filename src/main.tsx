@@ -165,7 +165,13 @@ function SubNav({ section, pages }: { section: string; pages: SubPage[] }) {
 function SectionRoute({ section, children }: { section: string; children: ReactNode }) {
   const { sub } = useParams(); const loc = useLocation();
   const to = redirectFor(section, sub, new URLSearchParams(loc.search).get('tab'));
-  if (to) { const q = new URLSearchParams(loc.search); q.delete('tab'); const qs = q.toString(); return <Navigate to={to + (qs ? '?' + qs : '')} replace />; }
+  if (to) {
+    const q = new URLSearchParams(loc.search); q.delete('tab');
+    const [path, keep] = to.split('?');
+    for (const [k, v] of new URLSearchParams(keep || '')) q.set(k, v);
+    const qs = q.toString();
+    return <Navigate to={path + (qs ? '?' + qs : '')} replace />;
+  }
   return <Guard section={section}>{children}</Guard>;
 }
 

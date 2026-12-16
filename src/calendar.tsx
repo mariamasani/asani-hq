@@ -4,7 +4,9 @@ import { api, dayKey, useApi, useSession } from './lib';
 import { I } from './ui';
 
 export interface CalItem { id: string; collection: string; source: 'hq' | 'google'; title: string; start: string; end?: string; allDay?: boolean;
-  category: string; status?: string | null; done?: boolean; link?: string | null; meet?: string | null; colour?: string }
+  category: string; status?: string | null; done?: boolean; link?: string | null; meet?: string | null; colour?: string;
+  // the content planner's cards: a thumbnail, the format underneath, a status dot; published posts stay put
+  card?: boolean; thumb?: string | null; sub?: string; tone?: string; locked?: boolean }
 // 'thisweek' and 'twoweeks' are day-cell grids like the month (used by the content calendar)
 export type View = 'day' | 'week' | 'month' | 'agenda' | 'thisweek' | 'twoweeks';
 const CELL_DAYS: Partial<Record<View, number>> = { thisweek: 7, twoweeks: 14 };
@@ -51,6 +53,13 @@ export async function moveItem(i: CalItem, day: string, hour?: number) {
 function Ev({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   const colour = useColour();
   const c = i.colour || colour(i.category);
+  if (i.card) return <span className={'ev-card' + (i.locked ? ' locked' : '') + (i.thumb ? '' : ' no-thumb')} data-id={`${i.collection}:${i.id}`} title={`${i.title}${i.status ? ' · ' + i.status : ''}`}
+    draggable={!i.locked && i.source === 'hq'} style={{ ['--pc' as any]: c }} onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify(i))}
+    onClick={e => { e.stopPropagation(); onItem(i); }}>
+    {i.thumb && <span className="ev-thumb"><img src={i.thumb} alt="" loading="lazy" referrerPolicy="no-referrer" onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} /></span>}
+    <span className="ev-body"><span className="ev-title">{i.title || 'Untitled'}</span>{i.sub && <span className="ev-sub">{i.sub}</span>}</span>
+    {i.status && <span className={'sdot ' + (i.tone || '')} aria-label={i.status} />}
+  </span>;
   return <span className={`ev ${i.source}${i.done ? ' done' : ''}`} data-id={`${i.collection}:${i.id}`} title={`${i.title} · ${sourceLabel(i.collection)}`} draggable={i.source === 'hq'}
     style={{ ['--evc' as any]: c, ['--evc-bg' as any]: c + '26' }} onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify(i))}
     onClick={e => { e.stopPropagation(); onItem(i); }}>
@@ -58,9 +67,10 @@ function Ev({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   </span>;
 }
 
-export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove, filter }: {
+export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove, filter, onMore }: {
   view: View; anchor: Date; items: CalItem[]; onItem: (i: CalItem) => void; onSlot?: (day: string, hour?: number) => void; onMoved?: () => void; filter?: (i: CalItem) => boolean;
   onMove?: (i: CalItem, day: string, hour?: number) => Promise<void>;   // replaces the default save, e.g. to update the page straight away
+  onMore?: (day: string) => void;                                         // "+3 more" in a month cell
 }) {
   const { toast } = useSession();
   const list = useMemo(() => items.filter(filter || (() => true)), [items, filter]);
@@ -84,8 +94,9 @@ export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove,
         return <div key={k} data-day={k} className={'day' + (d.getMonth() !== anchor.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (over === k ? ' drop' : '')}
           onDragOver={e => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver(null)} onDrop={e => drop(e, k)} onDoubleClick={() => onSlot?.(k)}>
           <div className="n">{d.getDate()}</div>
-          {its.slice(0, 4).map(i => <Ev key={i.collection + i.id} i={i} onItem={onItem} />)}
-          {its.length > 4 && <span className="tiny muted">+{its.length - 4} more</span>}
+          {its.slice(0, its[0]?.card ? 3 : 4).map(i => <Ev key={i.collection + i.id} i={i} onItem={onItem} />)}
+          {its.length > (its[0]?.card ? 3 : 4) && (onMore ? <button className="more-link tiny" onClick={e => { e.stopPropagation(); onMore(k); }}>+{its.length - (its[0]?.card ? 3 : 4)} more</button>
+            : <span className="tiny muted">+{its.length - (its[0]?.card ? 3 : 4)} more</span>)}
         </div>;
       })}
     </div>;

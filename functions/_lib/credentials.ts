@@ -31,6 +31,13 @@ export const PROVIDERS = {
       { key: 'GOOGLE_CLIENT_SECRET', label: 'OAuth client secret', placeholder: '', secret: true, required: true },
     ],
   },
+  instagram: {
+    name: 'Instagram',
+    fields: [
+      { key: 'INSTAGRAM_APP_ID', label: 'Instagram app ID', placeholder: 'From your Meta app › Instagram › API setup with Instagram login', secret: false, required: true },
+      { key: 'INSTAGRAM_APP_SECRET', label: 'Instagram app secret', placeholder: '', secret: true, required: true },
+    ],
+  },
 } as const;
 export type Provider = keyof typeof PROVIDERS;
 export const isProvider = (p: string): p is Provider => Object.prototype.hasOwnProperty.call(PROVIDERS, p);
@@ -79,6 +86,17 @@ export async function writeCredentials(env: Env, values: Record<string, string>)
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(env), new TextEncoder().encode(JSON.stringify(values)));
   await setSetting(env, SETTING, { iv: b64url(iv), data: b64url(data) });
+}
+
+// any other secret value kept in app_settings (the Instagram token), sealed with the same key
+export async function seal(env: Env, value: unknown) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(env), new TextEncoder().encode(JSON.stringify(value)));
+  return { iv: b64url(iv), data: b64url(data) };
+}
+export async function openSealed<T>(env: Env, s: { iv: string; data: string }): Promise<T> {
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64url(s.iv) }, await aesKey(env), fromB64url(s.data));
+  return JSON.parse(new TextDecoder().decode(plain));
 }
 
 // the environment the app runs with: Cloudflare secrets, overridden by anything saved in Settings

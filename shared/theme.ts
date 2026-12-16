@@ -4,10 +4,10 @@ export interface ThemeColour { key: string; label: string; default: string; used
 
 export const THEME_COLOURS: ThemeColour[] = [
   { key: 'cream', label: 'Background', default: '#FBF5EA', usedFor: 'The page behind everything. Glass panels let it show through.' },
-  { key: 'blush', label: 'Blush', default: '#F3C6D0', usedFor: 'The soft glow behind the page, the sign-in artwork and card highlights.' },
+  { key: 'blush', label: 'Blush', default: '#F3C6D0', usedFor: 'Soft status labels, pillar colours and the sign-in artwork.' },
   { key: 'blush-100', label: 'Light blush', default: '#F9E6EA', usedFor: 'The selected menu item, the switch on segmented buttons and avatars.' },
   { key: 'gold', label: 'Gold', default: '#C6A266', usedFor: 'Highlights: the selected tab, today in the calendar, notification counts and links.' },
-  { key: 'powder', label: 'Powder blue', default: '#9BBFE2', usedFor: 'The blue glow behind the page, focus rings, progress bars and card highlights.' },
+  { key: 'powder', label: 'Powder blue', default: '#9BBFE2', usedFor: 'Focus rings, progress bars and scheduled labels.' },
   { key: 'powder-100', label: 'Light blue', default: '#E5EFFA', usedFor: 'Notices, hovered rows and places you can drop things.' },
   { key: 'ink', label: 'Text and buttons', default: '#2B3245', usedFor: 'Main text, main buttons and selected chips. Lighter text is mixed from it.' },
 ];
