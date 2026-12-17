@@ -5,7 +5,6 @@ import { MiniMonth, TaskList } from './Planner';
 import { Agenda, itemDay, useCalendar, type CalItem } from '../calendar';
 import { QuickCapture } from '../capture';
 import { useActions } from '../actions';
-import { quoteOfTheDay } from '../../shared/quotes';
 import { Globe, globeMode, type GlobeMode, type GlobePlace } from '../globe';
 import { CountUp, LineChart } from '../ui';
 
@@ -21,7 +20,7 @@ function Clock() {
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
-// Home, laid out like a page: the greeting and the day's quote; the globe beside business performance; today (calendar
+// Home, laid out like a page: the greeting; the globe beside business performance; today (calendar
 // and tasks together); and the business at a glance. Every figure appears once.
 export default function Overview() {
   const { me, can } = useSession();
@@ -34,7 +33,6 @@ export default function Overview() {
       <div className="eyebrow home-date">{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}<Clock /></div>
       <h1 className="title-xl">{greeting()}{me.user.name ? <>, <span className="home-name">{me.user.name.split(' ')[0]}</span></> : ''}</h1>
       {d && <p className="home-summary">{summary(d)}</p>}
-      <QuoteCard />
     </header>
     {o.error && <div className="error">{o.error}</div>}
 
@@ -92,13 +90,6 @@ function OrdersHero({ d }: { d: any }) {
     </div>
     {g.data && !g.data.available && g.data.note && <p className="tiny hg-foot">{g.data.note}</p>}
   </section>;
-}
-
-function QuoteCard() {
-  const q = quoteOfTheDay();
-  return <figure className="home-quote" data-widget="quote">
-    <blockquote>“{q.text}”</blockquote><cite>{q.by}</cite>
-  </figure>;
 }
 
 // ── business performance: yesterday, this week and this month, each against the period before ──

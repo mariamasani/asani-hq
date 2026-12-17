@@ -2344,9 +2344,6 @@ table.t th { color: var(--ink-3); }
 .home-head { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-bottom: 0; }
 .home-head .title-xl { margin: 6px 0 0; }
 .home-summary { font-size: 13.5px; color: color-mix(in srgb, var(--ink) 58%, transparent); margin: 2px 0 0; }
-.home-quote { margin: 14px 0 0; max-width: 560px; padding: 12px 16px 12px 18px; border-left: 2px solid var(--cherry-soft); background: #FFFBFC; border-radius: 0 12px 12px 0; }
-.home-quote blockquote { margin: 0; font-weight: 300; font-style: italic; font-size: 14.5px; line-height: 1.5; color: color-mix(in srgb, var(--ink) 82%, transparent); }
-.home-quote cite { display: block; margin-top: 3px; font-style: normal; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: color-mix(in srgb, var(--ink) 48%, transparent); }
 
 /* the band: a square globe beside performance, the same height */
 .home-band { display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); gap: 0; border: 1px solid var(--line); border-radius: 22px; overflow: hidden; background: #fff; box-shadow: var(--shadow); }
@@ -2399,8 +2396,12 @@ table.t th { color: var(--ink-3); }
 /* Business at a glance: three columns in one surface */
 .home-glance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0; overflow: hidden; }
 .home-glance.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.hgl-col { padding: 20px 22px; min-width: 0; }
-.hgl-col + .hgl-col { border-left: 1px solid var(--line); }
+.hgl-col { padding: 20px 22px; min-width: 0; --tint: #FBEEF2; --tint-ink: #A23E64; --tint-line: #F1D5DF; background: var(--tint); }
+.hgl-col[data-widget=deadlines] { --tint: #FDF2E9; --tint-ink: #A75A22; --tint-line: #F3DCC8; }
+.hgl-col[data-widget=stock] { --tint: #EFF4EE; --tint-ink: #4D6E4A; --tint-line: #D6E3D3; }
+.hgl-col h3 { color: var(--tint-ink); }
+.hgl-col .home-list li + li { border-top-color: var(--tint-line); }
+.hgl-col + .hgl-col { border-left: 1px solid #fff; }
 .hgl-col h3 { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
 .home-list { list-style: none; margin: 0; padding: 0; }
 .home-list li { display: flex; align-items: center; gap: 10px; }
