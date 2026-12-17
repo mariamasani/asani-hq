@@ -10,7 +10,7 @@ import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
 import { ago, api, loadTheme, logoSrc, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I } from './ui';
-import { SUBPAGES, redirectFor, type SubPage } from './nav';
+import { SUBPAGES, firstPage, redirectFor, sectionOf, type SubPage } from './nav';
 import { Login, Setup, Invite } from './pages/Auth';
 import Overview from './pages/Overview';
 import Marketing from './pages/Marketing';
@@ -130,6 +130,15 @@ function Shell({ children }: { children: ReactNode }) {
   const sections = SECTIONS.filter(s => me.access[s.key]?.includes('view'));
   const logo = useLogo('main');
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem(SIDEBAR_KEY) === 'collapsed'; } catch { return false; } });
+  // one section's menu is open at a time: the one you're in, or the one you last opened
+  const here = sectionOf(loc.pathname);
+  const [openSec, setOpenSec] = useState<string | null>(here);
+  useEffect(() => setOpenSec(here), [loc.pathname]);
+  const clickSection = (key: string) => {
+    // a folded sidebar has no room for menus, so there a section goes straight to its page
+    if (collapsed && window.matchMedia('(min-width: 901px)').matches) { if (here !== key) go(firstPage(key)); return; }
+    setOpenSec(o => o === key ? null : key);
+  };
   const toggleSide = () => setCollapsed(c => { try { localStorage.setItem(SIDEBAR_KEY, c ? 'open' : 'collapsed'); } catch { /* ok */ } return !c; });
   return <div className={'shell' + (collapsed ? ' collapsed' : '')}>
     {nav && <div className="scrim" onClick={() => setNav(false)} />}
@@ -137,10 +146,15 @@ function Shell({ children }: { children: ReactNode }) {
       <div className="side-top"><Link to="/" className="brand"><img src={logo} alt="Aṣani" /><span>Headquarters</span></Link>
         <button className="icon-btn side-toggle desk-only" onClick={toggleSide} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>{collapsed ? I.right : I.left}</button></div>
-      <div className="nav">{sections.map(s => <Fragment key={s.key}>
-        <NavLink to={s.path} end={s.path === '/'} title={s.label}>{ICON[s.key]}<span className="lbl">{s.label}</span></NavLink>
-        {s.path !== '/' && loc.pathname.startsWith(s.path) && <SubNav section={s.key} pages={SUBPAGES[s.key] || []} />}
-      </Fragment>)}</div>
+      <div className="nav">{sections.map(s => !SUBPAGES[s.key]
+        ? <NavLink key={s.key} to={s.path} end={s.path === '/'} title={s.label}>{ICON[s.key]}<span className="lbl">{s.label}</span></NavLink>
+        : <Fragment key={s.key}>
+          <a href={firstPage(s.key)} role="button" title={s.label} aria-expanded={openSec === s.key} aria-controls={`menu-${s.key}`}
+            className={'nav-cat' + (here === s.key ? ' active' : '') + (openSec === s.key ? ' open' : '')}
+            onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); clickSection(s.key); }}>
+            {ICON[s.key]}<span className="lbl">{s.label}</span><span className="chev">{I.down}</span></a>
+          {openSec === s.key && <SubNav section={s.key} pages={SUBPAGES[s.key]} />}
+        </Fragment>)}</div>
       <div className="foot nav"><NavLink to="/settings" title="Settings">{I.settings}<span className="lbl">Settings</span></NavLink></div>
     </nav>
     <div className="main">
@@ -159,7 +173,7 @@ function Shell({ children }: { children: ReactNode }) {
 const SIDEBAR_KEY = 'asani.sidebar';
 
 function SubNav({ section, pages }: { section: string; pages: SubPage[] }) {
-  return <div className="subnav" aria-label="Pages in this section">{pages.map(p =>
+  return <div className="subnav" id={`menu-${section}`} aria-label="Pages in this section">{pages.map(p =>
     <NavLink key={p.key} to={`/${section}/${p.key}`} className={({ isActive }) => isActive ? 'on' : ''}>{p.label}</NavLink>)}</div>;
 }
 

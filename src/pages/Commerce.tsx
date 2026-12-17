@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useSub } from '../nav';
-import { SectionOverview } from '../ui';
 import { fmtDate, int, money, useApi } from '../lib';
 import { BarList, I, Kpi, LineChart, NotConnected, PageHead, Spark, Status } from '../ui';
 
@@ -22,7 +21,7 @@ function useSales() {
 
 export default function Commerce() {
   const sub = useSub('commerce');
-  if (!sub) return <SectionOverview section="commerce" title="Commerce" />;
+  if (!sub) return null; // the bare section address is sent to its first page
   const tab = sub.key;
   return <>
     <PageHead title={sub.label} />

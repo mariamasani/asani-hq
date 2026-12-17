@@ -1,4 +1,5 @@
-// Each section's sub-pages. /section shows an overview of them; /section/<key> opens one.
+// Each section's sub-pages. /section/<key> opens one; the bare /section address goes to the first page
+// (sections have no landing page: in the sidebar a section only opens and closes its menu).
 // Settings keeps its pages as tabs inside the page (?tab=).
 import { useParams, useSearchParams } from 'react-router-dom';
 
@@ -57,16 +58,28 @@ export function subPage(section: string, raw: string | null | undefined, pages: 
   return pages.find(p => p.key === t) || null;
 }
 
-// where an old ?tab= link (or a moved page) should go now, if anywhere
+// a section's first page: where its bare address and unknown pages lead
+export function firstPage(section: string): string {
+  const p = SUBPAGES[section]?.[0];
+  return p ? `/${section}/${p.key}` : '/';
+}
+
+// the section a path belongs to, if it has a menu
+export function sectionOf(pathname: string): string | null {
+  const k = pathname.split('/')[1];
+  return k && SUBPAGES[k] ? k : null;
+}
+
+// where an old ?tab= link, a moved page or a bare section address should go now, if anywhere
 export function redirectFor(section: string, sub: string | undefined, tab: string | null): string | null {
   const want = sub || tab;
-  if (!want) return null;
+  if (!want) return firstPage(section);
   const p = subPage(section, want);
   const moved = MOVED[section]?.[want];
   const to = p && `/${section}/${p.key}` + (moved?.tab ? `?tab=${moved.tab}` : '');
-  if (tab && !sub) return to || `/${section}`;
+  if (tab && !sub) return to || firstPage(section);
   if (p && p.key !== sub) return to;
-  return p ? null : `/${section}`;
+  return p ? null : firstPage(section);
 }
 
 export function useSub(section: string) {

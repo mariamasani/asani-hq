@@ -64,10 +64,12 @@ const visit = async (path: string, ready = 'main .content > *') => {
 
 describe('every screen opens without errors', () => {
   for (const s of SECTIONS) {
-    if (s.key !== 'overview') it(`${s.label} overview`, async () => {
-      await visit(s.path, '.section-overview');
-      expect(await page.textContent('h1')).toBe(s.label);
-      expect(await page.$$eval('.overview-card h2', h => h.map(x => x.textContent))).toEqual((SUBPAGES[s.key] || []).map(p => p.label));
+    if (s.key !== 'overview') it(`${s.label} has no landing page: its address opens its first page`, async () => {
+      const first = SUBPAGES[s.key][0];
+      await visit(s.path, `#menu-${s.key} a.on`);
+      expect(new URL(page.url()).pathname).toBe(`${s.path}/${first.key}`);
+      expect(await page.textContent('h1')).toBe(first.label);
+      expect(await page.$('.section-overview')).toBeNull();
     });
     const pages = SUBPAGES[s.key] || [{ key: '', label: s.label }];
     for (const p of pages) it(`${s.label}${p.key ? ' > ' + p.label : ''}`, async () => {
@@ -84,10 +86,11 @@ describe('every screen opens without errors', () => {
 });
 
 describe('layout', () => {
-  it('a section opens on its overview, with nothing picked in the sidebar until you choose', async () => {
-    await visit('/marketing', '.subnav');
+  it('a bare section address opens its first page, with it picked in the sidebar', async () => {
+    await visit('/marketing', '.subnav a.on');
+    expect(new URL(page.url()).pathname).toBe('/marketing/content');
     expect(await page.$$eval('.subnav a', a => a.map(x => x.textContent))).toEqual(SUBPAGES.marketing.map(p => p.label));
-    expect(await page.$('.subnav a.on')).toBeNull();
+    expect(await page.textContent('.subnav a.on')).toBe('Content Studio');
     await page.click('.subnav a:has-text("Campaigns")');
     await page.waitForURL(/\/marketing\/campaigns$/);
     await page.waitForSelector('.subnav a.on:has-text("Campaigns")', { timeout: 3000 });
@@ -102,6 +105,34 @@ describe('layout', () => {
     await visit('/commerce', '.subnav');
     expect(await page.$$eval('.subnav', s => s.length)).toBe(1);
     expect(await page.textContent('.subnav')).toContain('Inventory');
+  });
+  it('clicking a section opens and closes its menu without leaving the page; one at a time', async () => {
+    await visit('/commerce/orders', '.subnav a.on');
+    const cat = (l: string) => page.locator(`.nav a.nav-cat:has-text("${l}")`);
+    expect(await cat('Commerce').getAttribute('aria-expanded')).toBe('true');
+    await cat('Planner').click();
+    await page.waitForSelector('#menu-planner');
+    expect(new URL(page.url()).pathname).toBe('/commerce/orders');
+    expect(await page.$$eval('.subnav', s => s.length)).toBe(1);
+    expect(await page.$$eval('#menu-planner a', a => a.map(x => x.textContent))).toEqual(['Today', 'Calendar', 'Tasks', 'Projects']);
+    expect(await cat('Commerce').getAttribute('aria-expanded')).toBe('false');
+    await cat('Planner').click();
+    await page.waitForSelector('.subnav', { state: 'detached' });
+    expect(new URL(page.url()).pathname).toBe('/commerce/orders');
+    await cat('Planner').click();
+    await page.click('#menu-planner a:has-text("Tasks")');
+    await page.waitForURL(/\/planner\/tasks$/);
+    await page.waitForSelector('#menu-planner a.on:has-text("Tasks")');
+    expect(await cat('Planner').getAttribute('class')).toContain('active');
+    expect(await page.textContent('h1')).toBe('Tasks');
+    await page.click('#menu-planner a:has-text("Projects")');
+    await page.waitForURL(/\/planner\/projects$/);
+    expect(await cat('Planner').getAttribute('aria-expanded')).toBe('true');
+    await page.goto(new URL('/finance/expenses', page.url()).href); await page.waitForSelector('#menu-finance a.on');
+    expect(await page.$$eval('.subnav', s => s.length)).toBe(1);
+    await page.locator('.nav > a[href="/"]').click();
+    await page.waitForURL(u => new URL(u).pathname === '/');
+    await page.waitForSelector('.subnav', { state: 'detached' });
   });
   it('Settings has its pages as tabs, not in the sidebar', async () => {
     await visit('/settings?tab=teams', '.tabs');
@@ -118,6 +149,8 @@ describe('layout', () => {
     const after = (await page.locator('.main .content').first().boundingBox())!.width;
     expect(after).toBeGreaterThan(before + 120);
     expect(await page.isVisible('.nav a .lbl')).toBe(false);
+    await page.click('.nav a.nav-cat[title="Planner"]');
+    await page.waitForURL(/\/planner\/today$/);
     await page.reload(); await page.waitForSelector('.shell.collapsed');
     await page.click('button[aria-label="Expand sidebar"]');
     await page.waitForSelector('.shell:not(.collapsed)');
@@ -130,8 +163,8 @@ describe('layout', () => {
     expect(p.y - (h1.y + h1.height)).toBeGreaterThanOrEqual(12);
   });
   it('glass tiles on a pure white page, with charcoal-navy text and the modern sans', async () => {
-    await visit('/marketing', '.overview-card');
-    const card = await page.$eval('.overview-card', e => { const c = getComputedStyle(e); return { radius: c.borderRadius, blur: c.backdropFilter || (c as any).webkitBackdropFilter, bg: c.backgroundColor }; });
+    await visit('/finance/overview', '.card .card-head');
+    const card = await page.$eval('.card:has(.card-head)', e => { const c = getComputedStyle(e); return { radius: c.borderRadius, blur: c.backdropFilter || (c as any).webkitBackdropFilter, bg: c.backgroundColor }; });
     expect(card.radius).toBe('16px');
     expect(card.blur).toMatch(/blur\(18px\)/);
     expect(card.bg).toBe('rgba(255, 255, 255, 0.72)');

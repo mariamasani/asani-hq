@@ -359,12 +359,6 @@ html[data-density="compact"] .content { padding-top: 20px; }
 .cal .n.wide { width: auto; padding: 0 8px; border-radius: 11px; }
 .pillar-row input[type=color] { width: 34px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 9px; background: none; flex: none; }
 .pillar-row .input { flex: 1; min-width: 0; }
-.section-overview { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
-.overview-card { display: flex; flex-direction: column; gap: 6px; text-decoration: none; color: inherit; transition: box-shadow .15s, transform .15s; }
-.overview-card:hover { box-shadow: var(--shadow-pop); transform: translateY(-1px); }
-.overview-card h2 { margin: 0; }
-.overview-card p { margin: 0; flex: 1; }
-.overview-card .go { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-deep); font-weight: 600; margin-top: 6px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; }
 .side-toggle { flex: none; margin-top: 2px; }
 .shell { transition: grid-template-columns .2s ease; }
@@ -973,8 +967,8 @@ a { text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); t
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }
 
 /* cards you can click lift a little */
-.overview-card, .cb-card, .idea-tile, .linked-cell, .un-card, .tile, .list-item.click, .result, .up-item { transition: transform .2s var(--ease), box-shadow .2s var(--ease), background .15s; }
-.overview-card:hover, .idea-tile:hover, .cb-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); }
+.cb-card, .idea-tile, .linked-cell, .un-card, .tile, .list-item.click, .result, .up-item { transition: transform .2s var(--ease), box-shadow .2s var(--ease), background .15s; }
+.idea-tile:hover, .cb-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover); }
 .board .tile:hover { transform: translateY(-1px); box-shadow: var(--shadow-hover); }
 .list-item.click:hover { background: color-mix(in srgb, var(--blush-50) 70%, transparent); }
 
@@ -1044,7 +1038,7 @@ table.t tr.click:hover td { background: color-mix(in srgb, var(--blush-50) 75%, 
 @keyframes fade-up { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) {
   .page-fade, .drawer, .modal, .pop, .more-pop { animation: none; }
-  .btn:hover, .overview-card:hover, .idea-tile:hover, .cb-card:hover, .board .tile:hover { transform: none; }
+  .btn:hover, .idea-tile:hover, .cb-card:hover, .board .tile:hover { transform: none; }
 }
 
 /* charts on the rest of the app follow the palette */
@@ -1311,3 +1305,16 @@ table.t th { color: var(--ink-3); }
 .lib-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover), 0 0 0 1px var(--line-2); }
 .lib-card-body { padding: 10px 4px 2px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 @media (max-width: 900px) { .lib-row { grid-template-columns: 44px minmax(0, 1fr) auto 34px; } .lib-type, .lib-catname, .lib-when { display: none; } }
+
+/* sidebar sections open and close their menu; they have no page of their own */
+.nav a.nav-cat { cursor: pointer; user-select: none; }
+.nav a.nav-cat .chev { margin-left: auto; display: inline-flex; color: var(--ink-3); opacity: .7; transition: transform .2s var(--ease), opacity .15s; }
+.nav a.nav-cat .chev svg { color: inherit; transform: none; }
+.nav a.nav-cat:hover .chev { opacity: 1; }
+.nav a.nav-cat.open .chev { transform: rotate(180deg); }
+.subnav { animation: subnav-in .22s var(--ease); }
+@keyframes subnav-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .subnav { animation: none; } .nav a.nav-cat .chev { transition: none; } }
+@media (min-width: 901px) { .shell.collapsed .nav a.nav-cat .chev { display: none; } }
+.nav a.nav-cat .lbl { white-space: nowrap; min-width: 0; }
+.nav a.nav-cat .chev { margin-right: -4px; margin-left: auto; }

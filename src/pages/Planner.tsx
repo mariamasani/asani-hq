@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSub } from '../nav';
-import { SectionOverview } from '../ui';
 import { api, dayKey, fmtDate, useSession } from '../lib';
 import { useActions } from '../actions';
 import { Agenda, CalNav, Calendar, Legend, itemDay, useCalendar, type CalItem, type View } from '../calendar';
@@ -10,7 +9,7 @@ import { Empty, I, PageHead, Person, Seg, Status } from '../ui';
 
 export default function Planner() {
   const sub = useSub('planner');
-  if (!sub) return <SectionOverview section="planner" title="Planner" />;
+  if (!sub) return null; // the bare section address is sent to its first page
   const tab = sub.key;
   return <>
     <PageHead title={sub.label} />

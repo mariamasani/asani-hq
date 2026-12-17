@@ -1,5 +1,5 @@
 import { useSub } from '../nav';
-import { PageHead, SectionOverview } from '../ui';
+import { PageHead } from '../ui';
 import ContentStudio from './ContentStudio';
 import EmailSms from './EmailSms';
 import Creators from './Creators';
@@ -8,7 +8,7 @@ import { CampaignsHome } from './Campaigns';
 
 export default function Marketing() {
   const sub = useSub('marketing');
-  if (!sub) return <SectionOverview section="marketing" title="Brand & Marketing" />;
+  if (!sub) return null; // the bare section address is sent to its first page
   const tab = sub.key;
   return <>
     {tab !== 'content' && tab !== 'campaigns' && <PageHead title={sub.label} />}

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { optionLabel } from '../../shared/collections';
 import { useSub } from '../nav';
-import { SectionOverview } from '../ui';
 import { money, useApi } from '../lib';
 import { useActions } from '../actions';
 import { CollectionView } from '../records';
@@ -9,7 +8,7 @@ import { BarList, Kpi, NotConnected, PageHead } from '../ui';
 
 export default function Finance() {
   const sub = useSub('finance');
-  if (!sub) return <SectionOverview section="finance" title="Finance" />;
+  if (!sub) return null; // the bare section address is sent to its first page
   const tab = sub.key;
   return <>
     <PageHead title={sub.label} />

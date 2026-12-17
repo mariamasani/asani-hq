@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { SECTIONS, COLLECTIONS, optionLabel } from '../shared/collections';
-import { SUBPAGES, redirectFor, settingsPages, subPage } from '../src/nav';
+import { SUBPAGES, firstPage, redirectFor, sectionOf, settingsPages, subPage } from '../src/nav';
 
 const src = (f: string) => readFileSync(f, 'utf8');
 const css = src('src/styles.css');
@@ -10,9 +10,10 @@ const PAGES: Record<string, string> = { marketing: 'Marketing', commerce: 'Comme
 
 describe('page titles', () => {
   for (const s of SECTIONS.filter(s => PAGES[s.key])) {
-    it(`${s.label} opens on an overview titled "${s.label}"; each page inside is titled with its own name`, () => {
+    it(`${s.label} has no landing page; each page inside is titled with its own name`, () => {
       const page = src(`src/pages/${PAGES[s.key]}.tsx`);
-      expect(page).toContain(`if (!sub) return <SectionOverview section="${s.key}" title="${s.label}" />;`);
+      expect(page).not.toContain('SectionOverview');
+      expect(page).toContain('if (!sub) return null;');
       expect(page).toContain('<PageHead title={sub.label} />');
       expect(page).not.toMatch(/<Tabs\b/);
     });
@@ -36,7 +37,30 @@ describe('section pages and addresses', () => {
       }
     }
   });
-  it('no page is chosen until you click one; unknown ones show the overview', () => {
+  it('the section landing pages are gone', () => {
+    expect(src('src/ui.tsx')).not.toContain('SectionOverview');
+    expect(css).not.toContain('.section-overview');
+  });
+  it('a bare section address opens its first page', () => {
+    expect(firstPage('marketing')).toBe('/marketing/content');
+    expect(firstPage('planner')).toBe('/planner/today');
+    expect(firstPage('finance')).toBe('/finance/overview');
+    for (const k of Object.keys(PAGES)) expect(redirectFor(k, undefined, null)).toBe(`/${k}/${SUBPAGES[k][0].key}`);
+  });
+  it('knows which section a path is in', () => {
+    expect(sectionOf('/planner/tasks')).toBe('planner');
+    expect(sectionOf('/marketing/campaigns/abc/touchpoints')).toBe('marketing');
+    expect(sectionOf('/')).toBeNull();
+    expect(sectionOf('/settings')).toBeNull();
+  });
+  it('the sidebar opens and closes a section’s menu instead of going to a page', () => {
+    const main = src('src/main.tsx');
+    expect(main).toContain("aria-expanded={openSec === s.key}");
+    expect(main).toContain('e.preventDefault(); clickSection(s.key);');
+    expect(main).toContain('setOpenSec(o => o === key ? null : key)');
+    expect(main).toContain('{openSec === s.key && <SubNav');
+  });
+  it('unknown pages have no match', () => {
     expect(subPage('marketing', undefined)).toBeNull();
     expect(subPage('marketing', 'nonsense')).toBeNull();
     expect(subPage('commerce', 'inventory')?.label).toBe('Inventory');
@@ -48,10 +72,10 @@ describe('section pages and addresses', () => {
     expect(redirectFor('marketing', 'ideas', null)).toBe('/marketing/content?tab=ideas');
     expect(redirectFor('marketing', undefined, 'ideas')).toBe('/marketing/content?tab=ideas');
     expect(redirectFor('marketing', 'content', 'calendar')).toBeNull();
-    expect(redirectFor('marketing', 'nonsense', null)).toBe('/marketing');
-    expect(redirectFor('marketing', undefined, 'nonsense')).toBe('/marketing');
+    expect(redirectFor('marketing', 'nonsense', null)).toBe('/marketing/content');
+    expect(redirectFor('marketing', undefined, 'nonsense')).toBe('/marketing/content');
     expect(redirectFor('marketing', 'content', null)).toBeNull();
-    expect(redirectFor('marketing', undefined, null)).toBeNull();
+    expect(redirectFor('marketing', undefined, null)).toBe('/marketing/content');
   });
   it('links inside the app use the new addresses', () => {
     expect(src('src/pages/Overview.tsx')).toContain('to="/commerce/inventory"');
@@ -64,7 +88,8 @@ describe('section pages and addresses', () => {
   });
   it('the sidebar shows the open section’s pages and can fold away to icons', () => {
     const main = src('src/main.tsx');
-    expect(main).toMatch(/loc\.pathname\.startsWith\(s\.path\) && <SubNav section=\{s\.key\} pages=\{SUBPAGES\[s\.key\]/);
+    expect(main).toContain('useEffect(() => setOpenSec(here), [loc.pathname]);');
+    expect(main).toMatch(/\{openSec === s\.key && <SubNav section=\{s\.key\} pages=\{SUBPAGES\[s\.key\]\} \/>\}/);
     expect(main).toContain("'shell' + (collapsed ? ' collapsed' : '')");
     expect(css).toMatch(/\.shell\.collapsed \{ grid-template-columns: 68px 1fr; \}/);
     expect(css).toMatch(/\.shell\.collapsed \.brand span, \.shell\.collapsed \.nav \.lbl, \.shell\.collapsed \.subnav \{ display: none; \}/);

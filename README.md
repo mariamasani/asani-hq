@@ -10,6 +10,8 @@ It runs entirely on Cloudflare:
 | The database | D1 | Free tier |
 | CPSRs, PIFs, uploads | R2 | Free up to 10 GB |
 
+**Getting around.** Overview is the one dashboard. The other sections (Brand & Marketing, Commerce, Products, Planner, Finance) have no page of their own: clicking one in the sidebar opens or closes its menu, one section at a time, and the section you're in stays open with your page highlighted. A bare section address such as `/planner` opens its first page (Planner > Today), so old links and bookmarks still work. With the sidebar folded to icons, clicking a section goes straight to its first page.
+
 Nothing is ever faked. Until Shopify, Klaviyo or Google Calendar are connected, those panels say so and link to Settings > Integrations. Everything else (planner, content, campaigns, products, compliance, costing, expenses, budgets) works from day one.
 
 ---
