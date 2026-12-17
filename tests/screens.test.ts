@@ -2,6 +2,7 @@
 // The front end is built fresh and served with the real API on a local database.
 import { execSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
+import { mockShopify } from './shopify-mock';
 import { createServer, type Server } from 'node:http';
 import { extname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
@@ -101,24 +102,29 @@ describe('layout', () => {
     expect(new URL(page.url()).pathname).toBe('/commerce/inventory');
     expect(await page.textContent('h1')).toBe('Inventory');
   });
+  it('Commerce has Sales, Product Performance and Inventory; an old Orders link opens Sales', async () => {
+    await visit('/commerce/orders', '.subnav a.on');
+    expect(new URL(page.url()).pathname).toBe('/commerce/sales');
+    expect(await page.$$eval('#menu-commerce a', a => a.map(x => x.textContent))).toEqual(['Sales', 'Product Performance', 'Inventory']);
+  });
   it('other sections’ pages stay folded away', async () => {
     await visit('/commerce', '.subnav');
     expect(await page.$$eval('.subnav', s => s.length)).toBe(1);
     expect(await page.textContent('.subnav')).toContain('Inventory');
   });
   it('clicking a section opens and closes its menu without leaving the page; one at a time', async () => {
-    await visit('/commerce/orders', '.subnav a.on');
+    await visit('/commerce/products', '.subnav a.on');
     const cat = (l: string) => page.locator(`.nav a.nav-cat:has-text("${l}")`);
     expect(await cat('Commerce').getAttribute('aria-expanded')).toBe('true');
     await cat('Planner').click();
     await page.waitForSelector('#menu-planner');
-    expect(new URL(page.url()).pathname).toBe('/commerce/orders');
+    expect(new URL(page.url()).pathname).toBe('/commerce/products');
     expect(await page.$$eval('.subnav', s => s.length)).toBe(1);
     expect(await page.$$eval('#menu-planner a', a => a.map(x => x.textContent))).toEqual(['Today', 'Calendar', 'Tasks', 'Projects']);
     expect(await cat('Commerce').getAttribute('aria-expanded')).toBe('false');
     await cat('Planner').click();
     await page.waitForSelector('.subnav', { state: 'detached' });
-    expect(new URL(page.url()).pathname).toBe('/commerce/orders');
+    expect(new URL(page.url()).pathname).toBe('/commerce/products');
     await cat('Planner').click();
     await page.click('#menu-planner a:has-text("Tasks")');
     await page.waitForURL(/\/planner\/tasks$/);
@@ -930,6 +936,114 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     expect(await page.$$eval('.more-pop button', b => b.map(x => x.textContent))).toEqual(['Edit details', 'Move to folder', 'Remove']);
     await page.keyboard.press('Escape');
     await page.click('.icon-seg button:has-text("List")');
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('Commerce with Shopify connected', () => {
+  const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
+  const P = (n: number) => `gid://shopify/Product/${n}`;
+  const state = {
+    orders: [
+      { id: 'gid://shopify/Order/2003', name: '#2003', createdAt: ago(4), total: 58, customer: 'Ada Lovelace', lines: [{ title: 'Whipped body butter', qty: 2, price: 24, productId: P(1) }, { title: 'Glow body oil', qty: 1, price: 10, productId: P(2) }] },
+      { id: 'gid://shopify/Order/2002', name: '#2002', createdAt: ago(90), total: 32, customer: 'Bea Jones', discounts: 4, lines: [{ title: 'Glow body oil', qty: 2, price: 18, productId: P(2) }] },
+      { id: 'gid://shopify/Order/2001', name: '#2001', createdAt: ago(60 * 26), total: 24, customer: 'Cleo', refunds: 24, financial: 'REFUNDED', fulfilment: 'FULFILLED', lines: [{ title: 'Whipped body butter', qty: 1, price: 24, productId: P(1) }] },
+      { id: 'gid://shopify/Order/2000', name: '#2000', createdAt: ago(60 * 24 * 9), total: 40, customer: 'Dee', lines: [{ title: 'Body mist', qty: 2, price: 20, productId: P(3) }] },
+    ] as any[],
+    products: [
+      { id: P(1), title: 'Whipped body butter', variants: [{ title: '200ml', sku: 'WBB-200', stock: 4 }, { title: '100ml', sku: 'WBB-100', stock: 0 }] },
+      { id: P(2), title: 'Glow body oil', variants: [{ title: 'Default Title', sku: 'GBO', stock: 400 }] },
+    ],
+  };
+  let shop: ReturnType<typeof mockShopify>;
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
+  beforeAll(async () => {
+    shop = mockShopify(state);
+    await call(env, '/admin/integrations/shopify/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ values: { SHOPIFY_STORE_DOMAIN: 'asani-test.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_test_123456' } }) });
+  });
+  afterAll(async () => {
+    shop?.restore();
+    await call(env, '/admin/integrations/shopify/keys', { method: 'DELETE', cookie: adminCookie });
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
+  });
+
+  it('Sales: four headline figures, the chart, live orders, the breakdown and recent orders', async () => {
+    await visit('/commerce/sales', '.com-kpi[data-metric="total"]');
+    await page.selectOption('select[aria-label="Date range"]', 'last_30_days');
+    await page.waitForSelector('.com-kpi[data-metric="orders"] .count-up[data-value="4"]');
+    expect(await page.$$eval('.com-kpi .pm-label', l => l.map(x => x.textContent))).toEqual(['Total revenue', 'Net revenue', 'Orders', 'Average order value']);
+    await expect.poll(() => page.textContent('.com-kpi[data-metric="total"] .pm-value')).toBe('£154');
+    // the chart, with daily, weekly and monthly views
+    expect(await page.$$eval('.com-chart .seg button', b => b.map(x => x.textContent))).toEqual(expect.arrayContaining(['Daily', 'Weekly']));
+    await page.click('.com-chart .seg button:has-text("Weekly")');
+    await page.waitForSelector('.com-chart .trend-line');
+    await page.click('.com-chart .seg button:has-text("Daily")');
+    // live orders, newest first, each opening in Shopify
+    await page.waitForSelector('.live-list li');
+    expect(await page.$$eval('.live-list li', l => l.map(x => x.getAttribute('data-id')))).toEqual(state.orders.map(o => o.id));
+    expect(await page.getAttribute('.live-list li a', 'href')).toBe('https://admin.shopify.com/store/asani-test/orders/2003');
+    expect(await page.textContent('.live-badge')).toContain('Live');
+    // orders already there when the page opens are not news: nothing pulses or slides in
+    expect(await page.locator('.live-list li.arrive').count()).toBe(0);
+    expect(await page.locator('.com-kpi.bump').count()).toBe(0);
+    // gross to net
+    expect(await page.$$eval('.brk-row .brk-label', l => l.map(x => x.textContent))).toEqual(['Gross sales', 'Discounts', 'Refunds', 'Net sales']);
+    expect(await page.textContent('.brk-row[data-key="refunds"] .brk-val')).toBe('−£24.00');
+    // recent orders, managed in Shopify
+    expect(await page.locator('.rec-list li').count()).toBe(4);
+    expect(await page.getAttribute('.com-recent a:has-text("Manage orders in Shopify")', 'href')).toBe('https://admin.shopify.com/store/asani-test/orders');
+    await page.screenshot({ path: `${shots}/commerce-sales.png`, fullPage: true });
+
+    // a new order comes in: it slides into the feed and the figures roll up to Shopify's new totals
+    state.orders.unshift({ id: 'gid://shopify/Order/2004', name: '#2004', createdAt: new Date().toISOString(), total: 46, customer: 'Eve Adams', lines: [{ title: 'Whipped body butter', qty: 1, price: 46, productId: P(1) }] });
+    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:latest'").run();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForSelector('.live-list li.arrive[data-id="gid://shopify/Order/2004"]');
+    expect(await page.$$eval('.live-list li', l => l[0].getAttribute('data-id'))).toBe('gid://shopify/Order/2004');
+    await page.waitForSelector('.com-kpi[data-metric="orders"] .count-up[data-value="5"]');
+    expect(await page.$('.com-kpi.bump')).not.toBeNull();
+    await expect.poll(() => page.textContent('.com-kpi[data-metric="total"] .pm-value')).toBe('£200');
+    expect(errors).toEqual([]);
+  });
+  it('Sales: a period with no orders has calm empty states', async () => {
+    await visit('/commerce/sales', '.com-kpi');
+    await page.selectOption('select[aria-label="Date range"]', 'last_month');
+    await page.waitForSelector('.com-chart .com-empty');
+    if (!state.orders.some(o => new Date(o.createdAt) < new Date(new Date().getFullYear(), new Date().getMonth(), 1))) {
+      expect(await page.textContent('.com-chart .com-empty')).toContain('No sales in this period yet');
+      expect(await page.textContent('.com-recent')).toContain('No orders in this period');
+    }
+    await page.selectOption('select[aria-label="Date range"]', 'last_30_days');
+    expect(errors).toEqual([]);
+  });
+  it('Product Performance: bestsellers with pictures, revenue by product, comparison and every product', async () => {
+    await visit('/commerce/products', '.best-card');
+    expect(await page.$$eval('.best-card .best-title', b => b.map(x => x.textContent))).toEqual(['Whipped body butter', 'Glow body oil', 'Body mist']);
+    expect(await page.locator('.best-card').first().locator('.com-thumb').count()).toBe(1);
+    expect(await page.locator('.prod-bars li').count()).toBe(3);
+    expect(await page.locator('.cmp-chip.on').count()).toBe(3);
+    await page.click('.cmp-chip:has-text("Body mist")');
+    expect(await page.locator('.cmp-chip.on').count()).toBe(2);
+    await page.waitForSelector('.com-grid .trend-line');
+    await page.click('.com-bar .seg button:has-text("Units sold")');
+    expect(await page.textContent('.com-grid h2')).toBe('Units sold by product');
+    expect(await page.locator('.com-table tbody tr').count()).toBe(3);
+    expect(await page.getAttribute('.com-table tbody tr a[aria-label^="Open Whipped"]', 'href')).toBe('https://admin.shopify.com/store/asani-test/products/1');
+    await page.click('.com-bar .seg button:has-text("Revenue")');
+    await page.screenshot({ path: `${shots}/commerce-products.png`, fullPage: true });
+    expect(errors).toEqual([]);
+  });
+  it('Inventory: stock, low-stock alerts, thresholds, units sold and days left', async () => {
+    await visit('/commerce/inventory', '.stock-table');
+    expect(await page.$$eval('.com-kpi .pm-label', l => l.map(x => x.textContent))).toEqual(['Active products', 'Units in stock', 'Low-stock alerts', 'Sold · last 30 days']);
+    expect(await page.$$eval('.alert-list li .stock-tag', t => t.map(x => x.textContent))).toEqual(['Out of stock', expect.stringMatching(/days left|Below threshold/)]);
+    expect(await page.$$eval('.stock-table thead th', t => t.map(x => x.textContent))).toEqual(['Product', 'In stock', 'Reorder at', 'Sold · 30 days', 'Days left est.', 'Runs out', 'Status']);
+    expect(await page.$$eval('.stock-table tbody tr', r => r.map(x => x.getAttribute('data-state')))).toEqual(['out', 'reorder', 'ok']);
+    await page.click('.stock-bar .seg button:has-text("Needs attention")');
+    expect(await page.locator('.stock-table tbody tr').count()).toBe(2);
+    await page.click('.stock-bar .seg button:has-text("All")');
+    await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
 });

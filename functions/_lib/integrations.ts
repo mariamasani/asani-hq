@@ -15,7 +15,7 @@ function tzOffsetMs(t: number) {
 function ukMidnight(y: number, m: number, d: number) { const g = Date.UTC(y, m, d); return new Date(g - tzOffsetMs(g)); }
 function ukParts(t = Date.now()) { const d = new Date(t + tzOffsetMs(t)); return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), dow: (d.getUTCDay() + 6) % 7 }; }
 
-export type Range = 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'custom';
+export type Range = 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'last_30_days' | 'last_90_days' | 'last_12_months' | 'custom';
 export function rangeBounds(range: Range, from?: string, to?: string) {
   const n = ukParts();
   const today = ukMidnight(n.y, n.m, n.d);
@@ -27,6 +27,9 @@ export function rangeBounds(range: Range, from?: string, to?: string) {
     case 'last_week': start = ukMidnight(n.y, n.m, n.d - n.dow - 7); end = ukMidnight(n.y, n.m, n.d - n.dow); break;
     case 'this_month': start = ukMidnight(n.y, n.m, 1); end = new Date(); break;
     case 'last_month': start = ukMidnight(n.y, n.m - 1, 1); end = ukMidnight(n.y, n.m, 1); break;
+    case 'last_30_days': start = ukMidnight(n.y, n.m, n.d - 29); end = new Date(); break;
+    case 'last_90_days': start = ukMidnight(n.y, n.m, n.d - 89); end = new Date(); break;
+    case 'last_12_months': start = ukMidnight(n.y, n.m - 11, 1); end = new Date(); break;
     case 'custom': {
       const [fy, fm, fd] = (from || '').split('-').map(Number), [ty, tm, td] = (to || '').split('-').map(Number);
       if (!fy || !ty) throw new Error('Choose a start and end date');
@@ -43,13 +46,13 @@ export function rangeBounds(range: Range, from?: string, to?: string) {
   return { start, end, prevStart, prevEnd, bucket };
 }
 
-function bucketIndex(t: number, start: Date, bucket: string) {
+export function bucketIndex(t: number, start: Date, bucket: string) {
   if (bucket === 'hour') return Math.floor((t - start.getTime()) / 3600000);
   if (bucket === 'day') return Math.floor((t - start.getTime()) / DAY);
   if (bucket === 'week') return Math.floor((t - start.getTime()) / (7 * DAY));
   const a = ukParts(t), b = ukParts(start.getTime() + 3600000); return (a.y - b.y) * 12 + a.m - b.m;
 }
-function bucketLabels(start: Date, end: Date, bucket: string) {
+export function bucketLabels(start: Date, end: Date, bucket: string) {
   const out: string[] = [];
   const f = (t: number, o: Intl.DateTimeFormatOptions) => new Date(t).toLocaleDateString('en-GB', { timeZone: TZ, ...o });
   if (bucket === 'hour') { const h = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / 3600000)); for (let i = 0; i < Math.min(24, h); i++) out.push(`${String(i).padStart(2, '0')}:00`); }
@@ -96,8 +99,8 @@ async function shopifyGql(env: Env, query: string, variables: Record<string, unk
 const storeHandle = (env: Env) => (env.SHOPIFY_STORE_DOMAIN || '').replace('.myshopify.com', '');
 const orderLink = (env: Env, gid: string) => `https://admin.shopify.com/store/${storeHandle(env)}/orders/${gid.split('/').pop()}`;
 
-interface Line { title: string; sku: string | null; qty: number; gross: number; net: number }
-interface Order { id: string; name: string; createdAt: string; total: number; gross: number; discounts: number; refunds: number; currency: string;
+export interface Line { title: string; sku: string | null; qty: number; gross: number; net: number; productId?: string | null; image?: string | null }
+export interface Order { id: string; name: string; createdAt: string; total: number; gross: number; discounts: number; refunds: number; currency: string;
   financial: string; fulfilment: string; customer: string; lines: Line[]; codes: string[] }
 
 async function fetchOrders(env: Env, since: Date, until: Date) {
@@ -109,14 +112,15 @@ async function fetchOrders(env: Env, since: Date, until: Date) {
         totalDiscountsSet { shopMoney { amount } }
         totalRefundedSet { shopMoney { amount } }
         customer { displayName } discountCodes
-        lineItems(first: 15) { nodes { title sku quantity originalTotalSet { shopMoney { amount } } discountedTotalSet { shopMoney { amount } } } } } } }`;
+        lineItems(first: 15) { nodes { title sku quantity image { url } product { id featuredMedia { preview { image { url } } } } originalTotalSet { shopMoney { amount } } discountedTotalSet { shopMoney { amount } } } } } } }`;
   const orders: Order[] = [];
   let after: string | null = null, pages = 0, truncated = false;
   do {
     const d: any = await shopifyGql(env, q, { q: `created_at:>='${since.toISOString()}' AND created_at:<'${until.toISOString()}'`, after });
     for (const o of d.orders.nodes) {
       if (o.test || o.cancelledAt) continue;
-      const lines: Line[] = o.lineItems.nodes.map((l: any) => ({ title: l.title, sku: l.sku, qty: l.quantity, gross: +l.originalTotalSet.shopMoney.amount, net: +l.discountedTotalSet.shopMoney.amount }));
+      const lines: Line[] = o.lineItems.nodes.map((l: any) => ({ title: l.title, sku: l.sku, qty: l.quantity, gross: +l.originalTotalSet.shopMoney.amount, net: +l.discountedTotalSet.shopMoney.amount,
+        productId: l.product?.id || null, image: l.product?.featuredMedia?.preview?.image?.url || l.image?.url || null }));
       orders.push({
         id: o.id, name: o.name, createdAt: o.createdAt, currency: o.currentTotalPriceSet.shopMoney.currencyCode,
         total: +o.currentTotalPriceSet.shopMoney.amount, discounts: +o.totalDiscountsSet.shopMoney.amount, refunds: +o.totalRefundedSet.shopMoney.amount,
@@ -130,7 +134,7 @@ async function fetchOrders(env: Env, since: Date, until: Date) {
   return { orders, truncated };
 }
 
-function totals(orders: Order[]) {
+export function totals(orders: Order[]) {
   const gross = orders.reduce((a, o) => a + o.gross, 0), discounts = orders.reduce((a, o) => a + o.discounts, 0), refunds = orders.reduce((a, o) => a + o.refunds, 0);
   const total = orders.reduce((a, o) => a + o.total, 0);
   return { totalSales: r2(total), grossSales: r2(gross), discounts: r2(discounts), refunds: r2(refunds), netSales: r2(gross - discounts - refunds),
@@ -160,29 +164,77 @@ export async function campaignSales(env: Env, from: string, to: string, codesTex
   });
 }
 
+// Sales for a period, with the period before it. The chart comes in every view that has at least two points
+// (hourly for a single day; daily, weekly and monthly otherwise), so switching views needs no new Shopify call.
+export function summariseSales(orders: Order[], prevOrders: Order[], b: { start: Date; end: Date; prevStart: Date; bucket: string }, links: { order: (id: string) => string; product: (id: string) => string }) {
+  const { start, end, prevStart } = b;
+  const shift = start.getTime() - prevStart.getTime();
+  const chart = (bucket: string) => {
+    const labels = bucketLabels(start, end, bucket);
+    const series = labels.map(() => 0), previous = labels.map(() => 0), count = labels.map(() => 0);
+    for (const o of orders) { const i = bucketIndex(new Date(o.createdAt).getTime(), start, bucket); if (i >= 0 && i < series.length) { series[i] += o.total; count[i]++; } }
+    for (const o of prevOrders) { const i = bucketIndex(new Date(o.createdAt).getTime() + shift, start, bucket); if (i >= 0 && i < previous.length) previous[i] += o.total; }
+    return { labels, series: series.map(r2), previous: previous.map(r2), orders: count };
+  };
+  const views: Record<string, ReturnType<typeof chart>> = {};
+  for (const k of b.bucket === 'hour' ? ['hour'] : ['day', 'week', 'month']) { const c = chart(k); if (c.labels.length >= 2) views[k] = c; }
+  const main = views[b.bucket] || chart(b.bucket);
+  type P = { key: string; title: string; sku: string | null; productId: string | null; image: string | null; units: number; revenue: number; prevUnits: number; prevRevenue: number; orders: number; series: number[]; unitSeries: number[] };
+  const byProduct: Record<string, P> = {};
+  const keyOf = (l: Line) => l.productId || l.title;
+  const one = (l: Line) => (byProduct[keyOf(l)] ||= { key: keyOf(l), title: l.title, sku: l.sku, productId: l.productId || null, image: null, units: 0, revenue: 0, prevUnits: 0, prevRevenue: 0, orders: 0, series: main.labels.map(() => 0), unitSeries: main.labels.map(() => 0) });
+  for (const o of orders) {
+    const seen = new Set<string>();
+    for (const l of o.lines) {
+      const p = one(l);
+      p.units += l.qty; p.revenue += l.net; p.image ||= l.image || null;
+      if (!seen.has(p.key)) { p.orders++; seen.add(p.key); }
+      const i = bucketIndex(new Date(o.createdAt).getTime(), start, b.bucket); if (i >= 0 && i < p.series.length) { p.series[i] += l.net; p.unitSeries[i] += l.qty; }
+    }
+  }
+  for (const o of prevOrders) for (const l of o.lines) { const p = byProduct[keyOf(l)]; if (p) { p.prevUnits += l.qty; p.prevRevenue += l.net; } }
+  const total = Object.values(byProduct).reduce((a, p) => a + p.revenue, 0);
+  return {
+    connected: true, from: start.toISOString(), to: end.toISOString(),
+    currency: orders[0]?.currency || prevOrders[0]?.currency || 'GBP', bucket: b.bucket, labels: main.labels, series: main.series, previous: main.previous, views,
+    current: totals(orders), prior: totals(prevOrders),
+    products: Object.values(byProduct).sort((x, y) => y.revenue - x.revenue || y.units - x.units).map(p => ({
+      ...p, revenue: r2(p.revenue), prevRevenue: r2(p.prevRevenue), share: total ? p.revenue / total : null, avgPrice: p.units ? r2(p.revenue / p.units) : null,
+      series: p.series.map(r2), link: p.productId ? links.product(p.productId) : null })),
+    orders: orders.slice(0, 25).map(o => orderOut(o, links.order)),
+  };
+}
+const orderOut = (o: Order, link: (id: string) => string) => ({ id: o.id, name: o.name, createdAt: o.createdAt, total: o.total, currency: o.currency, customer: o.customer,
+  financial: o.financial, fulfilment: o.fulfilment, items: o.lines.reduce((a, l) => a + l.qty, 0), firstItem: o.lines[0]?.title || null,
+  image: o.lines.find(l => l.image)?.image || null, link: link(o.id) });
+const productLink = (env: Env, gid: string) => `https://admin.shopify.com/store/${storeHandle(env)}/products/${gid.split('/').pop()}`;
+
 export async function salesSummary(env: Env, range: Range, from?: string, to?: string, force = false) {
   if (!shopifyConfigured(env)) return notConnected('Shopify');
-  const { start, end, prevStart, prevEnd, bucket } = rangeBounds(range, from, to);
-  return cached(env, `shopify:sales:${range}:${from || ''}:${to || ''}`, range === 'today' ? 300 : 900, async () => {
-    const [{ orders, truncated }, prev] = await Promise.all([fetchOrders(env, start, end), fetchOrders(env, prevStart, prevEnd)]);
-    const labels = bucketLabels(start, end, bucket);
-    const series = labels.map(() => 0), previous = labels.map(() => 0);
-    for (const o of orders) { const i = bucketIndex(new Date(o.createdAt).getTime(), start, bucket); if (i >= 0 && i < series.length) series[i] += o.total; }
-    for (const o of prev.orders) { const i = bucketIndex(new Date(o.createdAt).getTime() - prevStart.getTime() + start.getTime(), start, bucket); if (i >= 0 && i < previous.length) previous[i] += o.total; }
-    const byProduct: Record<string, { title: string; sku: string | null; units: number; revenue: number; series: number[] }> = {};
-    for (const o of orders) for (const l of o.lines) {
-      const p = (byProduct[l.title] ||= { title: l.title, sku: l.sku, units: 0, revenue: 0, series: labels.map(() => 0) });
-      p.units += l.qty; p.revenue += l.net;
-      const i = bucketIndex(new Date(o.createdAt).getTime(), start, bucket); if (i >= 0 && i < p.series.length) p.series[i] += l.net;
-    }
-    return {
-      connected: true, truncated: truncated || prev.truncated, range, from: start.toISOString(), to: end.toISOString(),
-      currency: orders[0]?.currency || 'GBP', bucket, labels, series: series.map(r2), previous: previous.map(r2),
-      current: totals(orders), prior: totals(prev.orders),
-      products: Object.values(byProduct).sort((a, b) => b.revenue - a.revenue).map(p => ({ ...p, revenue: r2(p.revenue), series: p.series.map(r2) })),
-      orders: orders.slice(0, 25).map(o => ({ id: o.id, name: o.name, createdAt: o.createdAt, total: o.total, customer: o.customer,
-        financial: o.financial, fulfilment: o.fulfilment, items: o.lines.reduce((a, l) => a + l.qty, 0), link: orderLink(env, o.id) })),
-    };
+  const bounds = rangeBounds(range, from, to);
+  return cached(env, `shopify:sales2:${range}:${from || ''}:${to || ''}`, ['today', 'this_week', 'this_month', 'last_30_days'].includes(range) ? 300 : 900, async () => {
+    const [{ orders, truncated }, prev] = await Promise.all([fetchOrders(env, bounds.start, bounds.end), fetchOrders(env, bounds.prevStart, bounds.prevEnd)]);
+    return { ...summariseSales(orders, prev.orders, bounds, { order: id => orderLink(env, id), product: id => productLink(env, id) }),
+      range, truncated: truncated || prev.truncated, ordersLink: `https://admin.shopify.com/store/${storeHandle(env)}/orders` };
+  }, force);
+}
+
+// The newest orders, for the live activity feed. Real Shopify orders only; the page asks again every so often
+// and shows anything new as it arrives. Kept for 20 seconds so several open tabs share one request.
+export async function latestOrders(env: Env, force = false) {
+  if (!shopifyConfigured(env)) return notConnected('Shopify');
+  return cached(env, 'shopify:latest', 20, async () => {
+    const d: any = await shopifyGql(env, `{ orders(first: 12, sortKey: CREATED_AT, reverse: true) { nodes { id name createdAt cancelledAt test displayFinancialStatus displayFulfillmentStatus
+      currentTotalPriceSet { shopMoney { amount currencyCode } } customer { displayName }
+      lineItems(first: 5) { nodes { title quantity image { url } product { featuredMedia { preview { image { url } } } } } } } } }`);
+    const orders = d.orders.nodes.filter((o: any) => !o.test && !o.cancelledAt).slice(0, 10).map((o: any) => {
+      const lines = o.lineItems.nodes;
+      return { id: o.id, name: o.name, createdAt: o.createdAt, total: +o.currentTotalPriceSet.shopMoney.amount, currency: o.currentTotalPriceSet.shopMoney.currencyCode,
+        customer: o.customer?.displayName || 'Guest', financial: o.displayFinancialStatus, fulfilment: o.displayFulfillmentStatus,
+        items: lines.reduce((a: number, l: any) => a + l.quantity, 0), firstItem: lines[0]?.title || null,
+        image: lines.map((l: any) => l.product?.featuredMedia?.preview?.image?.url || l.image?.url).find(Boolean) || null, link: orderLink(env, o.id) };
+    });
+    return { connected: true, orders, ordersLink: `https://admin.shopify.com/store/${storeHandle(env)}/orders`, checkedAt: new Date().toISOString() };
   }, force);
 }
 
@@ -201,7 +253,7 @@ export async function inventory(env: Env, force = false) {
     const sold: Record<string, number> = {};
     for (const o of orders) for (const l of o.lines) { sold[l.sku || l.title] = (sold[l.sku || l.title] || 0) + l.qty; }
     return { connected: true, products: d.products.nodes.map((p: any) => ({
-      id: p.id, title: p.title, image: p.featuredMedia?.preview?.image?.url || null, link: `https://admin.shopify.com/store/${storeHandle(env)}/products/${p.id.split('/').pop()}`,
+      id: p.id, title: p.title, image: p.featuredMedia?.preview?.image?.url || null, link: productLink(env, p.id),
       variants: p.variants.nodes.map((v: any) => ({ title: v.title, sku: v.sku, stock: v.inventoryQuantity ?? 0, sold30: sold[v.sku] || 0 })),
       soldByTitle: sold[p.title] || 0,
     })) };

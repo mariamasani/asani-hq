@@ -1,23 +1,15 @@
-import { useState } from 'react';
+// Commerce: Sales (with a live order feed), Product Performance and Inventory. Shopify is the source of truth:
+// every figure and every order shown here is Shopify's own, and managing orders and products happens there.
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSub } from '../nav';
-import { fmtDate, int, money, useApi } from '../lib';
-import { BarList, I, Kpi, LineChart, NotConnected, PageHead, Spark, Status } from '../ui';
+import { ago, api, fmtDate, int, money, useApi, useStored } from '../lib';
+import { CountUp, I, NotConnected, PageHead, Seg } from '../ui';
+import { MultiLine, Sparkline, TrendChart } from '../charts';
+import { change } from '../studio';
+import { SALES_RANGES, VIEW_LABEL, breakdown, cover, mergeLive, pickView, rangeIsLive, statusWord, stockRows, type LiveOrder, type SalesRange } from '../commerce';
 
-const RANGES = [{ key: 'today', label: 'Today' }, { key: 'yesterday', label: 'Yesterday' }, { key: 'this_week', label: 'This week' }, { key: 'last_week', label: 'Last week' },
-  { key: 'this_month', label: 'This month' }, { key: 'last_month', label: 'Last month' }, { key: 'custom', label: 'Custom' }];
-
-function useSales() {
-  const [range, setRange] = useState('this_month');
-  const [from, setFrom] = useState(''); const [to, setTo] = useState('');
-  const ready = range !== 'custom' || (from && to);
-  const s = useApi<any>(ready ? `/commerce/sales?range=${range}${range === 'custom' ? `&from=${from}&to=${to}` : ''}` : null, [range, from, to]);
-  const picker = <div className="row">
-    <select className="select input" style={{ width: 160 }} value={range} onChange={e => setRange(e.target.value)} aria-label="Date range">{RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}</select>
-    {range === 'custom' && <><input className="input" type="date" style={{ width: 150 }} value={from} onChange={e => setFrom(e.target.value)} /><span className="muted">to</span><input className="input" type="date" style={{ width: 150 }} value={to} onChange={e => setTo(e.target.value)} /></>}
-    {s.data?.connected && <button className="btn ghost sm" onClick={() => s.reload('&refresh=1')}>{I.refresh} Refresh</button>}
-  </div>;
-  return { s, picker, ready };
-}
+const BLUE = '#1E8AB0', ROSE = '#C2507A', VIOLET = '#7A5CC8';
+const COMPARE = [BLUE, ROSE, VIOLET];
 
 export default function Commerce() {
   const sub = useSub('commerce');
@@ -25,92 +17,317 @@ export default function Commerce() {
   const tab = sub.key;
   return <>
     <PageHead title={sub.label} />
-    {tab === 'sales' && <Sales />}
-    {tab === 'orders' && <Orders />}
-    {tab === 'products' && <ProductPerf />}
-    {tab === 'inventory' && <Inventory />}
+    <div className="commerce page-fade" key={tab}>
+      {tab === 'sales' && <Sales />}
+      {tab === 'products' && <ProductPerf />}
+      {tab === 'inventory' && <Inventory />}
+    </div>
   </>;
 }
 
-const ok = (s: any) => s.data && s.data.connected !== false && !s.data.error;
-const Gate = ({ s, children }: { s: any; children: any }) => s.error ? <div className="error">{s.error}</div> : !s.data ? <p className="small muted">Loading Shopify…</p>
-  : s.data.connected === false ? <NotConnected what="Shopify" /> : s.data.error ? <div className="error">{s.data.error}</div> : children;
+// ── shared pieces
+function useSales() {
+  const [range, setRange] = useStored<SalesRange>('asani.commerce.range', 'this_month');
+  const [from, setFrom] = useState(''), [to, setTo] = useState('');
+  const ready = range !== 'custom' || (!!from && !!to && from <= to);
+  const s = useApi<any>(ready ? `/commerce/sales?range=${range}${range === 'custom' ? `&from=${from}&to=${to}` : ''}` : null, [range, from, to]);
+  const picker = <div className="com-range">
+    <select className="select input" value={range} onChange={e => setRange(e.target.value as SalesRange)} aria-label="Date range">{SALES_RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}</select>
+    {range === 'custom' && <><input className="input" type="date" aria-label="From" value={from} onChange={e => setFrom(e.target.value)} /><span className="muted small">to</span>
+      <input className="input" type="date" aria-label="To" value={to} onChange={e => setTo(e.target.value)} /></>}
+  </div>;
+  return { s, range, to, picker, ready };
+}
 
+const ok = (s: any) => s.data && s.data.connected !== false && !s.data.error;
+function Gate({ s, children, what = 'sales' }: { s: any; children: ReactNode; what?: string }) {
+  if (s.error) return <div className="error">{s.error}</div>;
+  if (!s.data) return <div className="com-loading" aria-busy="true"><span /><span /><span /><span /><p className="small muted">Loading {what} from Shopify…</p></div>;
+  if (s.data.connected === false) return <NotConnected what="Shopify" />;
+  if (s.data.error) return <div className="error">{s.data.error}</div>;
+  return <>{children}</>;
+}
+function EmptyState({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
+  return <div className="com-empty"><span className="com-empty-ic" aria-hidden="true">{icon}</span><b>{title}</b>{children && <span className="small muted">{children}</span>}</div>;
+}
+const BAG = <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M6 7h12l-1 13H7z" /><path d="M9 7a3 3 0 0 1 6 0" /></svg>;
+const CHART = <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19h16" /><path d="m5 15 4-4 3 3 6-6" /></svg>;
+const BOX = <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m3 7 9-4 9 4-9 4z" /><path d="M3 7v10l9 4 9-4V7" /><path d="M12 11v10" /></svg>;
+
+function Thumb({ src, name, size = 40 }: { src?: string | null; name: string; size?: number }) {
+  const [bad, setBad] = useState(false);
+  return <span className="com-thumb" style={{ width: size, height: size }}>
+    {src && !bad ? <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBad(true)} /> : <span aria-hidden="true">{(name || '?').trim()[0]?.toUpperCase()}</span>}</span>;
+}
+function Change({ now, before, label = 'vs previous' }: { now: number | null | undefined; before: number | null | undefined; label?: string }) {
+  const c = change(now, before);
+  if (c == null) return <span className="chg none">No earlier sales to compare</span>;
+  return <span className={'chg ' + (Math.abs(c) < 0.005 ? 'flat' : c > 0 ? 'up' : 'down')}>{Math.abs(c) < 0.005 ? '→' : c > 0 ? '↑' : '↓'} {Math.abs(c * 100).toFixed(0)}%<span className="chg-vs"> {label}</span></span>;
+}
+
+// ── live orders: asks Shopify every 30 seconds while the page is open and showing
+function useLive(onNew: (ids: string[]) => void) {
+  const [state, setState] = useState<{ orders: LiveOrder[] | null; connected: boolean; error: string | null; checkedAt: string | null; ordersLink: string | null }>({ orders: null, connected: true, error: null, checkedAt: null, ordersLink: null });
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [pulse, setPulse] = useState(0);
+  const cb = useRef(onNew); cb.current = onNew;
+  const seen = useRef<LiveOrder[]>([]);
+  useEffect(() => {
+    let alive = true, first = true;
+    const check = async () => {
+      try {
+        const r = await api<any>('/commerce/live');
+        if (!alive) return;
+        if (r.connected === false) { setState(s => ({ ...s, connected: false, orders: [] })); return; }
+        // merged here, not inside a state updater: the first answer is what was already there, never news
+        const { list, fresh: f } = mergeLive(seen.current, r.orders || []);
+        seen.current = list;
+        if (!first && f.length) { setFresh(new Set(f)); setPulse(p => p + 1); cb.current(f); }
+        first = false;
+        setState({ orders: list, connected: true, error: null, checkedAt: r.checkedAt || new Date().toISOString(), ordersLink: r.ordersLink || null });
+      } catch (e: any) { if (alive) setState(s => ({ ...s, error: e.message, orders: s.orders || [] })); }
+    };
+    check();
+    const t = setInterval(() => { if (document.visibilityState === 'visible') check(); }, 30000);
+    // coming back to the tab checks straight away
+    const back = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', back);
+    return () => { alive = false; clearInterval(t); document.removeEventListener('visibilitychange', back); };
+  }, []);
+  return { ...state, fresh, pulse };
+}
+
+// ═════════════════════════════ Sales ═════════════════════════════
 function Sales() {
-  const { s, picker, ready } = useSales();
+  const { s, range, to, picker, ready } = useSales();
+  const [view, setView] = useStored<string>('asani.commerce.view', 'day');
+  const [bump, setBump] = useState(false);
+  useEffect(() => { if (!bump) return; const t = setTimeout(() => setBump(false), 1800); return () => clearTimeout(t); }, [bump]);
+  const live = useLive(() => {
+    // a new order: Shopify's figures for this period are fetched again, and the counters roll up to them
+    if (rangeIsLive(range, to)) { s.reload('&refresh=1'); setBump(true); }
+  });
   const d = s.data, c = d?.current, p = d?.prior;
+  const v = pickView(d?.views, view, d?.bucket || 'day');
+  const chart = d?.views?.[v];
+  const hasSales = !!c && c.orders > 0;
   return <div className="stack" style={{ gap: 16 }}>
-    {picker}
+    <div className="com-bar">{picker}<span className="spacer" />
+      <LiveBadge live={live} />
+      {ok(s) && <button className="btn ghost sm" onClick={() => s.reload('&refresh=1')} disabled={s.loading}>{I.refresh} {s.loading ? 'Refreshing…' : 'Refresh'}</button>}
+    </div>
     {!ready ? <p className="small muted">Pick a start and end date.</p> : <Gate s={s}>{ok(s) && <>
-      {d.truncated && <div className="notice">Showing the most recent 2,000 orders in this range.</div>}
-      <div className="grid g4">
-        <Kpi label="Total sales" value={money(c.totalSales)} now={c.totalSales} before={p.totalSales} />
-        <Kpi label="Net sales" value={money(c.netSales)} now={c.netSales} before={p.netSales} />
-        <Kpi label="Orders" value={int(c.orders)} now={c.orders} before={p.orders} />
-        <Kpi label="Average order value" value={money(c.aov, 2)} now={c.aov} before={p.aov} />
+      {d.truncated && <div className="notice small">Showing the most recent 2,000 orders in this period.</div>}
+      <div className="primary-grid com-kpis">
+        <Kpi k="total" label="Total revenue" tint="var(--powder-50)" accent={BLUE} value={c.totalSales} fmt={n => money(n)} before={p.totalSales} sub="Including shipping and tax" bump={bump} />
+        <Kpi k="net" label="Net revenue" tint="var(--blush-50)" accent={ROSE} value={c.netSales} fmt={n => money(n)} before={p.netSales} sub="After discounts and refunds" bump={bump} />
+        <Kpi k="orders" label="Orders" tint="var(--sage-50, #F3F8F4)" accent="#4E9A5B" value={c.orders} fmt={int} before={p.orders} sub={`${int(c.units)} units`} bump={bump} />
+        <Kpi k="aov" label="Average order value" tint="var(--butter-50, #FFF9EA)" accent={VIOLET} value={c.aov} fmt={n => money(n, 2)} before={p.orders ? p.aov : null} />
       </div>
-      <div className="grid g3 top">
-        <div className="card span2"><div className="card-head"><h2>Sales over time</h2><span className="tiny muted">Solid: this period · dashed: previous period</span></div>
-          <LineChart labels={d.labels} series={d.series} previous={d.previous} fmt={n => money(n)} /></div>
-        <div className="card"><div className="card-head"><h2>Breakdown</h2></div>
-          {[['Gross sales', c.grossSales, p.grossSales], ['Discounts', -c.discounts, -p.discounts], ['Refunds', -c.refunds, -p.refunds], ['Net sales', c.netSales, p.netSales]].map(([l, v, b]: any, i) =>
-            <div key={l} className="list-item" style={i === 3 ? { fontWeight: 600 } : undefined}><span style={{ flex: 1 }}>{l}</span><span className="small muted num">{money(b)}</span><span className="num" style={{ width: 90, textAlign: 'right' }}>{money(v)}</span></div>)}
-          <div className="list-item"><span style={{ flex: 1 }}>Units sold</span><span className="small muted num">{int(p.units)}</span><span className="num" style={{ width: 90, textAlign: 'right' }}>{int(c.units)}</span></div>
-          <p className="tiny muted">Right column is this period, grey is the previous one. Total sales includes shipping and tax; net sales doesn’t.</p></div>
+
+      <div className="com-grid">
+        <section className="card com-chart">
+          <div className="card-head"><h2>Sales over time</h2><span className="spacer" />
+            {Object.keys(d.views || {}).length > 1 && <Seg value={v} onChange={setView} items={Object.keys(d.views).map(k => ({ key: k, label: VIEW_LABEL[k] || k }))} />}</div>
+          {!hasSales ? <EmptyState icon={CHART} title="No sales in this period yet">{rangeIsLive(range, to) ? 'The chart fills in as orders come in.' : 'Try a longer or more recent period.'}</EmptyState>
+            : chart ? <>
+              <div className="com-legend small muted"><span><i style={{ background: BLUE }} />This period</span><span><i className="dash" />Previous period</span></div>
+              <TrendChart label="Sales over time" points={chart.labels.map((l: string, i: number) => ({ label: l, value: chart.series[i] }))}
+                compare={chart.labels.map((l: string, i: number) => ({ label: l, value: chart.previous[i] }))} colour={BLUE} fill="#97C2CC" fmt={n => money(n)} height={250} />
+            </> : <EmptyState icon={CHART} title="Not enough of this period for a chart">Choose a longer period to see sales over time.</EmptyState>}
+        </section>
+        <LiveFeed live={live} />
       </div>
-      <div className="card"><div className="card-head"><h2>Revenue by product</h2></div>
-        {d.products.length ? <BarList rows={d.products.slice(0, 8).map((x: any) => ({ label: x.title, value: x.revenue, sub: `${x.units} units` }))} fmt={n => money(n)} /> : <p className="small muted">No sales in this range.</p>}</div>
+
+      <div className="com-grid">
+        <section className="card com-break">
+          <div className="card-head"><h2>Revenue breakdown</h2><span className="tiny muted">Gross sales to net</span></div>
+          {!hasSales ? <EmptyState icon={BAG} title="Nothing to break down yet">Gross sales, discounts, refunds and net sales show once there are orders in this period.</EmptyState> : <>
+            <div className="brk">{breakdown(c).map(r => <div key={r.key} className={'brk-row ' + r.kind} data-key={r.key}>
+              <span className="brk-label">{r.label}</span>
+              <span className="brk-track"><span className="brk-bar" style={{ ['--w' as any]: Math.max(r.value ? 0.015 : 0, r.width) }} /></span>
+              <b className="num brk-val">{r.kind === 'minus' && r.value ? '−' : ''}{money(Math.abs(r.value), 2)}</b>
+            </div>)}</div>
+            <p className="tiny muted" style={{ margin: '10px 0 0' }}>Net sales are gross sales less discounts and refunds; total revenue also includes shipping and tax. Previous period: {money(p.netSales, 2)} net.</p>
+          </>}
+        </section>
+        <section className="card com-recent">
+          <div className="card-head"><h2>Recent orders</h2><span className="spacer" />
+            {d.ordersLink && <a className="btn ghost sm" href={d.ordersLink} target="_blank" rel="noreferrer">Manage orders in Shopify {I.ext}</a>}</div>
+          {!d.orders.length ? <EmptyState icon={BAG} title="No orders in this period">They’ll appear here, newest first.</EmptyState>
+            : <ul className="rec-list">{d.orders.slice(0, 5).map((o: any) => <li key={o.id}>
+              <a href={o.link} target="_blank" rel="noreferrer" className="rec-row" title="Open in Shopify">
+                <Thumb src={o.image} name={o.firstItem || o.customer} size={34} />
+                <span className="rec-main"><b>{o.name}</b><span className="tiny muted">{o.customer} · {fmtDate(o.createdAt, true)}</span></span>
+                <span className="rec-tags"><span className={'badge ' + (o.financial === 'PAID' ? 'good' : '')}>{statusWord(o.financial)}</span>
+                  <span className={'badge ' + (o.fulfilment === 'FULFILLED' ? 'good' : o.fulfilment === 'UNFULFILLED' ? 'gold' : '')}>{statusWord(o.fulfilment)}</span></span>
+                <b className="num">{money(o.total, 2)}</b>
+              </a></li>)}</ul>}
+        </section>
+      </div>
     </>}</Gate>}
   </div>;
 }
 
-function Orders() {
-  const { s, picker, ready } = useSales();
-  return <div className="stack" style={{ gap: 16 }}>{picker}
-    {ready && <Gate s={s}>{ok(s) && <div className="card flush"><div className="table-wrap"><table className="t">
-      <thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Payment</th><th>Fulfilment</th><th className="r">Value</th><th /></tr></thead>
-      <tbody>{s.data.orders.map((o: any) => <tr key={o.id} className="click" onClick={() => window.open(o.link, '_blank', 'noopener')}>
-        <td className="strong">{o.name}</td><td className="small">{fmtDate(o.createdAt, true)}</td><td>{o.customer}</td>
-        <td><span className="badge">{o.financial?.toLowerCase().replace(/_/g, ' ')}</span></td>
-        <td><span className={'badge ' + (o.fulfilment === 'FULFILLED' ? 'good' : o.fulfilment === 'UNFULFILLED' ? 'gold' : '')}>{o.fulfilment?.toLowerCase().replace(/_/g, ' ')}</span></td>
-        <td className="r num">{money(o.total, 2)}</td><td className="r">{I.ext}</td></tr>)}</tbody></table></div>
-      {!s.data.orders.length && <p className="small muted" style={{ padding: 16 }}>No orders in this range.</p>}
-      <p className="tiny muted" style={{ padding: '10px 14px' }}>The latest 25 orders in the range. Open one to manage it in Shopify.</p></div>}</Gate>}
+function Kpi({ k, label, tint, accent, value, fmt, before, sub, bump }: { k: string; label: string; tint: string; accent: string; value: number; fmt: (n: number) => string; before: number | null; sub?: string; bump?: boolean }) {
+  return <div className={'pmetric com-kpi' + (bump ? ' bump' : '')} data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
+    <div className="pm-label"><span className="pm-dot" />{label}</div>
+    <div className="pm-value"><CountUp value={value} format={fmt} /></div>
+    {sub && <div className="tiny muted">{sub}</div>}
+    <div className="pm-foot"><Change now={value} before={before} /></div>
   </div>;
 }
 
+function LiveBadge({ live }: { live: ReturnType<typeof useLive> }) {
+  if (!live.connected) return null;
+  return <span className={'live-badge' + (live.error ? ' off' : '')} title={live.error || (live.checkedAt ? `Last checked ${new Date(live.checkedAt).toLocaleTimeString('en-GB')}` : 'Connecting')}>
+    <span className="live-dot" key={live.pulse} />{live.error ? 'Live updates paused' : 'Live'}</span>;
+}
+
+function LiveFeed({ live }: { live: ReturnType<typeof useLive> }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30000); return () => clearInterval(t); }, []);   // keeps "2m ago" current
+  return <section className="card com-live" aria-live="polite">
+    <div className="card-head"><h2>Live orders</h2><span className="spacer" /><span className={'live-dot sm' + (live.error ? ' off' : '')} key={live.pulse} aria-hidden="true" /></div>
+    {live.orders == null ? <p className="small muted">Checking Shopify…</p>
+      : live.error && !live.orders.length ? <EmptyState icon={BAG} title="Couldn’t reach Shopify just now">{live.error}</EmptyState>
+      : !live.orders.length ? <EmptyState icon={BAG} title="No orders yet">New orders appear here as soon as Shopify has them.</EmptyState>
+      : <ol className="live-list">{live.orders.map(o => <li key={o.id} className={live.fresh.has(o.id) ? 'arrive' : ''} data-id={o.id}>
+        <a href={o.link} target="_blank" rel="noreferrer" title="Open in Shopify">
+          <Thumb src={o.image} name={o.firstItem || o.customer} size={36} />
+          <span className="live-main"><b>{o.customer}</b><span className="tiny muted">{o.name} · {o.items} item{o.items === 1 ? '' : 's'}{o.firstItem ? ` · ${o.firstItem}` : ''}</span></span>
+          <span className="live-side"><b className="num">{money(o.total, 2)}</b><span className="tiny muted">{ago(o.createdAt)}</span></span>
+        </a></li>)}</ol>}
+    <p className="tiny muted live-note">Checked every 30 seconds while this page is open{live.checkedAt ? ` · last ${new Date(live.checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}.</p>
+  </section>;
+}
+
+// ═════════════════════════════ Product Performance ═════════════════════════════
 function ProductPerf() {
   const { s, picker, ready } = useSales();
-  return <div className="stack" style={{ gap: 16 }}>{picker}
-    {ready && <Gate s={s}>{ok(s) && <div className="card flush"><div className="table-wrap"><table className="t">
-      <thead><tr><th>Product</th><th className="r">Units</th><th className="r">Revenue</th><th className="r">Share</th><th>Over time</th></tr></thead>
-      <tbody>{s.data.products.map((x: any) => <tr key={x.title}><td className="strong">{x.title}</td><td className="r num">{int(x.units)}</td><td className="r num">{money(x.revenue)}</td>
-        <td className="r num">{s.data.current.netSales ? Math.round(x.revenue / s.data.products.reduce((a: number, y: any) => a + y.revenue, 0) * 100) + '%' : '–'}</td>
-        <td><Spark values={x.series} /></td></tr>)}</tbody></table></div>
-      {!s.data.products.length && <p className="small muted" style={{ padding: 16 }}>No sales in this range.</p>}</div>}</Gate>}
+  const [metric, setMetric] = useStored<'revenue' | 'units'>('asani.commerce.metric', 'revenue');
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const d = s.data;
+  const products: any[] = d?.products || [];
+  const chosen = picked ?? products.slice(0, Math.min(3, products.length)).map(p => p.key);
+  const toggle = (k: string) => setPicked(cur => { const c = cur ?? chosen; return c.includes(k) ? c.filter(x => x !== k) : c.length >= 3 ? [...c.slice(1), k] : [...c, k]; });
+  const val = (p: any) => metric === 'revenue' ? p.revenue : p.units;
+  const fmt = (n: number) => metric === 'revenue' ? money(n) : int(Math.round(n));
+  const ranked = useMemo(() => [...products].sort((a, b) => val(b) - val(a)), [products, metric]);
+  const top = Math.max(1, ...products.map(val));
+  return <div className="stack" style={{ gap: 16 }}>
+    <div className="com-bar">{picker}<span className="spacer" /><Seg value={metric} onChange={setMetric} items={[{ key: 'revenue', label: 'Revenue' }, { key: 'units', label: 'Units sold' }]} />
+      {ok(s) && <button className="btn ghost sm" onClick={() => s.reload('&refresh=1')}>{I.refresh} Refresh</button>}</div>
+    {!ready ? <p className="small muted">Pick a start and end date.</p> : <Gate s={s} what="products">{ok(s) && (!products.length
+      ? <div className="card"><EmptyState icon={BOX} title="No product sales in this period">Bestsellers, trends and comparisons show here once products sell. Try a longer period.</EmptyState></div> : <>
+      <div className="best-grid">{ranked.slice(0, 3).map((x, i) => <article key={x.key} className="best-card" data-rank={i + 1}>
+        <div className="best-img"><Thumb src={x.image} name={x.title} size={96} /><span className="best-rank">No. {i + 1}</span></div>
+        <div className="best-body">
+          <b className="best-title">{x.title}</b>
+          <div className="best-figs"><span><span className="tiny muted">Revenue</span><b className="num"><CountUp value={x.revenue} format={n => money(n)} /></b></span>
+            <span><span className="tiny muted">Units</span><b className="num"><CountUp value={x.units} format={n => int(Math.round(n))} /></b></span></div>
+          <div className="row nowrap" style={{ gap: 8 }}><Change now={val(x)} before={metric === 'revenue' ? x.prevRevenue : x.prevUnits} />
+            <span className="spacer" /><Sparkline values={metric === 'revenue' ? x.series : x.unitSeries} colour={COMPARE[i]} /></div>
+        </div>
+      </article>)}</div>
+
+      <div className="com-grid even">
+        <section className="card">
+          <div className="card-head"><h2>{metric === 'revenue' ? 'Revenue by product' : 'Units sold by product'}</h2><span className="tiny muted">Top {Math.min(8, ranked.length)}</span></div>
+          <ul className="prod-bars">{ranked.slice(0, 8).map(x => <li key={x.key}>
+            <Thumb src={x.image} name={x.title} size={30} />
+            <span className="pb-main"><span className="pb-name">{x.title}</span><span className="pb-track"><span className="pb-bar" style={{ ['--w' as any]: val(x) / top }} /></span></span>
+            <b className="num">{fmt(val(x))}</b></li>)}</ul>
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Compare products</h2><span className="tiny muted">Choose up to three</span></div>
+          <div className="cmp-chips">{ranked.slice(0, 10).map(x => { const at = chosen.indexOf(x.key);
+            return <button key={x.key} className={'cmp-chip' + (at >= 0 ? ' on' : '')} aria-pressed={at >= 0} onClick={() => toggle(x.key)} style={at >= 0 ? { ['--c' as any]: COMPARE[at] } : undefined}>
+              {at >= 0 && <i />}{x.title}</button>; })}</div>
+          {d.labels.length < 2 ? <EmptyState icon={CHART} title="Not enough of this period to compare">Choose a longer period.</EmptyState>
+            : !chosen.length ? <EmptyState icon={CHART} title="Pick a product to compare" />
+            : <MultiLine label="Product comparison" labels={d.labels} fmt={fmt}
+              series={chosen.map((k, i) => { const x = products.find(p => p.key === k)!; return { name: x.title, colour: COMPARE[i], values: metric === 'revenue' ? x.series : x.unitSeries }; })} />}
+        </section>
+      </div>
+
+      <section className="card flush">
+        <div className="card-head pad"><h2>All products</h2><span className="tiny muted">{products.length} sold in this period</span></div>
+        <div className="table-wrap"><table className="t com-table">
+          <thead><tr><th>Product</th><th className="r">Units</th><th className="r">Revenue</th><th className="r">Share</th><th className="r">Avg price</th><th>vs previous</th><th>Trend</th><th /></tr></thead>
+          <tbody>{ranked.map((x, i) => <tr key={x.key} data-key={x.key}>
+            <td><div className="row nowrap" style={{ gap: 10 }}><Thumb src={x.image} name={x.title} size={34} /><span><b>{x.title}</b>{x.sku && <div className="tiny muted">{x.sku}</div>}</span></div></td>
+            <td className="r num">{int(x.units)}</td><td className="r num">{money(x.revenue, 2)}</td>
+            <td className="r num">{x.share == null ? '–' : `${Math.round(x.share * 100)}%`}</td>
+            <td className="r num">{x.avgPrice == null ? '–' : money(x.avgPrice, 2)}</td>
+            <td><Change now={val(x)} before={metric === 'revenue' ? x.prevRevenue : x.prevUnits} label="" /></td>
+            <td><Sparkline values={metric === 'revenue' ? x.series : x.unitSeries} colour={i < 3 ? COMPARE[i] : '#8C93A8'} /></td>
+            <td className="r">{x.link && <a className="icon-btn" href={x.link} target="_blank" rel="noreferrer" aria-label={`Open ${x.title} in Shopify`} title="Open in Shopify">{I.ext}</a>}</td>
+          </tr>)}</tbody></table></div>
+      </section>
+    </>)}</Gate>}
   </div>;
 }
 
+// ═════════════════════════════ Inventory ═════════════════════════════
 function Inventory() {
   const s = useApi<any>('/commerce/inventory');
+  const [show, setShow] = useStored<'all' | 'attention'>('asani.commerce.stock', 'all');
+  const [q, setQ] = useState('');
   const d = s.data;
+  const rows = useMemo(() => d?.products ? stockRows(d.products) : [], [d]);
+  const alerts = rows.filter(r => r.state !== 'ok');
+  const list = rows.filter(r => show === 'all' || r.state !== 'ok').filter(r => !q || `${r.title} ${r.variant || ''} ${r.sku || ''}`.toLowerCase().includes(q.toLowerCase()));
+  const lead = d?.settings?.leadTimeDays ?? 60;
   return <div className="stack" style={{ gap: 16 }}>
-    <Gate s={s}>{ok(s) && <>
-      <div className="row"><span className="small soft">Estimated days of stock use the last 30 days of sales. Set a reorder point on each product (by SKU) in Products, or use the default in Settings.</span><span className="spacer" />
-        <button className="btn ghost sm" onClick={() => s.reload('?refresh=1')}>{I.refresh} Refresh</button></div>
-      <div className="grid g4">
-        <Kpi label="Active products" value={d.products.length} />
-        <Kpi label="Units in stock" value={int(d.products.reduce((a: number, p: any) => a + Math.max(0, p.stock), 0))} />
-        <Kpi label="Need reordering" value={d.needsAction} sub={`Lead time set to ${d.settings.leadTimeDays} days`} />
-        <Kpi label="Sold · last 30 days" value={int(d.products.reduce((a: number, p: any) => a + p.variants.reduce((b: number, v: any) => b + v.sold30, 0), 0))} sub="units" />
+    <div className="com-bar"><span className="small soft" style={{ maxWidth: 640 }}>Days of stock are estimated from the last 30 days of sales. Reorder thresholds come from each product’s reorder point (by SKU) in Products, or the default in Settings.</span>
+      <span className="spacer" />{ok(s) && <button className="btn ghost sm" onClick={() => s.reload('?refresh=1')} disabled={s.loading}>{I.refresh} {s.loading ? 'Refreshing…' : 'Refresh'}</button>}</div>
+    <Gate s={s} what="stock">{ok(s) && (!rows.length ? <div className="card"><EmptyState icon={BOX} title="No active products in Shopify">Stock levels show here once products are active in your store.</EmptyState></div> : <>
+      <div className="primary-grid com-kpis">
+        <Stat k="products" label="Active products" value={d.products.length} tint="var(--powder-50)" accent={BLUE} />
+        <Stat k="units" label="Units in stock" value={rows.reduce((a, r) => a + Math.max(0, r.stock), 0)} tint="var(--blush-50)" accent={ROSE} />
+        <Stat k="alerts" label="Low-stock alerts" value={alerts.length} tint={alerts.length ? 'var(--blush-50)' : 'var(--sage-50, #F3F8F4)'} accent={alerts.length ? ROSE : '#4E9A5B'} sub={`Lead time ${lead} days`} />
+        <Stat k="sold" label="Sold · last 30 days" value={rows.reduce((a, r) => a + r.sold30, 0)} tint="var(--butter-50, #FFF9EA)" accent={VIOLET} sub="units" />
       </div>
-      <div className="card flush"><div className="table-wrap"><table className="t">
-        <thead><tr><th>Product / variant</th><th className="r">In stock</th><th className="r">Reorder at</th><th className="r">Sold 30d</th><th className="r">Days left <span className="estimate">est.</span></th><th>Runs out</th><th>Status</th></tr></thead>
-        <tbody>{d.products.flatMap((p: any) => p.variants.map((v: any, i: number) => <tr key={p.id + i}>
-          <td>{i === 0 && <div className="row nowrap">{p.image && <img src={p.image} alt="" width="32" height="32" style={{ borderRadius: 4, objectFit: 'cover' }} />}<a className="strong" href={p.link} target="_blank" rel="noreferrer">{p.title}</a></div>}
-            {(p.variants.length > 1 || v.title !== 'Default Title') && <div className="small muted" style={{ paddingLeft: p.image ? 42 : 0 }}>{v.title}{v.sku ? ` · ${v.sku}` : ''}</div>}</td>
-          <td className="r num">{int(v.stock)}</td><td className="r num">{v.reorderPoint}</td><td className="r num">{v.sold30}</td><td className="r num">{v.daysLeft ?? '–'}</td>
-          <td className="small">{v.runsOut ? fmtDate(v.runsOut) : '–'}</td><td><Status v={v.state === 'ok' ? null : v.state} />{v.state === 'ok' && <span className="small muted">OK</span>}</td></tr>))}</tbody></table></div></div>
-    </>}</Gate>
+
+      <section className={'card stock-alerts' + (alerts.length ? '' : ' calm')}>
+        <div className="card-head"><h2>Low-stock alerts</h2><span className="tiny muted">{alerts.length ? `${alerts.length} to look at` : 'All clear'}</span></div>
+        {!alerts.length ? <EmptyState icon={BOX} title="Everything is stocked">Nothing is below its reorder threshold or due to run out within the lead time.</EmptyState>
+          : <ul className="alert-list">{alerts.slice(0, 6).map(r => <li key={r.key} className={r.state}>
+            <Thumb src={r.image} name={r.title} size={40} />
+            <span className="al-main"><b>{r.title}</b><span className="tiny muted">{[r.variant, r.sku].filter(Boolean).join(' · ') || 'Single variant'}</span></span>
+            <span className="al-figs"><b className="num">{int(r.stock)}</b><span className="tiny muted">in stock · reorder at {int(r.reorderPoint)}</span></span>
+            <span className={'stock-tag ' + r.state}>{r.state === 'out' ? 'Out of stock' : r.daysLeft != null ? `≈ ${r.daysLeft} days left` : 'Below threshold'}</span>
+            <a className="icon-btn" href={r.link} target="_blank" rel="noreferrer" aria-label={`Open ${r.title} in Shopify`}>{I.ext}</a>
+          </li>)}</ul>}
+        {alerts.length > 6 && <button className="btn ghost sm" onClick={() => setShow('attention')}>See all {alerts.length}</button>}
+      </section>
+
+      <section className="card flush">
+        <div className="row stock-bar"><input className="input" placeholder="Search products or SKUs" aria-label="Search stock" value={q} onChange={e => setQ(e.target.value)} />
+          <Seg value={show} onChange={setShow} items={[{ key: 'all', label: 'All' }, { key: 'attention', label: `Needs attention${alerts.length ? ` (${alerts.length})` : ''}` }]} /></div>
+        {!list.length ? <EmptyState icon={BOX} title={show === 'attention' ? 'Nothing needs attention' : 'Nothing matches'} />
+          : <div className="table-wrap"><table className="t com-table stock-table">
+          <thead><tr><th>Product</th><th className="r">In stock</th><th className="r">Reorder at</th><th className="r">Sold · 30 days</th><th>Days left <span className="estimate">est.</span></th><th>Runs out</th><th>Status</th></tr></thead>
+          <tbody>{list.map(r => { const cv = cover(r.daysLeft, lead);
+            return <tr key={r.key} data-state={r.state}>
+              <td><div className="row nowrap" style={{ gap: 10 }}><Thumb src={r.image} name={r.title} size={34} /><span><a className="strong" href={r.link} target="_blank" rel="noreferrer">{r.title}</a>
+                {(r.variant || r.sku) && <div className="tiny muted">{[r.variant, r.sku].filter(Boolean).join(' · ')}</div>}</span></div></td>
+              <td className="r num">{int(r.stock)}</td><td className="r num">{int(r.reorderPoint)}</td><td className="r num">{int(r.sold30)}</td>
+              <td>{r.daysLeft == null ? <span className="muted small" title="No sales in the last 30 days">No recent sales</span>
+                : <span className="days"><span className="days-track"><span className={'days-bar ' + r.state} style={{ ['--w' as any]: cv }} /></span><b className="num">{int(r.daysLeft)}</b></span>}</td>
+              <td className="small nowrap">{r.runsOut ? fmtDate(r.runsOut) : '–'}</td>
+              <td><span className={'stock-tag ' + r.state}>{r.state === 'out' ? 'Out of stock' : r.state === 'reorder' ? 'Reorder' : 'In stock'}</span></td>
+            </tr>; })}</tbody></table></div>}
+      </section>
+    </>)}</Gate>
+  </div>;
+}
+
+function Stat({ k, label, value, tint, accent, sub }: { k: string; label: string; value: number; tint: string; accent: string; sub?: string }) {
+  return <div className="pmetric com-kpi" data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
+    <div className="pm-label"><span className="pm-dot" />{label}</div>
+    <div className="pm-value"><CountUp value={value} format={n => int(Math.round(n))} /></div>
+    {sub && <div className="tiny muted">{sub}</div>}
   </div>;
 }

@@ -29,8 +29,10 @@ export function niceMax(v: number) {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
 }
 
-export function TrendChart({ points, colour, fill, fmt, height = 220, zero = true, area = true, label }: {
+export function TrendChart({ points, colour, fill, fmt, height = 220, zero = true, area = true, label, compare, compareLabel = 'Previous period' }: {
   points: Point[]; colour: string; fill?: string; fmt: (n: number) => string; height?: number; zero?: boolean; area?: boolean; label: string;
+  compare?: Point[];   // the same stretch of the period before, as a quiet dashed line
+  compareLabel?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(600);
@@ -39,7 +41,8 @@ export function TrendChart({ points, colour, fill, fmt, height = 220, zero = tru
   const vals = points.map(p => p.value).filter((v): v is number => v != null);
   if (vals.length < 2) return null;
   const pad = { l: 44, r: 10, t: 12, b: 26 };
-  const hi = Math.max(...vals), lo0 = Math.min(...vals);
+  const cvals = (compare || []).map(p => p.value).filter((v): v is number => v != null);
+  const hi = Math.max(...vals, ...cvals), lo0 = Math.min(...vals);
   // totals like followers sit far from zero, so their axis fits the values
   const lo = zero ? 0 : Math.max(0, lo0 - Math.max(1, hi - lo0) * .25);
   const top = zero ? niceMax(hi * 1.05) : hi + Math.max(1, hi - lo0) * .25;
@@ -56,6 +59,7 @@ export function TrendChart({ points, colour, fill, fmt, height = 220, zero = tru
       {ticks.map((v, n) => <g key={n}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} className="grid-line" />
         <text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" className="axis">{fmt(v)}</text></g>)}
       {points.map((p, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 7} textAnchor={i === 0 ? 'start' : i === points.length - 1 ? 'end' : 'middle'} className="axis">{p.label}</text>)}
+      {compare && cvals.length > 1 && <path className="trend-compare" d={linePath(compare, x, y)} fill="none" strokeWidth="1.5" strokeDasharray="4 4" />}
       <g key={sig}>
         {area && <path className="trend-area" d={areaPath(points, x, y, y(lo))} fill={fill || colour} />}
         <path className="trend-line" d={linePath(points, x, y)} pathLength={1} fill="none" stroke={colour} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
@@ -64,7 +68,8 @@ export function TrendChart({ points, colour, fill, fmt, height = 220, zero = tru
         <circle cx={x(h)} cy={y(points[h].value!)} r="4.5" fill={colour} stroke="#fff" strokeWidth="2" /></g>}
     </svg>
     {h != null && <div className="chart-tip" style={{ left: Math.min(Math.max(0, x(h) - 70), w - 150) }}>
-      <span className="tiny muted">{points[h].label}</span><b className="num">{fmt(points[h].value!)}</b></div>}
+      <span className="tiny muted">{points[h].label}</span><b className="num">{fmt(points[h].value!)}</b>
+      {compare?.[h]?.value != null && <span className="tiny muted">{compareLabel}: {fmt(compare[h].value!)}</span>}</div>}
   </div>;
 }
 
@@ -119,5 +124,37 @@ export function StackedBars({ labels, a, b, colours, names, fmt, height = 220, l
       <span className="tip-row"><i style={{ background: colours[0] }} />{names[0]} <b className="num">{a[hover] == null ? '—' : fmt(a[hover]!)}</b></span>
       <span className="tip-row"><i style={{ background: colours[1] }} />{names[1]} <b className="num">{b[hover] == null ? '—' : fmt(b[hover]!)}</b></span>
     </div>}
+  </div>;
+}
+
+// a few lines on one scale, for comparing (e.g. products); a legend names them, the hover shows each value
+export function MultiLine({ labels, series, fmt, height = 240, label }: {
+  labels: string[]; series: { name: string; colour: string; values: number[] }[]; fmt: (n: number) => string; height?: number; label: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(600);
+  const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => { const ro = new ResizeObserver(e => setW(e[0].contentRect.width)); if (ref.current) ro.observe(ref.current); return () => ro.disconnect(); }, []);
+  if (labels.length < 2 || !series.length) return null;
+  const pad = { l: 44, r: 10, t: 12, b: 26 };
+  const top = niceMax(Math.max(1, ...series.flatMap(s => s.values)) * 1.05);
+  const x = (i: number) => pad.l + (i / (labels.length - 1)) * (w - pad.l - pad.r);
+  const y = (v: number) => pad.t + (1 - v / top) * (height - pad.t - pad.b);
+  const every = Math.ceil(labels.length / Math.max(2, Math.floor(w / 70)));
+  const sig = series.map(s => s.name + s.values.join(',')).join('|');
+  return <div ref={ref} className="trend" style={{ position: 'relative' }}>
+    <svg width="100%" height={height} role="img" aria-label={`${label}: ${series.map(s => s.name).join(', ')}`} onMouseLeave={() => setHover(null)}
+      onMouseMove={e => { const r = (e.currentTarget as SVGElement).getBoundingClientRect(); const i = Math.round(((e.clientX - r.left - pad.l) / (w - pad.l - pad.r)) * (labels.length - 1)); setHover(Math.max(0, Math.min(labels.length - 1, i))); }}>
+      {[0, top / 2, top].map((v, n) => <g key={n}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} className="grid-line" />
+        <text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" className="axis">{fmt(v)}</text></g>)}
+      {labels.map((l, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 7} textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'} className="axis">{l}</text>)}
+      <g key={sig}>{series.map(s => <path key={s.name} className="trend-line" d={linePath(s.values.map((v, i) => ({ label: labels[i], value: v })), x, y)} pathLength={1}
+        fill="none" stroke={s.colour} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />)}</g>
+      {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} className="crosshair" />
+        {series.map(s => <circle key={s.name} cx={x(hover)} cy={y(s.values[hover])} r="4" fill={s.colour} stroke="#fff" strokeWidth="2" />)}</g>}
+    </svg>
+    {hover != null && <div className="chart-tip" style={{ left: Math.min(Math.max(0, x(hover) - 80), w - 190) }}>
+      <span className="tiny muted">{labels[hover]}</span>
+      {series.map(s => <span key={s.name} className="tip-row"><i style={{ background: s.colour }} />{s.name}<b className="num">{fmt(s.values[hover])}</b></span>)}</div>}
   </div>;
 }

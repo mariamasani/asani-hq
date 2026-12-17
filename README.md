@@ -128,6 +128,13 @@ Campaign types and channels are editable lists (**Types & channels** on the Camp
 
 **Brand Library.** Every brand file in one place: search, filter by category (Brand Strategy, Branding, Brand Messaging, Photography, Packaging, Creative Assets, Other) and view as a list or cards. Open a category to see its **folders** and the files at its top level; **New folder** adds one, a folder's three-dot menu renames or removes it (removing a folder never removes files: they move to the top of the category), and a file's three-dot menu has **Move to folder**. Searching, or choosing All, lists every file, with its folder shown as "Branding › Logos". Each file shows its name, type, category, when it was last updated and an optional description, with **Open** and, for uploaded files, **Download**. **Add file** takes an upload or a link (Drive, Docs, Figma, Canva or any web address); the three-dot menu edits or removes it. Files saved under the old categories are shown under the new ones: Brand Guidelines is now Branding, and files from Logos, Typography and Colour Palette are in Branding, in folders of those names (Packaging designs is Packaging). Nothing was deleted or moved in the database to do this.
 
+**Commerce.** Three pages, all read straight from Shopify (nothing is copied or simulated; managing orders and products stays in Shopify, one click away):
+- **Sales**: total revenue, net revenue, orders and average order value against the previous period, for today, this week, this month, last month, the last 30 or 90 days, the last 12 months or your own dates. A sales-over-time chart with Daily, Weekly and Monthly views and the previous period dashed behind it. **Live orders** shows the latest Shopify orders, newest first: the page asks Shopify every 30 seconds while it's open (and straight away when you come back to the tab), a new order slides gently into the list, the Live dot pulses, and for a period that includes today the figures are fetched again so the counters roll up to Shopify's new totals. Orders already there when the page opens are never treated as new. Below: a revenue breakdown (gross sales, discounts, refunds, net sales) and the five most recent orders with **Manage orders in Shopify**. The old Orders page is gone; its address opens Sales.
+- **Product Performance**: the top three bestsellers with product pictures, revenue or units (switchable) by product, a comparison chart of up to three products over time, and every product with units, revenue, share, average price, change on the previous period and a trend line.
+- **Inventory**: current stock, low-stock alerts, reorder thresholds, units sold in the last 30 days, estimated days of stock left and when it runs out, with search and a "Needs attention" filter.
+
+Every panel has a clear empty state when there's no data or Shopify isn't connected, and all motion stops with "reduce motion" switched on.
+
 ### Brand fonts and colours
 **Changing the logo:** a Super Admin can upload a new logo in **Settings > Brand**, no code change or deploy needed. There are three: the main logo (sidebar and loading screen), the sign-in page logo and the **favicon** (the browser tab's icon, also shown in place of the logo when the sidebar is folded to icons; a square image works best). PNG, JPG or WebP under 2 MB; **Use original** goes back to the built-in one. Each change is in the activity log.
 
@@ -186,7 +193,7 @@ Passwords are hashed with PBKDF2, sessions are HTTP-only cookies kept for 30 day
 | 1 Foundations: design system, navigation, database, sign-in, profiles, permissions, settings, search | Built |
 | 2 Daily operating system: Overview, Planner (day/week/month/agenda), tasks, projects, Google Calendar, notifications, quick capture | Built |
 | 3 Brand & Products: library, content calendar, Instagram grid, ideas, campaigns, products, manufacturers, compliance, costing, launches | Built on the same foundations |
-| 4 Commerce & Finance: Shopify sales, orders, product performance, inventory, expenses, budgets, profitability | Built; Shopify panels need the connection to show numbers |
+| 4 Commerce & Finance: Shopify sales (with live orders), product performance, inventory, expenses, budgets, profitability | Built; Shopify panels need the connection to show numbers |
 | 5 Klaviyo reporting | Built; needs the Klaviyo key |
 
 Not built yet, on purpose: email notifications (the bell covers it for one person), a customer database (Shopify and Klaviyo own that), and Drive API sync (links and previews instead).

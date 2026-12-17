@@ -14,9 +14,8 @@ export const SUBPAGES: Record<string, SubPage[]> = {
     { key: 'library', label: 'Brand Library', about: 'Brand documents, logos, fonts, photography and creative assets.' },
   ],
   commerce: [
-    { key: 'sales', label: 'Sales', about: 'Revenue, orders and trends from Shopify.' },
-    { key: 'orders', label: 'Orders', about: 'Recent orders and their status.' },
-    { key: 'products', label: 'Product performance', about: 'What sells, by product.' },
+    { key: 'sales', label: 'Sales', about: 'Revenue, live orders and trends from Shopify.' },
+    { key: 'products', label: 'Product Performance', about: 'Bestsellers, revenue and units by product, and how they compare.' },
     { key: 'inventory', label: 'Inventory', about: 'Stock levels and what needs reordering.' },
   ],
   products: [
@@ -43,6 +42,8 @@ export const SUBPAGES: Record<string, SubPage[]> = {
 // old links that now live elsewhere: the page, and the tab inside it
 const MOVED: Record<string, Record<string, { to: string; tab?: string }>> = {
   marketing: { grid: { to: 'content', tab: 'calendar' }, ideas: { to: 'content', tab: 'ideas' } },
+  // orders are managed in Shopify; the Sales page shows the latest ones with a link there
+  commerce: { orders: { to: 'sales' } },
 };
 
 export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean }): SubPage[] {
