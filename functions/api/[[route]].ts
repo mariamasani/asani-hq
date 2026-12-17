@@ -15,7 +15,7 @@ import { THEME_COLOURS, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/th
 import * as ig from '../_lib/instagram';
 import * as camp from '../_lib/campaigns';
 import { campaignSales } from '../_lib/integrations';
-import { LISTS, campaignStage } from '../../shared/collections';
+import { LISTS, POST_FORMATS, campaignStage, placePostStatus } from '../../shared/collections';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -763,6 +763,12 @@ function cleanData(collection: string, input: Record<string, any>) {
   return out;
 }
 // a post marked Published gets its publication date, unless one was given: the scheduled time if that has passed, otherwise now
+// posts: Unscheduled or Planned by whether they have a date (see placePostStatus)
+export function placePost(collection: string, data: any) {
+  if (collection !== 'posts') return data;
+  const status = placePostStatus(data);
+  return status && status !== data.status ? { ...data, status } : data;
+}
 export function stampPublished(collection: string, before: any, after: any) {
   if (collection !== 'posts' || after.status !== 'published' || after.published_at || before?.status === 'published' && before?.published_at) return after;
   const planned = after.date ? new Date(after.date) : null;
@@ -830,7 +836,7 @@ app.post('/records/:collection', async c => {
   const def = COLLECTION_MAP[c.req.param('collection')];
   if (!def) return c.json({ error: 'Unknown list' }, 404);
   if (!may(c, def.section, 'create')) return forbid(c);
-  const data = stampPublished(def.key, null, cleanData(def.key, await c.req.json<any>()));
+  const data = placePost(def.key, stampPublished(def.key, null, cleanData(def.key, await c.req.json<any>())));
   for (const f of def.fields.filter(f => f.required)) if (data[f.key] == null) return c.json({ error: `Add ${f.label.toLowerCase()}.` }, 400);
   const id = newId(def.key.slice(0, 4));
   await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, def.key, JSON.stringify(data), u.id, u.id).run();
@@ -850,7 +856,7 @@ async function updateRecord(c: any, collection: string, id: string, input: Recor
   if (!row) return { status: 404, body: { error: 'Not found' } };
   if (!may(c, def.section, 'edit', row.created_by)) return { status: 403, body: { error: 'You can only edit things you added.' } };
   const before = JSON.parse(row.data);
-  const after = stampPublished(def.key, before, { ...before, ...cleanData(def.key, input) });
+  const after = placePost(def.key, stampPublished(def.key, before, { ...before, ...cleanData(def.key, input) }));
   for (const k of Object.keys(after)) if (after[k] === null) delete after[k];
   const changes = diff(before, after);
   if (!Object.keys(changes).length) return { status: 200, body: rowOut(row) };
@@ -891,7 +897,7 @@ app.post('/records/:collection/:id/restore', async c => {
 // an idea becomes a planned post with everything carried across, so nothing is typed twice
 export function ideaToPost(ideaId: string, idea: any, date?: string | null) {
   const brief = [idea.description, idea.notes, idea.reference ? `Reference: ${idea.reference}` : ''].filter(Boolean).join('\n\n');
-  const post: Record<string, any> = { title: idea.title, status: date ? 'planned' : 'idea', platform: idea.platform?.length ? idea.platform : ['instagram'],
+  const post: Record<string, any> = { title: idea.title, status: date ? 'planned' : 'unscheduled', platform: idea.platform?.length ? idea.platform : ['instagram'],
     format: idea.format || null, pillar: idea.pillar || null, image: idea.image || null, caption: idea.hook || null, brief: brief || null, idea: ideaId, date: date || null };
   for (const k of Object.keys(post)) if (post[k] == null) delete post[k];
   return post;
@@ -902,8 +908,8 @@ app.post('/records/ideas/:id/convert', async c => {
   const row = await c.env.DB.prepare("SELECT * FROM records WHERE id = ? AND collection = 'ideas'").bind(c.req.param('id')).first<any>();
   if (!row) return c.json({ error: 'Not found' }, 404);
   const idea = JSON.parse(row.data);
-  const { date } = await c.req.json<any>().catch(() => ({}));
-  const post = ideaToPost(row.id, idea, date);
+  const { date, format } = await c.req.json<any>().catch(() => ({}));
+  const post = ideaToPost(row.id, { ...idea, ...(POST_FORMATS.includes(format) ? { format } : {}) }, date);
   const id = newId('post');
   await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, 'posts', JSON.stringify(post), u.id, u.id).run();
   await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...idea, status: 'scheduled' }), now(), row.id).run();
@@ -986,7 +992,7 @@ app.post('/touchpoints/:id/make', async c => {
   }
   const sms = /sms/i.test(t.data.channel || '');
   const rec: Record<string, any> = key === 'post'
-    ? { title: t.data.title, status: t.data.due ? 'planned' : 'idea', platform: ['instagram'], date: t.data.due || null, campaign: t.data.campaign, assignee: t.data.owner || null, brief: t.data.description || null }
+    ? { title: t.data.title, status: t.data.due ? 'planned' : 'unscheduled', platform: ['instagram'], date: t.data.due || null, campaign: t.data.campaign, assignee: t.data.owner || null, brief: t.data.description || null }
     : { name: t.data.title, channel: sms ? 'sms' : 'email', send_at: t.data.due || null, status: 'planning', campaign: t.data.campaign, owner: t.data.owner || null, notes: t.data.description || null };
   const col = key === 'post' ? 'posts' : 'crm';
   for (const k of Object.keys(rec)) if (rec[k] == null || !COLLECTION_MAP[col].fields.some(f => f.key === k)) delete rec[k];

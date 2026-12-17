@@ -3,7 +3,7 @@
 // Aṣani HQ plans and measures content, it never publishes or schedules anything to Instagram.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { COLLECTION_MAP, POST_FORMATS, optionLabel } from '../../shared/collections';
+import { COLLECTION_MAP, POST_FORMATS, optionLabel, placePostStatus } from '../../shared/collections';
 import { api, ago, fmtDate, int, logoSrc, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import Reporting from './Reporting';
@@ -13,7 +13,7 @@ import { useRecords, type Rec } from '../records';
 import { Empty, I, Media, PageHead, Seg, Status, Tabs } from '../ui';
 import {
   DATE_RANGES, STATE_LABEL, STUDIO_TABS, calView, duplicateOf, feedTiles, filterPosts, periodBounds, pillarColour, postItems,
-  postThumb, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf, type DateRange, type Filters, type SortKey, type StudioTab, type Tile,
+  postThumb, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf, unscheduledPosts, formatName, postBlurb, type DateRange, type Filters, type SortKey, type StudioTab, type Tile,
 } from '../studio';
 
 const POST_STATUSES = COLLECTION_MAP.posts.fields.find(f => f.key === 'status')!.options!;
@@ -67,7 +67,7 @@ export default function ContentStudio() {
     <PageHead title="Content Studio"><IgChip ig={ig} /></PageHead>
     <Tabs value={tab} onChange={setTab} items={STUDIO_TABS} />
     {tab === 'overview' && <StudioOverview posts={posts.rows} ig={ig} goto={setTab} openPost={id => open('posts', id)} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
-    {tab === 'calendar' && (posts.rows ? <Planner rows={posts.rows} setRows={posts.setRows} reload={posts.reload} ig={ig} /> : <p className="small muted">Loading…</p>)}
+    {tab === 'calendar' && (posts.rows ? <Planner rows={posts.rows} setRows={posts.setRows} reload={posts.reload} ig={ig} goIdeas={() => setTab('ideas')} /> : <p className="small muted">Loading…</p>)}
     {tab === 'ideas' && <IdeasLibrary posts={posts.rows || []} onPlanned={() => posts.reload()} />}
     {tab === 'reporting' && <Reporting ig={ig} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
   </div>;
@@ -114,7 +114,7 @@ function PillarDot({ name, pillars }: { name?: string | null; pillars: { name: s
 }
 
 // ═════════════════════════════════ Calendar ═════════════════════════════════
-function Planner({ rows, setRows, reload, ig }: { rows: Rec[]; setRows: (f: (r: Rec[] | null) => Rec[] | null) => void; reload: () => Promise<void>; ig: Ig }) {
+function Planner({ rows, setRows, reload, ig, goIdeas }: { rows: Rec[]; setRows: (f: (r: Rec[] | null) => Rec[] | null) => void; reload: () => Promise<void>; ig: Ig; goIdeas: () => void }) {
   const { can, me, toast } = useSession();
   const { open, create } = useActions();
   const pillars = me.pillars || [];
@@ -129,19 +129,31 @@ function Planner({ rows, setRows, reload, ig }: { rows: Rec[]; setRows: (f: (r: 
   const igByPost = useMemo(() => new Map(ig.media.filter(m => m.post_id).map(m => [m.post_id, m])), [ig.media]);
   const items = useMemo(() => postItems(filterPosts(rows, filters, from, to), pillars, igByPost), [rows, filters, pillars, igByPost]);
   const listRows = useMemo(() => sortPosts(filterPosts(rows, { ...filters, range }, from, to, true), sort.key, sort.dir), [rows, filters, range, from.getTime(), sort]);
-  const unscheduled = rows.filter(r => !r.date && r.status !== 'published');
 
-  // change dates here first, then save; put them back if the save fails
-  const patchDates = async (changes: { id: string; date: string | null }[]) => {
-    const before = new Map(rows.map(r => [r.id, r.date]));
-    setRows(rs => (rs || []).map(r => { const c = changes.find(x => x.id === r.id); return c ? { ...r, date: c.date } : r; }));
-    try { for (const c of changes) await api(`/records/posts/${c.id}`, { method: 'PATCH', body: { date: c.date } }); }
-    catch (e: any) { toast(e.message); setRows(rs => (rs || []).map(r => before.has(r.id) && changes.some(c => c.id === r.id) ? { ...r, date: before.get(r.id) ?? null } : r)); }
+  // change the page first, then save; put things back if the save fails. A post's place (calendar or
+  // Unscheduled Posts) follows its date, with the same rule the server uses, so nothing jumps around.
+  const patchDates = async (changes: { id: string; date: string | null; status?: string }[]) => {
+    const before = new Map(rows.map(r => [r.id, { date: r.date, status: r.status }]));
+    const next = (r: Rec, c: { date: string | null; status?: string }) => { const x = { ...r, date: c.date, status: c.status ?? r.status }; return { ...x, status: placePostStatus(x) ?? x.status }; };
+    setRows(rs => (rs || []).map(r => { const c = changes.find(x => x.id === r.id); return c ? next(r, c) : r; }));
+    try {
+      for (const c of changes) {
+        const saved = await api<Rec>(`/records/posts/${c.id}`, { method: 'PATCH', body: c.status ? { date: c.date, status: c.status } : { date: c.date } });
+        setRows(rs => (rs || []).map(r => r.id === saved.id ? { ...r, date: saved.date ?? null, status: saved.status } : r));
+      }
+    } catch (e: any) { toast(e.message); setRows(rs => (rs || []).map(r => before.has(r.id) && changes.some(c => c.id === r.id) ? { ...r, ...before.get(r.id) } : r)); }
   };
   const move = async (i: CalItem, day: string, hour?: number) => {
     const r = rows.find(x => x.id === i.id);
     if (r?.status === 'published') { toast('Published posts stay on the day they went out. Change “Published on” in the post to correct it.'); return; }
     await patchDates([{ id: i.id, date: movedValue({ ...i, start: r?.date || i.start }, day, hour) as string }]);
+  };
+  // back to Unscheduled Posts: the date comes off, everything else stays
+  const unschedule = async (id: string) => {
+    const r = rows.find(x => x.id === id);
+    if (!r || !r.date) return;
+    if (r.status === 'published') { toast('Published posts stay on the day they went out.'); return; }
+    await patchDates([{ id, date: null, status: 'unscheduled' }]);
   };
   const slot = (day: string, hour?: number) => { if (!can('marketing', 'create')) return; const d = new Date(day + 'T00:00:00'); d.setHours(hour ?? 18, 0, 0, 0); create('posts', { status: 'planned', platform: ['instagram'], date: d.toISOString() }); };
   const duplicate = async (r: Rec) => { const res = await api('/records/posts', { body: duplicateOf(r) }); toast('Duplicated'); await reload(); open('posts', res.id); };
@@ -177,7 +189,9 @@ function Planner({ rows, setRows, reload, ig }: { rows: Rec[]; setRows: (f: (r: 
       {mode === 'calendar' ? <>
         <Calendar view={view} anchor={anchor} items={items} onItem={i => open('posts', i.id)} onSlot={slot} onMove={move}
           onMore={day => { setFilters({ ...filters, range: 'thisweek' }); setAnchor(new Date(day + 'T12:00:00')); }} />
-        <Unscheduled rows={unscheduled} pillars={pillars} onOpen={id => open('posts', id)} onDrop={i => i.start && patchDates([{ id: i.id, date: null }])} />
+        <UnscheduledPosts rows={rows} pillars={pillars} onOpen={id => open('posts', id)} onDrop={unschedule}
+          onDuplicate={can('marketing', 'create') ? duplicate : undefined} onDelete={can('marketing', 'delete') ? remove : undefined}
+          onNew={can('marketing', 'create') ? () => create('posts', { status: 'unscheduled', platform: ['instagram'] }) : undefined} onIdeas={goIdeas} />
       </> : <PostList rows={listRows} pillars={pillars} igByPost={igByPost} sort={sort} setSort={setSort}
         onOpen={id => open('posts', id)} onDuplicate={can('marketing', 'create') ? duplicate : undefined}
         onDelete={can('marketing', 'delete') ? remove : undefined} onPublished={can('marketing', 'edit') ? markPublished : undefined} />}
@@ -187,17 +201,50 @@ function Planner({ rows, setRows, reload, ig }: { rows: Rec[]; setRows: (f: (r: 
   </div>;
 }
 
-function Unscheduled({ rows, pillars, onOpen, onDrop }: { rows: Rec[]; pillars: { name: string; colour: string }[]; onOpen: (id: string) => void; onDrop: (i: CalItem) => void }) {
+// Unscheduled Posts: posts you've decided to make that don't have a date yet. Drag one onto a day to plan it,
+// or drag a post from the calendar back here to take its date off. One record throughout: only its date and status change.
+function UnscheduledPosts({ rows, pillars, onOpen, onDrop, onDuplicate, onDelete, onNew, onIdeas }: {
+  rows: Rec[]; pillars: { name: string; colour: string }[]; onOpen: (id: string) => void; onDrop: (id: string) => void;
+  onDuplicate?: (r: Rec) => void; onDelete?: (r: Rec) => void; onNew?: () => void; onIdeas: () => void;
+}) {
   const [over, setOver] = useState(false);
-  return <div className={'unscheduled' + (over ? ' drop' : '')} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-    onDrop={e => { e.preventDefault(); setOver(false); const raw = e.dataTransfer.getData('text/cal'); if (raw) onDrop(JSON.parse(raw)); }}>
-    <div className="tiny muted un-head">Unscheduled · {rows.length}<span> · drag onto a day to schedule, or drag a post here to take its date off</span></div>
-    <div className="un-list">{rows.slice(0, 24).map(r => <span key={r.id} className="idea-card" draggable data-id={r.id}
-      onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify({ id: r.id, collection: 'posts', source: 'hq', title: r.title, start: '', category: 'content' }))}
-      onClick={() => onOpen(r.id)}><span className="swatch" style={{ background: pillarColour(pillars, r.pillar) || 'var(--line)' }} />{r.title || 'Untitled'}</span>)}
-      {rows.length > 24 && <span className="tiny muted">and {rows.length - 24} more in List view</span>}
-      {!rows.length && <span className="tiny muted">Nothing waiting for a date.</span>}</div>
-  </div>;
+  const [openSec, setOpenSec] = useStored('asani.studio.unscheduled.open', true);
+  const [pillar, setPillar] = useStored('asani.studio.unscheduled.pillar', '');
+  const all = unscheduledPosts(rows);
+  const list = unscheduledPosts(rows, pillar);
+  const used = pillars.filter(p => all.some(r => String(r.pillar || '').toLowerCase() === p.name.toLowerCase()));
+  return <section className={'unscheduled' + (over ? ' drop' : '') + (openSec ? '' : ' closed')} aria-label="Unscheduled Posts"
+    onDragOver={e => { if (!e.dataTransfer.types.includes('text/cal')) return; e.preventDefault(); setOver(true); }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false); }}
+    onDrop={e => { e.preventDefault(); setOver(false); const raw = e.dataTransfer.getData('text/cal'); if (!raw) return; try { const i = JSON.parse(raw); if (i.collection === 'posts' && i.start) onDrop(i.id); } catch { /* not a post */ } }}>
+    <div className="un-head">
+      <button className="un-toggle" aria-expanded={openSec} onClick={() => setOpenSec(!openSec)}>
+        <span className="un-title">Unscheduled Posts</span><span className="un-count">{all.length}</span>{openSec ? I.up : I.down}</button>
+      {openSec && used.length > 0 && <label className="mini-select"><span>Pillar</span><select value={pillar} onChange={e => setPillar(e.target.value)} aria-label="Filter unscheduled posts by pillar">
+        <option value="">All</option>{used.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}</select></label>}
+    </div>
+    {openSec && <>
+      <p className="un-desc">Content ready to be planned. Drag a post onto the calendar to assign a date.</p>
+      {!all.length ? <div className="un-empty"><span>Nothing waiting for a date. Turn an idea into a post, or start a new one.</span>
+        <span className="row" style={{ gap: 6 }}><button className="btn ghost sm" onClick={onIdeas}>Go to Ideas</button>{onNew && <button className="btn sm" onClick={onNew}>{I.plus} New post</button>}</span></div>
+      : !list.length ? <div className="un-empty"><span>No unscheduled posts in this pillar.</span><button className="btn ghost sm" onClick={() => setPillar('')}>Show all</button></div>
+      : <div className="un-list">{list.map(r => { const blurb = postBlurb(r); const thumb = postThumb(r);
+        return <article key={r.id} className="un-card" draggable data-id={r.id} title="Drag onto a day to plan it"
+          onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/cal', JSON.stringify({ id: r.id, collection: 'posts', source: 'hq', title: r.title, start: '', category: 'content' })); }}
+          onClick={() => onOpen(r.id)}>
+          <span className="un-thumb">{thumb ? <img src={thumb} alt="" loading="lazy" draggable={false} /> : <span className="un-noimg">{I.insta}</span>}</span>
+          <span className="un-body">
+            <b className="un-name">{r.title || 'Untitled'}</b>
+            <span className="un-meta">{formatName(r.format) || 'No format yet'}{r.pillar && <> · <span className="swatch" style={{ background: pillarColour(pillars, r.pillar) || 'var(--line)' }} />{r.pillar}</>}</span>
+            {blurb && <span className="un-blurb">{blurb}</span>}
+          </span>
+          <span className="un-actions" onClick={e => e.stopPropagation()}>
+            <button className="icon-btn" title="Edit" aria-label={`Edit “${r.title || 'Untitled'}”`} onClick={() => onOpen(r.id)}>{I.edit}</button>
+            {onDuplicate && <button className="icon-btn" title="Duplicate" aria-label={`Duplicate “${r.title || 'Untitled'}”`} onClick={() => onDuplicate(r)}>{I.copy}</button>}
+            {onDelete && <button className="icon-btn" title="Delete" aria-label={`Delete “${r.title || 'Untitled'}”`} onClick={() => onDelete(r)}>{I.trash}</button>}
+          </span>
+        </article>; })}</div>}
+    </>}
+  </section>;
 }
 
 function PostList({ rows, pillars, igByPost, sort, setSort, onOpen, onDuplicate, onDelete, onPublished }: {
@@ -302,7 +349,7 @@ function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => voi
           <div className="row nowrap it-foot" onClick={e => e.stopPropagation()}>
             {r.reference && <a className="tiny" href={r.reference} target="_blank" rel="noreferrer">Reference {I.ext}</a>}
             <span className="spacer" />
-            {postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Plan it</button>}
+            {postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Make a post</button>}
           </div>
         </div>
       </article>)}</div>
@@ -311,31 +358,29 @@ function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => voi
         <tbody>{list.map(r => <tr key={r.id} className="click" data-id={r.id} onClick={() => open('ideas', r.id)}>
           <td><Thumb src={thumbUrl(r.image)} format={r.format} /></td><td><b>{r.title}</b></td><td className="small soft">{r.hook || '–'}</td>
           <td><PillarDot name={r.pillar} pillars={pillars} /></td><td>{r.format ? optionLabel(r.format) : '–'}</td><td><Status v={postFor(r.id) ? 'planned' : r.status} /></td>
-          <td className="r" onClick={e => e.stopPropagation()}>{postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Plan it</button>}</td>
+          <td className="r" onClick={e => e.stopPropagation()}>{postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Make a post</button>}</td>
         </tr>)}</tbody></table></div></div>}
     {planning && <PlanIdea idea={planning} onClose={() => setPlanning(null)} onDone={id => { setPlanning(null); ideas.reload(); onPlanned(); open('posts', id); }} />}
     {editPillars && <PillarEditor onClose={() => setEditPillars(false)} onSaved={() => { refresh(); onPlanned(); }} />}
   </div>;
 }
 
-// an idea becomes a planned post: everything on it is carried across
+// an idea becomes a real post, with everything on it carried across. It waits in Unscheduled Posts until it gets a date.
 function PlanIdea({ idea, onClose, onDone }: { idea: Rec; onClose: () => void; onDone: (postId: string) => void }) {
   const { toast } = useSession();
-  const [day, setDay] = useState(''), [time, setTime] = useState('18:00'), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  const [format, setFormat] = useState<string>(idea.format || ''), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
   const go = async () => {
     setBusy(true); setErr(null);
-    try { const r = await api(`/records/ideas/${idea.id}/convert`, { body: { date: day ? new Date(`${day}T${time || '18:00'}:00`).toISOString() : null } }); toast(day ? 'Planned in the calendar' : 'Added to the planner, unscheduled'); onDone(r.id); }
+    try { const r = await api(`/records/ideas/${idea.id}/convert`, { body: format ? { format } : {} }); toast('Added to Unscheduled Posts'); onDone(r.id); }
     catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
-  return <div className="modal-scrim" onClick={onClose}><div className="modal" style={{ padding: 22, maxWidth: 440 }} onClick={e => e.stopPropagation()} role="dialog" aria-label="Plan this idea">
-    <h2 style={{ marginBottom: 4 }}>Plan “{idea.title}”</h2>
-    <p className="small muted" style={{ marginTop: 0 }}>The title, pillar, format, reference image, hook (as the caption) and description, notes and reference link (as the brief) go into a new post. The idea stays in the library.</p>
+  return <div className="modal-scrim" onClick={onClose}><div className="modal" style={{ padding: 22, maxWidth: 440 }} onClick={e => e.stopPropagation()} role="dialog" aria-label="Make this idea a post">
+    <h2 style={{ marginBottom: 4 }}>Make “{idea.title}” a post</h2>
+    <p className="small muted" style={{ marginTop: 0 }}>The title, pillar, reference image, hook (as the caption) and the description, notes and reference link (as the brief) go into a new post in Unscheduled Posts. The idea stays in the library. Drag the post onto the calendar when you’re ready to give it a date.</p>
     {err && <div className="error" style={{ marginBottom: 10 }}>{err}</div>}
-    <div className="form-grid">
-      <label className="field">Day <span className="tiny muted">(optional)</span><input className="input" type="date" value={day} onChange={e => setDay(e.target.value)} /></label>
-      <label className="field">Time<input className="input" type="time" value={time} disabled={!day} onChange={e => setTime(e.target.value)} /></label>
-    </div>
-    <div className="row" style={{ marginTop: 16 }}><button className="btn" disabled={busy} onClick={go}>{busy ? 'Planning…' : day ? 'Add to the calendar' : 'Add without a date'}</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
+    <label className="field">Format<select className="select input" value={format} onChange={e => setFormat(e.target.value)} aria-label="Format">
+      <option value="">Choose later</option>{POST_FORMATS.map(f => <option key={f} value={f}>{formatName(f)}</option>)}</select></label>
+    <div className="row" style={{ marginTop: 16 }}><button className="btn" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Create post'}</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
   </div></div>;
 }
 

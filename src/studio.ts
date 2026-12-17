@@ -23,7 +23,7 @@ export type FeedState = 'published' | 'scheduled' | 'planned';
 export const feedState = (status?: string | null): FeedState => (status === 'published' ? 'published' : status === 'scheduled' ? 'scheduled' : 'planned');
 export const STATE_LABEL: Record<FeedState, string> = { published: 'Published', scheduled: 'Scheduled', planned: 'Planned' };
 export const toneOf = (status?: string | null) =>
-  status === 'published' ? 'good' : status === 'scheduled' || status === 'in progress' ? 'blue' : status === 'awaiting approval' ? 'gold' : status === 'idea' || !status ? '' : 'pink';
+  status === 'published' ? 'good' : status === 'scheduled' || status === 'in progress' ? 'blue' : status === 'awaiting approval' ? 'gold' : status === 'idea' || status === 'unscheduled' || !status ? '' : 'pink';
 
 const driveIdOf = (u: string) => (/google\.com/.test(u) && (u.match(/\/d\/([\w-]{20,})/) || u.match(/[?&]id=([\w-]{20,})/))?.[1]) || null;
 // a small picture for a post's media: Drive goes through our thumbnail route, images are used as they are
@@ -120,3 +120,14 @@ export function periodBounds(key: string, today = new Date()): { from: string; t
   const n = key === '7' ? 7 : key === '90' ? 90 : 30;
   return { from: d(new Date(y.getFullYear(), y.getMonth(), y.getDate() - n + 1)), to: d(y) };
 }
+
+// Unscheduled Posts: real posts with no date yet (not ideas, not published), newest first
+export function unscheduledPosts(rows: Rec[], pillar = '') {
+  return rows.filter(r => !r.date && r.status !== 'published' && (!pillar || String(r.pillar || '').toLowerCase() === pillar.toLowerCase()))
+    .sort((a, b) => String(b._created_at || '').localeCompare(String(a._created_at || '')) || String(a.title || '').localeCompare(String(b.title || '')));
+}
+// how formats read on cards
+const FORMAT_NAMES: Record<string, string> = { reel: 'Reel', carousel: 'Carousel', static: 'Static Post', story: 'Stories', video: 'Video', pin: 'Pin', live: 'Live' };
+export const formatName = (f?: string | null) => (f ? FORMAT_NAMES[f] || f : null);
+// a short line to describe a post on a card
+export const postBlurb = (r: Rec) => String(r.brief || r.caption || '').split('\n').map(s => s.trim()).find(Boolean)?.slice(0, 110) || '';

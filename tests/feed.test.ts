@@ -39,13 +39,13 @@ describe('feed data comes from our posts', () => {
     const f = await feed();
     expect(f.canEdit).toBe(true);
     const ids = f.posts.map((p: any) => p.id);
-    expect(ids).toEqual(expect.arrayContaining([reel, idea]));
+    expect(ids).toContain(reel);
+    expect(ids).not.toContain(idea);   // unscheduled: it joins the feed once it has a date
     expect(ids).not.toContain(story);
     expect(ids).not.toContain(tiktok);
     const r = f.posts.find((p: any) => p.id === reel);
     expect(r).toMatchObject({ title: 'Reel', format: 'Reel', pillar: 'Product', caption: 'hi #asani', date: '2026-12-20T18:00:00.000Z',
       video: { id: '1AbCdEfGhIjKlMnOpQrStUvWxYz012345', raw: drive }, cover: { src: '/api/files/file_1/cover.png' }, url: `/marketing/content?post=${reel}` });
-    expect(f.posts.find((p: any) => p.id === idea).date).toBeNull();
     expect(f.pillarColors.Product).toMatch(/^#[0-9a-f]{6}$/);
   });
   it('maps formats and media the way the feed expects', () => {
@@ -72,6 +72,7 @@ describe('the plan grid saves dates to the calendar', () => {
     expect(await r.json()).toMatchObject({ ok: true, updated: 2 });
     expect((await data(a)).date).toBe('2026-12-05T18:00:00.000Z');
     expect((await data(b)).date).toBeUndefined();
+    expect((await data(b)).status).toBe('unscheduled');   // same rule as dragging it off the calendar
     const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_id = ? AND action = 'update'").bind(a).first<{ summary: string }>();
     expect(log?.summary).toMatch(/scheduled date/);
   });

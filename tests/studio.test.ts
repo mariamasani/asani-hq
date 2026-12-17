@@ -1,7 +1,8 @@
 // Content Studio: the shared planner logic, the new idea and post fields, publication dates and turning ideas into posts.
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { COLLECTION_MAP } from '../shared/collections';
+import { COLLECTION_MAP, POST_STATUS, placePostStatus } from '../shared/collections';
+import { formatName, postBlurb, unscheduledPosts } from '../src/studio';
 import {
   DATE_RANGES, change, duplicateOf, feedTiles, filterPosts, periodBounds, postItems, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf,
 } from '../src/studio';
@@ -101,6 +102,35 @@ describe('one set of posts for the calendar, list and feed', () => {
   });
 });
 
+describe('Unscheduled Posts', () => {
+  it('a date makes a post Planned, no date makes it Unscheduled; later stages and published posts keep theirs', () => {
+    expect(POST_STATUS.slice(0, 3)).toEqual(['idea', 'unscheduled', 'planned']);
+    expect(placePostStatus({ status: 'unscheduled', date: '2026-12-20' })).toBe('planned');
+    expect(placePostStatus({ status: 'idea', date: '2026-12-20' })).toBe('planned');
+    expect(placePostStatus({ date: '2026-12-20' })).toBe('planned');
+    expect(placePostStatus({ status: 'planned', date: null })).toBe('unscheduled');
+    expect(placePostStatus({ status: 'idea' })).toBe('unscheduled');
+    expect(placePostStatus({})).toBe('unscheduled');
+    expect(placePostStatus({ status: 'scheduled', date: null })).toBe('scheduled');
+    expect(placePostStatus({ status: 'in progress', date: '2026-12-20' })).toBe('in progress');
+    expect(placePostStatus({ status: 'published', date: null })).toBe('published');
+  });
+  it('lists posts without a date, newest first, filtered by pillar; never published ones', () => {
+    const list = [
+      { id: 'old', title: 'Old', status: 'unscheduled', pillar: 'Product', _created_at: '2026-12-01' },
+      { id: 'new', title: 'New', status: 'unscheduled', pillar: 'education', _created_at: '2026-12-10' },
+      { id: 'dated', title: 'Dated', status: 'planned', date: '2026-12-20', _created_at: '2026-12-12' },
+      { id: 'pub', title: 'Pub', status: 'published', _created_at: '2026-12-13' },
+    ];
+    expect(unscheduledPosts(list).map(r => r.id)).toEqual(['new', 'old']);
+    expect(unscheduledPosts(list, 'Education').map(r => r.id)).toEqual(['new']);
+    expect(formatName('static')).toBe('Static Post');
+    expect(formatName('story')).toBe('Stories');
+    expect(postBlurb({ id: 'x', brief: '\n  First line\nSecond' })).toBe('First line');
+    expect(postBlurb({ id: 'y', caption: 'From the caption' })).toBe('From the caption');
+  });
+});
+
 describe('Content Studio pages', () => {
   const page = readFileSync('src/pages/ContentStudio.tsx', 'utf8');
   it('has four tabs, Overview first, and no separate Grid tab', () => {
@@ -182,7 +212,34 @@ describe('ideas and posts: new fields, publication dates, ideas into posts', () 
   it('an idea with no date becomes an unscheduled post', async () => {
     const idea = await json('/records/ideas', 'POST', { title: 'Someday' });
     const conv = await json(`/records/ideas/${idea.body.id}/convert`, 'POST', {});
-    expect(await stored(conv.body.id)).toMatchObject({ title: 'Someday', status: 'idea', platform: ['instagram'] });
+    expect(await stored(conv.body.id)).toMatchObject({ title: 'Someday', status: 'unscheduled', platform: ['instagram'] });
+  });
+  it('“Make a post” can set the format, keeps everything else, and never schedules it', async () => {
+    const idea = await json('/records/ideas', 'POST', { title: 'Texture shot', hook: 'Look closer', description: 'Macro of the butter.', pillar: 'Product', image: '/api/files/f9/x.png', format: 'static' });
+    const conv = await json(`/records/ideas/${idea.body.id}/convert`, 'POST', { format: 'reel' });
+    expect(await stored(conv.body.id)).toMatchObject({ title: 'Texture shot', status: 'unscheduled', format: 'reel', pillar: 'Product', caption: 'Look closer', image: '/api/files/f9/x.png' });
+    expect((await stored(conv.body.id)).date).toBeUndefined();
+    const odd = await json(`/records/ideas/${idea.body.id}/convert`, 'POST', { format: 'hologram' });
+    expect((await stored(odd.body.id)).format).toBe('static');   // an unknown format is ignored
+  });
+  it('a post’s place follows its date: one record, never copied', async () => {
+    const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM records WHERE collection = 'posts'").first<any>()).n;
+    const n0 = await count();
+    const p = await json('/records/posts', 'POST', { title: 'Queue me', status: 'planned', caption: 'Keep this', format: 'carousel', pillar: 'Product' });
+    expect((await stored(p.body.id)).status).toBe('unscheduled');          // no date yet
+    const when = '2026-12-24T18:00:00.000Z';
+    const planned = await json(`/records/posts/${p.body.id}`, 'PATCH', { date: when });
+    expect(planned.body).toMatchObject({ status: 'planned', date: when });
+    const back = await json(`/records/posts/${p.body.id}`, 'PATCH', { date: null, status: 'unscheduled' });
+    expect(back.body.status).toBe('unscheduled');
+    expect(await stored(p.body.id)).toMatchObject({ caption: 'Keep this', format: 'carousel', pillar: 'Product', title: 'Queue me' });
+    expect((await stored(p.body.id)).date).toBeUndefined();
+    // further-along and published posts keep their status
+    const wip = await json('/records/posts', 'POST', { title: 'Editing', status: 'in progress' });
+    expect((await stored(wip.body.id)).status).toBe('in progress');
+    await json(`/records/posts/${wip.body.id}`, 'PATCH', { date: when });
+    expect((await stored(wip.body.id)).status).toBe('in progress');
+    expect(await count()).toBe(n0 + 2);
   });
   it('deleting a post from the list archives it rather than erasing it', async () => {
     const r = await json('/records/posts', 'POST', { title: 'To bin' });

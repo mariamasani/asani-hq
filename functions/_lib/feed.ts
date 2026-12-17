@@ -155,7 +155,8 @@ export async function buildFeed(env: Env, canEdit: boolean) {
     env.DB.prepare("SELECT id, data FROM records WHERE collection = 'posts' AND archived = 0").all<{ id: string; data: string }>(),
     getPillars(env), getFeedSettings(env),
   ]);
-  const posts = results.map(r => ({ id: r.id, data: JSON.parse(r.data) })).filter(r => onInstagram(r.data)).map(r => toFeedPost(r, pillars));
+  // unscheduled posts (no date yet) wait in Content Studio and only join the feed once they have a date
+  const posts = results.map(r => ({ id: r.id, data: JSON.parse(r.data) })).filter(r => onInstagram(r.data) && (r.data.date || r.data.status === 'published')).map(r => toFeedPost(r, pillars));
   const withFolders = posts.filter(p => p._folder);
   for (let i = 0; i < withFolders.length; i += 6) await Promise.all(withFolders.slice(i, i + 6).map(async p => {
     p.slides = await folderFiles(p._folder!, env).catch(() => []);

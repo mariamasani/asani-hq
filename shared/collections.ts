@@ -69,7 +69,18 @@ export const LISTS: Record<ListKey, { label: string; defaults: ListItem[] }> = {
     { name: 'Paid advertising', colour: '#F9E0C7' }, { name: 'Other', colour: '#E4DFD8' },
   ] },
 };
-export const POST_STATUS = ['idea', 'planned', 'in progress', 'awaiting approval', 'scheduled', 'published'];
+export const POST_STATUS = ['idea', 'unscheduled', 'planned', 'in progress', 'awaiting approval', 'scheduled', 'published'];
+
+// Where a post lives follows from its date and status, in one record: no date means Unscheduled Posts,
+// a date means the calendar. Giving an unscheduled post a date makes it Planned; taking the date off a
+// Planned post makes it Unscheduled. Ideas themselves live in the Ideas library, not here. Posts further along (in progress, scheduled…) and published posts keep their status.
+export function placePostStatus(post: { status?: string | null; date?: string | null }): string | undefined {
+  const s = post.status || undefined;
+  if (s === 'published') return s;
+  if (post.date && (!s || s === 'idea' || s === 'unscheduled')) return 'planned';
+  if (!post.date && (!s || s === 'planned' || s === 'idea')) return 'unscheduled';   // 'idea' on a post is from before Unscheduled Posts existed
+  return s;
+}
 export const POST_FORMATS = ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'];
 export const DEV_STAGES = ['concept', 'manufacturer discussions', 'samples requested', 'samples received', 'feedback + revisions',
   'sample approved', 'packaging approved', 'production', 'quality control', 'delivered', 'live', 'discontinued'];

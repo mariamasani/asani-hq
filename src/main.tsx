@@ -81,7 +81,7 @@ function NewMenu() {
     { label: 'Task', s: 'planner', go: () => create('tasks', { status: 'not started', assignee: me.user.id }) },
     { label: 'Project', s: 'planner', go: () => create('projects', { status: 'active', owner: me.user.id }) },
     { label: 'Campaign', s: 'marketing', go: () => nav('/marketing/campaigns?new=1') },
-    { label: 'Social post', s: 'marketing', go: () => create('posts', { status: 'idea', platform: ['instagram'] }) },
+    { label: 'Social post', s: 'marketing', go: () => create('posts', { status: 'unscheduled', platform: ['instagram'] }) },
     { label: 'Product', s: 'products', go: () => create('products', { status: 'concept' }) },
     { label: 'Expense', s: 'finance', go: () => create('expenses', { date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }) },
     ...(me.calendarCanWrite ? [{ label: 'Calendar event', s: 'planner', go: () => newEvent() }] : []),

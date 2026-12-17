@@ -211,7 +211,7 @@ describe('Content Studio', () => {
     expect(await card.evaluate(e => getComputedStyle(e).getPropertyValue('--pc').trim())).toBe('#c98b6b');
     expect(await card.locator('.sdot.pink').count()).toBe(1);
     expect(await page.getAttribute(`.ev-card[data-id="posts:${ids['Founder story']}"]`, 'draggable')).toBe('false');
-    expect(await page.textContent('.unscheduled')).toContain('Gift guide idea');
+    expect(await page.textContent('.unscheduled')).toContain('Gift guide idea');   // an undated post waits in Unscheduled Posts
     expect(await page.textContent('.feed-panel')).toContain('Not connected');
   });
   it('the calendar runs Monday to Sunday, by week, two weeks or month', async () => {
@@ -224,22 +224,60 @@ describe('Content Studio', () => {
     await page.click('.planner-filters .seg button:has-text("Month")');
     expect(await page.locator('.cal .day').count()).toBeGreaterThanOrEqual(35);
   });
-  it('dragging an unscheduled post onto a day schedules it, and the feed shows it at once', async () => {
+  it('Unscheduled Posts sits under the calendar: count, description, cards with format, pillar and description', async () => {
+    await call(env, `/records/posts/${ids['Gift guide idea']}`, { method: 'PATCH', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ format: 'carousel', brief: 'Ten gifts under £30.\nMore notes.' }) });
+    await calendar();
+    const sec = page.locator('.planner .unscheduled');
+    expect(await sec.locator('.un-title').textContent()).toBe('Unscheduled Posts');
+    expect(await sec.locator('.un-desc').textContent()).toBe('Content ready to be planned. Drag a post onto the calendar to assign a date.');
+    const n = Number(await sec.locator('.un-count').textContent());
+    expect(n).toBe(await sec.locator('.un-card').count());
+    const card = sec.locator(`.un-card[data-id="${ids['Gift guide idea']}"]`);
+    expect(await card.textContent()).toContain('Carousel');
+    expect(await card.textContent()).toContain('Product');
+    expect(await card.textContent()).toContain('Ten gifts under £30.');
+    // the calendar sits above it, the feed stays on the right
+    const cal = await page.locator('.planner .cal').boundingBox(), un = await sec.boundingBox(), feed = await page.locator('.feed-panel').boundingBox();
+    expect(un!.y).toBeGreaterThan(cal!.y + cal!.height - 1);
+    expect(feed!.x).toBeGreaterThan(un!.x + un!.width - 1);
+    // filter by pillar, then collapse and expand
+    await sec.locator('select[aria-label="Filter unscheduled posts by pillar"]').selectOption('Product');
+    expect(await sec.locator('.un-card').count()).toBeGreaterThan(0);
+    await sec.locator('select[aria-label="Filter unscheduled posts by pillar"]').selectOption('');
+    await sec.locator('.un-toggle').click();
+    expect(await sec.locator('.un-card').count()).toBe(0);
+    await sec.locator('.un-toggle').click();
+    await card.click();
+    await page.waitForSelector('.drawer h2:has-text("Gift guide idea")');
+    await page.click('.drawer [aria-label=Close]');
+  });
+  it('dragging an unscheduled post onto a day plans it, and the feed shows it at once', async () => {
     await calendar();
     const key = keyOf(new Date(Date.now() + 3 * 86400000));
     if (!(await page.$(`.cal .day[data-day="${key}"]`))) await page.click('button[aria-label="Next"]');
-    await drag('.unscheduled .idea-card:has-text("Gift guide idea")', `.cal .day[data-day="${key}"]`);
+    const before = Number(await page.textContent('.unscheduled .un-count'));
+    await drag(`.unscheduled .un-card[data-id="${ids['Gift guide idea']}"]`, `.cal .day[data-day="${key}"]`);
     await page.waitForSelector(`.cal .day[data-day="${key}"] .ev-card:has-text("Gift guide idea")`);
+    await page.waitForSelector(`.unscheduled .un-card[data-id="${ids['Gift guide idea']}"]`, { state: 'detached' });
+    expect(Number(await page.textContent('.unscheduled .un-count'))).toBe(before - 1);
     await expect.poll(() => tiles().count()).toBe(3);
-    await expect.poll(async () => (await data(ids['Gift guide idea'])).date).not.toBeUndefined();
+    await expect.poll(async () => (await data(ids['Gift guide idea'])).status).toBe('planned');
+    expect((await data(ids['Gift guide idea'])).date.slice(0, 10)).toBe(new Date(key + 'T18:00:00').toISOString().slice(0, 10));
   });
-  it('dragging a post back to Unscheduled takes its date off', async () => {
+  it('dragging a post back to Unscheduled Posts takes its date off and keeps everything else', async () => {
     await calendar();
     if (!(await page.$(`.ev-card[data-id="posts:${ids['Gift guide idea']}"]`))) await page.click('button[aria-label="Next"]');
+    const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM records WHERE collection = 'posts'").first<any>()).n;
+    const n0 = await count();
     await drag(`.ev-card[data-id="posts:${ids['Gift guide idea']}"]`, '.unscheduled');
-    await page.waitForSelector('.unscheduled .idea-card:has-text("Gift guide idea")');
+    await page.waitForSelector(`.unscheduled .un-card[data-id="${ids['Gift guide idea']}"]`);
+    expect(await page.locator(`.ev-card[data-id="posts:${ids['Gift guide idea']}"]`).count()).toBe(0);
     await expect.poll(async () => (await data(ids['Gift guide idea'])).date ?? null).toBeNull();
+    expect(await data(ids['Gift guide idea'])).toMatchObject({ status: 'unscheduled', title: 'Gift guide idea', pillar: 'Product', format: 'carousel', brief: 'Ten gifts under £30.\nMore notes.' });
     await expect.poll(() => tiles().count()).toBe(2);
+    expect(await count()).toBe(n0);   // no copies
+    // published posts can't be dragged off their day
+    expect(await page.getAttribute(`.ev-card[data-id="posts:${ids['Founder story']}"]`, 'draggable')).toBe('false');
   });
   it('swapping two planned posts in the feed swaps their dates everywhere', async () => {
     const mk = async (title: string, d: number) => { const r = await call(env, '/records/posts', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title, status: 'planned', date: new Date(Date.now() + d * 86400000).toISOString(), platform: ['instagram'], format: 'carousel' }) }); return ((await r.json()) as any).id; };
@@ -331,7 +369,7 @@ describe('Content Studio', () => {
     expect(await page.$$eval('.drawer select option', o => o.map(x => x.textContent))).toEqual(expect.arrayContaining(['Product', 'Behind the scenes']));
     await page.keyboard.press('Escape');
   });
-  it('ideas: cards and a list, and “Plan it” makes a post without typing it again', async () => {
+  it('ideas: cards and a list, and “Make a post” adds an unscheduled post without typing it again', async () => {
     const r = await call(env, '/records/ideas', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ title: 'Mirror routine', hook: 'Three steps to glass skin', description: 'Morning light, bathroom mirror.', pillar: 'Education', format: 'reel', reference: 'https://example.com/r' }) });
     const idea = ((await r.json()) as any).id;
@@ -342,13 +380,18 @@ describe('Content Studio', () => {
     await page.click('.icon-seg button:has-text("List")');
     await page.waitForSelector(`tr[data-id="${idea}"]`);
     await page.click('.icon-seg button:has-text("Cards")');
-    await tile.locator('button:has-text("Plan it")').click();
-    const day = new Date(Date.now() + 8 * 86400000);
-    await page.fill('.modal input[type=date]', keyOf(day));
-    await page.click('.modal button:has-text("Add to the calendar")');
+    await tile.locator('button:has-text("Make a post")').click();
+    expect(await page.locator('.modal input[type=date]').count()).toBe(0);   // it never schedules by itself
+    await page.selectOption('.modal select[aria-label="Format"]', 'carousel');
+    await page.click('.modal button:has-text("Create post")');
     await page.waitForSelector('.drawer');
     const post = await env.DB.prepare("SELECT id, data FROM records WHERE collection = 'posts' AND data LIKE ?").bind('%Mirror routine%').first<any>();
-    expect(JSON.parse(post.data)).toMatchObject({ title: 'Mirror routine', caption: 'Three steps to glass skin', format: 'reel', pillar: 'Education', status: 'planned', idea });
+    expect(JSON.parse(post.data)).toMatchObject({ title: 'Mirror routine', caption: 'Three steps to glass skin', format: 'carousel', pillar: 'Education', status: 'unscheduled', idea });
+    expect(JSON.parse(post.data).date).toBeUndefined();
+    // give it a date in the editor and it moves to the calendar as Planned
+    await page.fill('.drawer label.field:has-text("Scheduled date") input', `${keyOf(new Date(Date.now() + 8 * 86400000))}T18:00`);
+    await page.click('.drawer footer .btn:has-text("Save changes")');
+    await expect.poll(async () => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(post.id).first<any>()).data).status).toBe('planned');
     await page.keyboard.press('Escape');
     await page.waitForSelector(`.idea-tile[data-id="${idea}"] button:has-text("Open post")`);
     // and it's in the calendar and the feed
