@@ -91,3 +91,10 @@ describe('Home with Shopify', () => {
     expect(d.productLaunches).toEqual([expect.objectContaining({ name: 'Night balm', date: day(30) })]);
   });
 });
+
+describe('tasks', () => {
+  it('no longer offer a Launch link', async () => {
+    const { COLLECTION_MAP } = await import('../shared/collections');
+    expect(COLLECTION_MAP.tasks.fields.find(f => f.key === 'launch')?.hidden).toBe(true);
+  });
+});

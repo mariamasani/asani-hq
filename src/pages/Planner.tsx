@@ -352,7 +352,7 @@ function Tasks() {
   const tasks = useRecords('tasks');
   const projects = useRecords('projects');
   const [layout, setLayout] = useStored<'list' | 'board'>('asani.tasks.layout', 'list');
-  const [who, setWho] = useStored<'mine' | 'all'>('asani.tasks.who', 'mine');
+  const who = 'all' as 'mine' | 'all';   // every task shows; there's no Mine / Everyone switch
   const [status, setStatus] = useStored<string>('asani.tasks.status', 'open');
   const [priority, setPriority] = useState('');
   const [category, setCategory] = useState('');
@@ -378,7 +378,7 @@ function Tasks() {
     <div className="pl-summary">
       <Stat label="Open" value={open.length} tone="blue" />
       <Stat label="Due today" value={open.filter(t => bucketOf(t) === 'today').length} tone="pink" />
-      <Stat label="Overdue" value={open.filter(t => bucketOf(t) === 'overdue').length} tone={open.some(t => bucketOf(t) === 'overdue') ? 'bad' : 'sage'} />
+      <Stat label="Overdue" value={open.filter(t => bucketOf(t) === 'overdue').length} tone="bad" />
       <Stat label="Done this week" value={all.filter(t => t.status === 'completed' && (who === 'all' || !t.assignee || t.assignee === me.user.id) && t._updated_at >= addDays(new Date(), -7).toISOString()).length} tone="sage" />
     </div>
     <div className="pl-panel">
@@ -386,7 +386,6 @@ function Tasks() {
         <div className="tk-capture"><QuickCapture onDone={tasks.reload} /></div>
         <div className="tk-filters">
           <label className="pl-search sm">{I.search}<input value={q} onChange={e => setQ(e.target.value)} placeholder="Search tasks" aria-label="Search tasks" /></label>
-          <Seg value={who} onChange={setWho} items={[{ key: 'mine', label: 'Mine' }, { key: 'all', label: 'Everyone' }]} />
           <select className="select input sm" value={status} onChange={e => setStatus(e.target.value)} aria-label="Status"><option value="open">Open</option><option value="all">All, with completed</option>{TASK_STATUS.map(s => <option key={s} value={s}>{optionLabel(s)}</option>)}</select>
           <select className="select input sm" value={priority} onChange={e => setPriority(e.target.value)} aria-label="Priority"><option value="">Any priority</option>{['urgent', 'high', 'normal', 'low'].map(p => <option key={p} value={p}>{optionLabel(p)}</option>)}</select>
           <select className="select input sm" value={category} onChange={e => setCategory(e.target.value)} aria-label="Category"><option value="">Any category</option>{me.categories.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>

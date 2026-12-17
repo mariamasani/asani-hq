@@ -409,7 +409,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'project', label: 'Project', type: 'relation', relation: 'projects' },
       { key: 'product', label: 'Product', type: 'relation', relation: 'products' },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
-      { key: 'launch', label: 'Launch', type: 'relation', relation: 'launches' },
+      { key: 'launch', label: 'Launch', type: 'relation', relation: 'launches', hidden: true },
       { key: 'recurrence', label: 'Repeats', type: 'select', options: [...RECURRENCE], help: 'When it’s ticked off, the next one is added.' },
       { key: 'reminder', label: 'Flag as an important reminder', type: 'checkbox' },
       { key: 'subtasks', label: 'Subtasks', type: 'checklist', wide: true },

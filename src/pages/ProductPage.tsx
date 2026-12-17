@@ -8,7 +8,7 @@ import { api, fmtDate, money, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { FieldInput, bust, useRecords, type Rec } from '../records';
 import { Empty, I, MoreMenu, Tabs } from '../ui';
-import { Bar, DISCLAIMER, FormModal, ProductImage, STATUS_TONE, SUPPLIER_GROUPS, daysUntil, field, pctOf, productPath, today } from './Products';
+import { Bar, FormModal, ProductImage, STATUS_TONE, SUPPLIER_GROUPS, daysUntil, field, pctOf, productPath, today } from './Products';
 
 // ─────────────── a product's own page ───────────────
 type Workspace = {
@@ -270,7 +270,6 @@ function DocumentsTab({ w, p, canEdit, patch, reload }: PCtx) {
   };
   const removeDoc = (d: Rec) => confirm(`Remove “${d.name}”?`) && run(() => api(`/records/compliance/${d.id}`, { method: 'DELETE' }), 'Document removed');
   return <div className="pd-narrow wide">
-    <p className="notice">{DISCLAIMER}</p>
     {canEdit && <div className="row" style={{ gap: 8 }}>
       <button className="btn sm" onClick={() => setDraft({ folder: null })}>{I.plus} Add document</button>
       <button className="btn ghost sm" onClick={() => setNaming({ from: null, name: '' })}>New folder</button></div>}

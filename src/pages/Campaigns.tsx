@@ -138,7 +138,10 @@ function Board({ rows, onMove, canMove }: { rows: Rec[]; onMove: (id: string, to
 
 // ═════════════════════════════════ Create / edit ═════════════════════════════════
 const CREATE_FIELDS = ['name', 'type', 'status', 'start', 'end', 'description', 'objective', 'audience', 'messaging', 'budget', 'utm_campaign', 'cover', 'drive'];
-function CampaignForm({ record, onClose, onSaved }: { record?: Rec; onClose: () => void; onSaved: (r: Rec) => void }) {
+// images on the posts linked to a campaign, to use as its cover
+export const postImages = (posts: Rec[]) => [...new Set(posts.map(p => p.image || p.asset).filter((u: any) => typeof u === 'string' && thumbUrl(u)))] as string[];
+
+function CampaignForm({ record, posts = [], onClose, onSaved }: { record?: Rec; posts?: Rec[]; onClose: () => void; onSaved: (r: Rec) => void }) {
   const { toast, can } = useSession();
   const go = useNavigate();
   const [form, setForm] = useState<Record<string, any>>(() => record ? { ...record, status: campaignStage(record.status) } : { status: 'planning', make_tasks: false });
@@ -169,7 +172,9 @@ function CampaignForm({ record, onClose, onSaved }: { record?: Rec; onClose: () 
       {keys.map(k => { const f = field(k);
         if (f.type === 'checkbox') return <div key={k} className="field wide"><FieldInput f={f} value={form[k]} onChange={v => set(k, v)} />{f.help && <span className="help">{f.help}</span>}</div>;
         const wide = f.wide || f.type === 'longtext' || f.type === 'media' || k === 'name';
-        return f.type === 'media' ? <div key={k} className="field wide">{f.label}<FieldInput f={f} value={form[k]} onChange={v => set(k, v)} />{f.help && <span className="help">{f.help}</span>}</div>
+        return f.type === 'media' ? <div key={k} className="field wide">{f.label}<FieldInput f={f} value={form[k]} onChange={v => set(k, v)} />{f.help && <span className="help">{f.help}</span>}
+          {k === 'cover' && postImages(posts).length > 0 && <div className="cover-pick" role="group" aria-label="Use an image from a linked post"><span className="tiny muted">Or use one from a linked post</span>
+            <div className="cover-pick-row">{postImages(posts).map(u => <button type="button" key={u} className={'cover-opt' + (form.cover === u ? ' on' : '')} aria-pressed={form.cover === u} onClick={() => set('cover', u)}><img src={thumbUrl(u, 160)!} alt="" /></button>)}</div></div>}</div>
           : <label key={k} className={'field' + (wide ? ' wide' : '')}>{f.label}{f.required && ' *'}<FieldInput f={f} value={form[k]} onChange={v => set(k, v)} />{f.help && <span className="help">{f.help}</span>}</label>;
       })}
     </div>
@@ -264,7 +269,7 @@ export function CampaignWorkspace() {
       {view === 'activity' && <ActivityTab {...ctx} />}
       {view === 'results' && <ResultsTab {...ctx} />}
     </div>
-    {editing && <CampaignForm record={c} onClose={() => setEditing(false)} onSaved={reload} />}
+    {editing && <CampaignForm record={c} posts={d.posts} onClose={() => setEditing(false)} onSaved={reload} />}
     {touch && <RecordDrawer collection="touchpoints" record={touch.rec} defaults={{ campaign: c.id, status: 'planned', ...touch.defaults }} onClose={() => setTouch(null)} onSaved={reload} />}
   </div>;
 }
@@ -302,6 +307,7 @@ function OverviewTab({ d, openTouch, go }: Ctx) {
   const p = d.progress;
   return <div className="ov-grid">
     <section className="card ov-about">
+      {(() => { const img = thumbUrl(c.cover, 900) ? c.cover : postImages(d.posts)[0]; return img ? <img className="ov-cover" src={thumbUrl(img, 900)!} alt="" /> : null; })()}
       <div className="eyebrow">About this campaign</div>
       {c.description ? <p className="cw-desc">{c.description}</p> : <p className="small muted">No description yet. Add one in Edit details.</p>}
       {c.objective && <p className="small soft ov-objective"><b>Objective</b> {c.objective}</p>}

@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SECTIONS } from '../shared/collections';
 import { SUBPAGES, settingsPages } from '../src/nav';
 import type { Env } from '../functions/_lib/core';
-import { call, makeUser, startEnv } from './helpers';
+import { PNG, call, makeUser, startEnv } from './helpers';
 
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff' };
 let env: Env, dispose: () => Promise<void>, server: Server, browser: Browser, page: Page, base = '', adminCookie = '', adminId = '';
@@ -775,6 +775,24 @@ describe('Campaigns', () => {
     expect(errors).toEqual([]);
   });
 
+  it('the description box shows a picture from a linked post, and the cover can be changed in the details', async () => {
+    const up = async (name: string) => { const f = new FormData(); f.append('file', new File([PNG()], name, { type: 'image/png' })); return ((await (await call(env, '/files', { method: 'POST', body: f, cookie: adminCookie })).json()) as any).url as string; };
+    const a = await up('glow-a.png'), b = await up('glow-b.png');
+    for (const [t, img] of [['Glow reel', a], ['Glow carousel', b]]) await call(env, '/records/posts', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: t, campaign: camp, status: 'draft', platform: ['instagram'], image: img }) });
+    await visit(`/marketing/campaigns/${camp}`, '.ov-about .ov-cover');
+    const first = await page.getAttribute('.ov-about .ov-cover', 'src');
+    expect(first).toBeTruthy();   // a picture from one of its posts
+    await page.click('.cw-head button:has-text("Edit details")');
+    await page.waitForSelector('.cover-pick .cover-opt');
+    expect(await page.locator('.cover-pick .cover-opt').count()).toBeGreaterThanOrEqual(2);
+    const other = first === a ? b : a;
+    await page.click(`.cover-opt:has(img[src="${other}"])`);
+    await page.click('.camp-form button:has-text("Save changes")');
+    await expect.poll(async () => ((await (await call(env, `/records/campaigns/${camp}`, { cookie: adminCookie })).json()) as any).cover).toBe(other);
+    await page.waitForSelector(`.ov-about .ov-cover[src="${other}"]`);
+    expect(errors).toEqual([]);
+  });
+
   it('adds a manual activity that can become a Planner task and a post, linked rather than copied', async () => {
     await visit(`/marketing/campaigns/${camp}/activity`, '.act-card');
     await page.click('.act-bar button:has-text("Add")');
@@ -849,6 +867,10 @@ describe('Campaigns', () => {
     expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('–');
     expect(await page.textContent('.res-channels')).toContain('Email & SMS');
     expect(await page.textContent('.res-channels')).toContain('Influencer & PR');
+    // Meta Ads, Social, Email & SMS and Influencer & PR sit in two rows of two
+    const boxes = await page.$$eval('.res-channels > .res-ch', e => e.map(x => { const b = x.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y)]; }));
+    expect(boxes).toHaveLength(4);
+    expect(new Set(boxes.map(b => b[1])).size).toBe(2); expect(new Set(boxes.map(b => b[0])).size).toBe(2);
     await page.click('.res-intro button:has-text("Enter figures")');
     await page.fill('.res-inputs label.field:has-text("Attributed revenue") input', '2000');
     await page.fill('.res-inputs label.field:has-text("Total expenditure") input', '500');
@@ -1519,6 +1541,12 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     expect(await page.locator(`.tk[data-id="${rec.late.id}"] .pri.urgent`).count()).toBe(1);
     expect(await page.textContent(`.tk[data-id="${rec.weekly.id}"] .tk-rep`)).toContain('week');
     expect(await page.textContent(`.pl-stat:has-text("Overdue") .pl-stat-v`)).toBe('1');
+    // no Mine / Everyone switch; Overdue and Done this week in different colours, and no gradients on these cards
+    expect(await page.$('.tk-filters .seg button:has-text("Mine")')).toBeNull();
+    expect(await page.textContent('.tk-filters')).not.toContain('Everyone');
+    const colourOf = (l: string) => page.$eval(`.pl-stat:has-text("${l}") .pl-stat-v`, e => getComputedStyle(e).color);
+    expect(await colourOf('Overdue')).not.toBe(await colourOf('Done this week'));
+    expect(await page.$$eval('.pl-summary .pl-stat', s => s.map(x => getComputedStyle(x).backgroundImage))).toEqual(['none', 'none', 'none', 'none']);
     // subtasks open in place and tick off
     await page.click(`.tk[data-id="${rec.today.id}"] .tk-subs`);
     await page.click(`.tk[data-id="${rec.today.id}"] .tk-subpanel input[aria-label="Done: Ingredients list"]`);
@@ -1705,7 +1733,7 @@ describe('Products', () => {
     // documents: no set template; folders made as needed, documents added and removed
     await page.click('.tabs button:has-text("Documents")');
     await page.waitForSelector('.pd-empty');
-    expect(await page.textContent('.notice')).toContain('doesn’t judge whether a product is legally compliant');
+    expect(await page.textContent('body')).not.toContain('legally compliant');   // no disclaimer on the product page
     expect(await page.$('.pd-cm')).toBeNull();
     await page.click('button:has-text("New folder")');
     await page.fill('input[aria-label="Folder name"]', 'PIF');
