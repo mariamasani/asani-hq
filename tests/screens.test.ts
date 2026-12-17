@@ -369,6 +369,12 @@ describe('Content Studio', () => {
     // the whole post fits in the preview without scrolling
     const fits = await page.frameLocator('.feed-frame iframe').locator('body').evaluate(() => { const p = document.querySelector('#ov .post') as HTMLElement; return p.getBoundingClientRect().height <= window.innerHeight; });
     expect(fits).toBe(true);
+    // and it is shown larger than the side panel: the viewer takes the whole window
+    const vp = page.viewportSize()!;
+    await expect.poll(async () => (await page.locator('.feed-frame iframe').boundingBox())!.width).toBeGreaterThanOrEqual(vp.width - 1);
+    const postW = await feed().locator('#ov .post').evaluate(p => p.getBoundingClientRect().width);
+    expect(postW).toBeGreaterThan(420);
+    await page.screenshot({ path: '/tmp/claude-0/s/796917351034/scratchpad/feed-viewer.png' });
     await ov.locator('#vbtn').click();                                 // and the content view on request
     await ov.locator('.rawbox').waitFor();
     await ov.locator('#vbtn').click();
@@ -492,12 +498,15 @@ describe('Content Studio', () => {
     await page.click('.drawer footer .btn:has-text("Save changes")');
     await expect.poll(async () => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(post.id).first<any>()).data).status).toBe('planned');
     await page.keyboard.press('Escape');
-    await page.waitForSelector(`.idea-tile[data-id="${idea}"] button:has-text("Open post")`);
+    // made into a post, the idea leaves the Ideas tab; its record is kept and the post still points at it
+    await page.waitForSelector(`.idea-tile[data-id="${idea}"]`, { state: 'detached' });
+    expect((await env.DB.prepare('SELECT archived FROM records WHERE id = ?').bind(idea).first<any>()).archived).toBe(0);
     // and it's in the calendar and the feed
     await calendar();
     await expect.poll(() => feed().locator(`#grid .t[data-id="${post.id}"]`).count()).toBe(1);
   });
   it('ideas and unscheduled posts have a three-dot menu that duplicates them', async () => {
+    await call(env, '/records/ideas', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Ingredient spotlight', pillar: 'Education' }) });
     await visit('/marketing/content?tab=ideas', '.idea-tile');
     const n = await page.locator('.idea-tile').count();
     await page.locator('.idea-tile .more-btn').first().click();
@@ -532,6 +541,23 @@ describe('Content Studio', () => {
     expect(await page.inputValue('input[aria-label="Pillar name"]')).toBe('Community');
     expect(await page.locator('.pillar-page input[type=color]').count()).toBe(1);
     expect(await page.textContent('.pillar-page')).toContain('Founder story');   // the posts that use it
+    // a little square picture in line with the post's title, once it has a creative
+    await env.DB.prepare("UPDATE records SET data = json_set(data, '$.asset', '/apple-touch-icon.png') WHERE collection = 'posts' AND json_extract(data, '$.title') = 'Founder story'").run();
+    await page.reload(); await page.waitForSelector('.pillar-page');
+    const thumb = page.locator('.pp-item:has-text("Founder story") img.pp-thumb');
+    await thumb.waitFor();
+    const tb = (await thumb.boundingBox())!, tt = (await page.locator('.pp-item:has-text("Founder story") .pp-item-t').boundingBox())!;
+    expect(Math.round(tb.width)).toBe(Math.round(tb.height));
+    expect(tb.x).toBeLessThan(tt.x);                                      // beside the title, not above it
+    // the post editor shows the creative as a small 4:5 preview
+    await page.click('.pp-item:has-text("Founder story")');
+    const prev = page.locator('.drawer .media-field .media-preview').first();
+    await prev.waitFor();
+    const pb = (await prev.boundingBox())!;
+    expect(pb.width).toBeLessThanOrEqual(170);
+    expect(pb.height / pb.width).toBeCloseTo(1.25, 1);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.drawer', { state: 'detached' });
     await page.locator('label:has-text("Description") textarea').fill('Our people and their routines.');
     await page.locator('label:has-text("Guidelines") textarea').fill('Real customers, natural light.\nNo stock photos.');
     await page.locator('input[aria-label="Pillar name"]').fill('Our community');
@@ -625,6 +651,13 @@ describe('Content Studio', () => {
     expect(await page.textContent(`${posts} .bp-row.top`)).toContain('Glow routine carousel');
     expect(await page.textContent(`${posts} .bp-row:has-text("Old static") .bp-m.on`)).toContain('—');
     expect(await page.textContent('.best-card[data-list="Reels"]')).toContain('Founder story');
+    // the cards fill the whole row, however many there are
+    for (const grid of await page.locator('.reporting .best-grid').all()) {
+      const g = (await grid.boundingBox())!;
+      const cards = await grid.locator(':scope > *').evaluateAll(els => els.map(e => e.getBoundingClientRect()).map(r => ({ l: r.left, r: r.right, t: r.top })));
+      const top = Math.min(...cards.map(c => c.t)), row = cards.filter(c => Math.abs(c.t - top) < 2);
+      expect(Math.max(...row.map(c => c.r)) - Math.min(...row.map(c => c.l))).toBeGreaterThan(g.width - 2);
+    }
     // formats compared; the pillar only from the matched post
     expect(await page.textContent('[data-compare="By format"]')).toContain('Reel');
     expect(await page.textContent('[data-compare="By content pillar"]')).toMatch(/community/i);
@@ -644,6 +677,7 @@ describe('Content Studio', () => {
 });
 
 describe('Campaigns', () => {
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
   const drag = async (from: string, to: string) => {
     const dt = await page.evaluateHandle(() => new DataTransfer());
     await page.dispatchEvent(from, 'dragstart', { dataTransfer: dt });
@@ -688,84 +722,144 @@ describe('Campaigns', () => {
     await page.waitForSelector('.cw-head h1');
     expect(await page.textContent('.cw-head h1')).toBe('Holiday gift sets');
     expect(page.url()).toMatch(/\/marketing\/campaigns\/camp_/);
-    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Touchpoints', 'Timeline', 'Results']);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Activity', 'Results']);
     // the New menu and old links open the same form
     await visit('/marketing/campaigns?new=1', '.camp-form');
     expect(errors).toEqual([]);
   });
 
-  it('organises touchpoints by channel, linking to tasks and posts instead of copying them', async () => {
-    await visit(`/marketing/campaigns/${camp}/touchpoints`, '.cw-head');
-    await page.click('button:has-text("Add touchpoint")');
+  it('shows everything linked to the campaign in one dated list, scheduled posts included, and opens the real records', async () => {
+    const owner = await env.DB.prepare('SELECT id FROM users LIMIT 1').first<{ id: string }>();
+    const put = (id: string, collection: string, d: any) => env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, collection, JSON.stringify(d), owner!.id, owner!.id).run();
+    // a scheduled Content Studio post, an email send and an influencer, all made elsewhere and naming the campaign
+    await put('post_spring1', 'posts', { title: 'Body oil reveal', status: 'scheduled', date: `${day(2)}T09:00:00.000Z`, image: '/apple-touch-icon.png', campaign: camp, platform: ['instagram'] });
+    await put('crm_spring1', 'crm', { name: 'Spring glow launch email', channel: 'email', status: 'scheduled', send_at: `${day(4)}T08:00:00.000Z`, campaign: camp });
+    await put('cr_spring1', 'creators', { name: 'Tara Tones', status: 'gifted', campaign: camp });
+    // the old Touchpoints and Timeline addresses land on Activity
+    await visit(`/marketing/campaigns/${camp}/touchpoints`, '.act-card');
+    expect(page.url()).toMatch(/\/activity$/);
+    expect(await page.textContent('.tabs button.on')).toMatch(/^Activity/);
+    const post = '.act-row[data-key="posts:post_spring1"]';
+    expect(await page.textContent(post)).toContain('Body oil reveal');
+    expect(await page.textContent(post)).toContain('Scheduled');
+    expect(await page.getAttribute(`${post} img.act-thumb`, 'src')).toBe('/apple-touch-icon.png');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.screenshot({ path: `${shots}/campaign-activity.png`, fullPage: true });
+    expect(await page.textContent('.act-row[data-key="crm:crm_spring1"]')).toContain('Spring glow launch email');
+    expect(await page.textContent('.act-card')).toContain('Tara Tones');
+    expect(await page.textContent('.act-card')).toContain('Campaign starts');
+    expect(await page.locator('.act-today').count()).toBe(1);
+    // in date order: the post (in 2 days) before the email (in 4)
+    const keys = await page.$$eval('.act-row', r => r.map(x => x.getAttribute('data-key')));
+    expect(keys.indexOf('posts:post_spring1')).toBeLessThan(keys.indexOf('crm:crm_spring1'));
+    // channel filters
+    await page.click('.act-filters .chip[data-group="email"]');
+    expect(await page.locator('.act-row').count()).toBe(1);
+    await page.click('.act-filters .chip:has-text("All")');
+    // opening an item opens its own record, not a copy
+    await page.click(`${post} .act-open`);
+    await page.waitForSelector('.drawer h2:has-text("Body oil reveal")');
+    await page.click('.drawer [aria-label=Close]');
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM records WHERE collection = 'posts' AND json_extract(data, '$.title') = 'Body oil reveal'").first<{ n: number }>())!.n).toBe(1);
+    // costs on the post, with the actual recorded in Finance
+    await page.click(`${post} [aria-label^="Costs for"]`);
+    await page.fill('.cost-modal label.field:has-text("Estimated") input', '120');
+    await page.fill('.cost-modal label.field:has-text("Actual cost") input', '95');
+    await page.check('.cost-modal label.check:has-text("Record the actual cost in Finance") input');
+    await page.click('.cost-modal button:has-text("Save")');
+    await page.waitForSelector(`${post} .act-cost:has-text("£95")`);
+    const exp = await env.DB.prepare("SELECT data FROM records WHERE collection = 'expenses' AND json_extract(data, '$.campaign') = ? AND json_extract(data, '$.amount') = 95").bind(camp).first<{ data: string }>();
+    expect(exp).toBeTruthy();
+    expect(await page.textContent(`${post} .act-cost`)).toContain('Finance');
+    expect(errors).toEqual([]);
+  });
+
+  it('adds a manual activity that can become a Planner task and a post, linked rather than copied', async () => {
+    await visit(`/marketing/campaigns/${camp}/activity`, '.act-card');
+    await page.click('.act-bar button:has-text("Add")');
+    await page.click('.pop-menu button:has-text("Activity")');
     await page.fill('.drawer label.field:has-text("Title") input', 'Launch reel');
     await page.selectOption('.drawer label.field:has-text("Channel") select', 'Social media');
     await page.fill('.drawer label.field:has-text("Due / scheduled") input', `${day(1)}T10:00`);
-    await page.click('.drawer footer .btn:has-text("Add touchpoint")');
-    await page.waitForSelector('.tp-group[data-channel="Social media"] .tp-row');
-    const row = '.tp-group[data-channel="Social media"] .tp-row';
-    expect(await page.textContent(row)).toContain('Launch reel');
+    await page.click('.drawer footer .btn:has-text("Add activity")');
+    const row = '.act-row:has-text("Launch reel")';
+    await page.waitForSelector(row);
     const tp = await env.DB.prepare("SELECT id FROM records WHERE collection = 'touchpoints' AND json_extract(data, '$.title') = 'Launch reel'").first<{ id: string }>();
-    // a Planner task, linked
-    await page.click(`${row} button:has-text("Planner task")`);
-    await page.waitForSelector(`${row} .lchip-k:text-is("Task")`);
+    await page.click(`${row} [aria-label^="More for"]`);
+    await page.click('.pop-menu button:has-text("Planner task")');
+    await expect.poll(async () => (await data(tp!.id)).task).toBeTruthy();
     const t = await data(tp!.id);
-    expect(t.task).toBeTruthy();
     expect((await data(t.task)).campaign).toBe(camp);
-    // a post in Content Studio, linked; its drawer opens
-    await page.click(`${row} button:has-text("Start post")`);
-    await page.waitForSelector('.drawer h2:has-text("Launch reel")');
-    await page.click('.drawer [aria-label=Close]');
-    await page.waitForSelector(`${row} .lchip-k:text-is("Post")`);
-    expect((await data((await data(tp!.id)).post)).campaign).toBe(camp);
     // ticking it off completes the task too
     await page.click(`${row} .tp-check`);
     await expect.poll(async () => (await data(t.task)).status).toBe('completed');
     await page.waitForSelector(`${row}.done`);
-    // duplicate makes a fresh copy without the links
-    await page.click(`${row} [aria-label^="Duplicate"]`);
-    await page.waitForSelector(`.tp-row:has-text("Launch reel (copy)")`);
-    expect(await page.locator('.tp-row:has-text("Launch reel (copy)") .lchip-k').count()).toBe(0);
+    // duplicate, then delete the copy
+    await page.click(`${row} [aria-label^="More for"]`);
+    await page.click('.pop-menu button:has-text("Duplicate")');
+    await page.waitForSelector('.act-row:has-text("Launch reel (copy)")');
     page.once('dialog', d => d.accept());
-    await page.click('.tp-row:has-text("Launch reel (copy)") [aria-label^="Delete"]');
-    await page.waitForSelector('.tp-row:has-text("Launch reel (copy)")', { state: 'detached' });
+    await page.click('.act-row:has-text("Launch reel (copy)") [aria-label^="More for"]');
+    await page.click('.pop-menu button:has-text("Delete")');
+    await page.waitForSelector('.act-row:has-text("Launch reel (copy)")', { state: 'detached' });
+    // starting a post links it, and the list then shows the post itself (once)
+    await page.click(`${row} [aria-label^="More for"]`);
+    await page.click('.pop-menu button:has-text("Start post")');
+    await page.waitForSelector('.drawer h2:has-text("Launch reel")');
+    await page.click('.drawer [aria-label=Close]');
+    await expect.poll(async () => (await data(tp!.id)).post).toBeTruthy();
+    await page.waitForSelector(`.act-row[data-key="posts:${(await data(tp!.id)).post}"]`);
+    expect(await page.locator('.act-row:has-text("Launch reel")').count()).toBe(1);
     // channels can be edited
-    await page.click('button:has-text("Edit channels")');
+    await page.click('.act-bar button:has-text("Add")');
+    await page.click('.pop-menu button:has-text("Edit channels")');
     await page.waitForSelector('.pillar-editor h2:has-text("Channels")');
     await page.click('.pillar-editor button:has-text("Cancel")');
     expect(errors).toEqual([]);
   });
 
-  it('shows progress, budget and deadlines on the overview', async () => {
+  it('keeps the overview to a snapshot: description, progress, budget, coming up and recent activity', async () => {
+    await env.DB.prepare("UPDATE records SET data = json_set(data, '$.description', 'Our spring body oil push') WHERE id = ?").bind(camp).run();
     await visit(`/marketing/campaigns/${camp}`, '.prog-big');
     expect(await page.textContent('.tabs button.on')).toBe('Overview');
-    expect(await page.textContent('.cw-brief')).toContain('Grow the body oil range');
-    expect(await page.textContent('.budget-row')).toContain('£500');
-    expect(await page.textContent('.prog-big')).toContain('100%');
-    expect(await page.textContent('.linked-grid')).toContain('Posts');
-  });
-
-  it('shows the timeline as a list by phase and as a calendar', async () => {
-    await visit(`/marketing/campaigns/${camp}/timeline`, '.timeline');
-    expect(await page.$$eval('.tl-label', l => l.map(x => x.textContent))).toContain('During the campaign');
-    expect(await page.textContent('.timeline')).toContain('Campaign starts');
-    expect(await page.textContent('.timeline')).toContain('Launch reel');
-    await page.click('.icon-seg button:has-text("Calendar")');
-    await page.waitForSelector('.cal-card .cal');
-    expect(await page.textContent('.cal-card')).toContain('Launch reel');
-    await page.click('.icon-seg button:has-text("List")');
+    expect(await page.textContent('.ov-about')).toContain('Our spring body oil push');
+    const budget = await page.textContent('.ov-budget');
+    expect(budget).toContain('Estimated');
+    expect(budget).toContain('Remaining');
+    expect(budget).toContain('£500');
+    expect(budget).toContain('£95');      // the cost recorded on the post
+    expect(await page.textContent('.ov-progress')).toMatch(/Activities/);
+    expect(await page.textContent('.ov-upcoming')).toContain('Body oil reveal');
+    expect(await page.locator('.linked-grid').count()).toBe(0);
+    await page.screenshot({ path: `${shots}/campaign-overview.png`, fullPage: true });
+    await page.click('.ov-upcoming .up-row:has-text("Body oil reveal")');
+    await page.waitForSelector('.drawer h2:has-text("Body oil reveal")');
+    await page.click('.drawer [aria-label=Close]');
     expect(errors).toEqual([]);
   });
 
-  it('keeps attributed results apart and saves what you enter', async () => {
-    await visit(`/marketing/campaigns/${camp}/results`, '.res-grid');
-    expect(await page.textContent('.res-grid')).toContain('Shopify isn’t connected');
+  it('shows results as a dashboard, keeps attributed revenue apart from the store, and saves what you enter', async () => {
+    await visit(`/marketing/campaigns/${camp}/results`, '.res-kpis');
+    await page.waitForSelector('.res-rev:has-text("Shopify isn’t connected")');
+    expect(await page.textContent('.res-kpi[data-metric=spend]')).toContain('£95');
+    expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('–');
+    expect(await page.textContent('.res-channels')).toContain('Email & SMS');
+    expect(await page.textContent('.res-channels')).toContain('Influencer & PR');
+    await page.click('.res-intro button:has-text("Enter figures")');
     await page.fill('.res-inputs label.field:has-text("Attributed revenue") input', '2000');
     await page.fill('.res-inputs label.field:has-text("Total expenditure") input', '500');
-    expect(await page.textContent('.roas')).toBe('4×');
+    await page.fill('.res-inputs label.field:has-text("Reach") input', '12000');
     await page.fill('label.field:has-text("What worked") textarea', 'Reels with the founder');
-    await page.click('button:has-text("Save results")');
+    await page.click('.figures-modal button:has-text("Save")');
     await expect.poll(async () => (await data(camp)).r_revenue).toBe(2000);
     expect((await data(camp)).r_worked).toBe('Reels with the founder');
+    await page.waitForSelector('.res-kpi[data-metric=roas]:has-text("4×")');
+    expect(await page.textContent('.res-kpi[data-metric=roi]')).toContain('+300%');
+    expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('Entered');
+    expect(await page.textContent('.mini-fig[data-metric=reach]')).toContain('12,000');
+    expect(await page.textContent('.res-notes-view')).toContain('Reels with the founder');
+    await page.screenshot({ path: `${shots}/campaign-results.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
 
@@ -782,6 +876,49 @@ describe('Campaigns', () => {
     await page.waitForSelector('.cw-head h1:has-text("Spring glow")');
     await page.evaluate(() => localStorage.removeItem('asani.tasks.status'));   // the filter is remembered; put it back
     expect(errors).toEqual([]);
+  });
+});
+
+describe('Top bar', () => {
+  it('notifications: grouped by day, one click marks one read, Read all and Clear all', async () => {
+    await env.DB.prepare('DELETE FROM notifications WHERE user_id = ?').bind(adminId).run();
+    await env.DB.prepare("DELETE FROM notification_state WHERE user_id = ?").bind(adminId).run().catch(() => {});
+    for (const [t, at] of [['Older brief for you', new Date(Date.now() - 3 * 86400000).toISOString()], ['Shoot plan for you', new Date().toISOString()], ['Caption for you', new Date().toISOString()]])
+      await env.DB.prepare("INSERT INTO notifications (user_id, kind, title, created_at) VALUES (?, 'assigned', ?, ?)").bind(adminId, t, at).run();
+    await visit('/', '.icon-btn[aria-label=Notifications]');
+    await page.click('.icon-btn[aria-label=Notifications]');
+    await page.waitForSelector('.pop.notes .note');
+    const days = await page.$$eval('.notes-day', d => d.map(x => x.textContent));
+    expect(days[0]).toBe('Today');
+    expect(days.length).toBeGreaterThanOrEqual(2);
+    expect(await page.locator('.note.unread').count()).toBeGreaterThanOrEqual(3);
+    await page.locator('.pop.notes').screenshot({ path: '/tmp/claude-0/s/796917351034/scratchpad/notifications.png' });
+    const before = await page.locator('.note.unread').count();
+    await page.click('.note:has-text("Shoot plan for you")');
+    await page.click('.icon-btn[aria-label=Notifications]');
+    await page.waitForSelector('.note.read:has-text("Shoot plan for you")');
+    expect(await page.locator('.note.unread').count()).toBe(before - 1);
+    expect(await page.locator('.note.unread:has-text("Caption for you")').count()).toBe(1);
+    await page.click('.notes-act:has-text("Read all")');
+    await expect.poll(() => page.locator('.note.unread').count()).toBe(0);
+    await expect.poll(async () => (await env.DB.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(adminId).first<any>()).n).toBe(0);
+    await page.click('.notes-act:has-text("Clear all")');
+    await page.waitForSelector('.pop.notes p:has-text("All quiet")');
+    await page.reload(); await page.waitForSelector('.icon-btn[aria-label=Notifications]');
+    await page.click('.icon-btn[aria-label=Notifications]');
+    await page.waitForSelector('.pop.notes p:has-text("All quiet")');
+    expect(errors).toEqual([]);
+  });
+
+  it('the name menu has no People + permissions, and Home has a house icon', async () => {
+    await visit('/', '.icon-btn[aria-label="Profile and settings"]');
+    await page.click('.icon-btn[aria-label="Profile and settings"]');
+    await page.waitForSelector('.pop.menu a:has-text("Settings")');
+    expect(await page.locator('.pop.menu:has-text("People + permissions")').count()).toBe(0);
+    expect(await page.locator('.pop.menu button:has-text("Sign out")').count()).toBe(1);
+    await page.keyboard.press('Escape');
+    const home = await page.locator('.side a:has-text("Home") svg path').first().getAttribute('d');
+    expect(home).toBe('M4 10.5 12 4l8 6.5');
   });
 });
 
@@ -873,7 +1010,8 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     await mk({ name: 'Cleo Clips', handle: '@cleo', platform: 'tiktok', status: 'shortlist', audience: 2300 });
     await visit('/marketing/creators', '.crm-table');
     expect(await page.$$eval('.crm-table th', t => t.map(x => x.textContent))).toEqual(['Contact', 'Platform', 'Audience', 'Engagement', 'Status', 'Outreach', 'Product sent', 'Delivery', 'Content']);
-    const names = () => page.$$eval('.crm-table tbody tr b', b => b.map(x => x.textContent));
+    const mine = ['Ada Glow', 'Bea Press', 'Cleo Clips'];   // other tests (Campaigns) add contacts of their own
+    const names = async () => (await page.$$eval('.crm-table tbody tr b', b => b.map(x => x.textContent))).filter(n => mine.includes(n!));
     expect(await names()).toEqual(['Ada Glow', 'Bea Press', 'Cleo Clips']);
     await page.click('.crm-table th button:has-text("Audience")');
     expect(await names()).toEqual(['Bea Press', 'Ada Glow', 'Cleo Clips']);
@@ -1244,6 +1382,8 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     const block = page.locator('.tg .block[data-id="google:mine1"]');
     const col = page.locator('.tg .colm').nth(await page.$$eval('.tg .h', (hs, d) => hs.findIndex(h => h.textContent!.endsWith(' ' + d)) - 1, String(new Date(Date.now() + 86400000).getDate())));
     const slot = col.locator('.slot').nth(15);
+    // the grid opens scrolled to the current hour; late in the day the 10:00 meeting would sit under the sticky header
+    await block.evaluate(b => b.scrollIntoView({ block: 'center' }));
     await block.dragTo(slot, { sourcePosition: { x: 20, y: 5 }, targetPosition: { x: 20, y: 30 } });
     await expect.poll(() => new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getHours()).toBe(15);
     expect(new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getMinutes()).toBe(30);

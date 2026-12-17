@@ -7,7 +7,7 @@ import '@fontsource/montserrat/600.css';
 import '@fontsource/montserrat/700.css';
 import './styles.css';
 import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
-import { ago, api, loadTheme, logoSrc, useLogo, useSession, SessionProvider } from './lib';
+import { ago, api, loadTheme, logoSrc, noteGroups, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I } from './ui';
 import { SUBPAGES, firstPage, redirectFor, sectionOf, type SubPage } from './nav';
@@ -21,7 +21,7 @@ import Planner, { ProjectOverview } from './pages/Planner';
 import Finance from './pages/Finance';
 import Settings from './pages/Settings';
 
-const ICON: Record<string, ReactNode> = { overview: I.overview, marketing: I.marketing, commerce: I.commerce, products: I.products, planner: I.planner, finance: I.finance };
+const ICON: Record<string, ReactNode> = { overview: I.home, marketing: I.marketing, commerce: I.commerce, products: I.products, planner: I.planner, finance: I.finance };
 
 function Search({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState('');
@@ -53,21 +53,35 @@ function Bell() {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<{ items: any[]; unread: number }>({ items: [], unread: 0 });
   const { open: openRec, version } = useActions();
+  const { toast } = useSession();
   const nav = useNavigate();
   const load = () => api('/notifications').then(setData).catch(() => {});
   useEffect(() => { load(); const t = setInterval(load, 5 * 60000); return () => clearInterval(t); }, [version]);
-  const toggle = async () => { setOpen(o => !o); if (!open && data.items.some(i => i.stored && !i.read)) { await api('/notifications/read', { method: 'POST' }); } };
+  const local = (fn: (i: any) => any, keep = (_: any) => true) => setData(d => { const items = d.items.filter(keep).map(fn); return { items, unread: items.filter(i => !i.read).length }; });
+  const send = (path: string, keys?: string[]) => api(path, { method: 'POST', body: keys ? { keys } : {} }).catch((e: any) => { toast(e.message); load(); });
+  // opening one marks just that one read
+  const go = (n: any) => {
+    setOpen(false);
+    if (!n.read) { local(i => i.key === n.key ? { ...i, read: true } : i); send('/notifications/read', [n.key]); }
+    if (n.collection && n.record_id) openRec(n.collection, n.record_id); else if (n.link) nav(n.link);
+  };
+  const readAll = () => { local(i => ({ ...i, read: true })); send('/notifications/read'); };
+  const clearAll = () => { local(i => i, () => false); send('/notifications/clear'); };
+  const groups = noteGroups(data.items);
   return <div style={{ position: 'relative' }}>
-    <button className="icon-btn" onClick={toggle} aria-label="Notifications">{I.bell}{data.unread > 0 && <span className="dot-count">{data.unread > 9 ? '9+' : data.unread}</span>}</button>
-    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => { setOpen(false); load(); }} />
-      <div className="pop menu" style={{ right: 0, top: 40, width: 'min(360px, 88vw)', maxHeight: 440, overflowY: 'auto' }}>
-        <div className="row" style={{ padding: '6px 10px 8px' }}><h3>Notifications</h3><span className="spacer" /><Link className="small" to="/settings?tab=profile" onClick={() => setOpen(false)}>Preferences</Link></div>
+    <button className="icon-btn" onClick={() => setOpen(o => !o)} aria-label="Notifications">{I.bell}{data.unread > 0 && <span className="dot-count">{data.unread > 9 ? '9+' : data.unread}</span>}</button>
+    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => setOpen(false)} />
+      <div className="pop menu notes" style={{ right: 0, top: 40, width: 'min(380px, 88vw)', maxHeight: 480, overflowY: 'auto' }}>
+        <div className="notes-head"><h3>Notifications</h3><span className="spacer" />
+          {data.items.length > 0 && <><button className="notes-act" onClick={readAll} disabled={!data.unread}>Read all</button><button className="notes-act" onClick={clearAll}>Clear all</button></>}
+          <Link className="notes-act" to="/settings?tab=profile" onClick={() => setOpen(false)} aria-label="Notification preferences" title="Preferences">{I.settings}</Link></div>
         {!data.items.length ? <p className="small muted" style={{ padding: '4px 10px 10px' }}>All quiet. Nothing needs you right now.</p> :
-          data.items.map(n => <button key={n.key} onClick={() => { setOpen(false); if (n.collection && n.record_id) openRec(n.collection, n.record_id); else if (n.link) nav(n.link); }}
-            style={{ alignItems: 'flex-start' }}>
-            <span className="swatch" style={{ marginTop: 6, background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--accent-pink)' : 'var(--powder)' }} />
-            <span style={{ flex: 1 }}><span style={{ display: 'block', fontWeight: n.read ? 500 : 600 }}>{n.title}</span>{n.at && <span className="tiny muted">{n.kind === 'assigned' ? ago(n.at) : ''}</span>}</span>
-          </button>)}
+          groups.map(g => <div key={g.label} className="notes-group"><div className="notes-day">{g.label}</div>
+            {g.items.map(n => <button key={n.key} className={'note' + (n.read ? ' read' : ' unread')} data-key={n.key} onClick={() => go(n)}>
+              <span className="swatch" style={{ background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--accent-pink)' : 'var(--powder)' }} />
+              <span className="note-body"><span className="note-title">{n.title}</span>{n.at && n.kind === 'assigned' && <span className="tiny muted">{ago(n.at)}</span>}</span>
+              {!n.read && <i className="note-dot" aria-label="Unread" />}
+            </button>)}</div>)}
       </div></>}
   </div>;
 }
@@ -104,7 +118,6 @@ function ProfileMenu() {
       <div className="pop menu" style={{ right: 0, top: 40 }} onClick={() => setOpen(false)}>
         <div style={{ padding: '6px 10px 10px', borderBottom: '1px solid var(--line-2)', marginBottom: 4 }}><b>{me.user.name || me.user.email}</b><div className="tiny muted">{ROLE_LABEL[me.user.role as Role]}</div></div>
         <Link to="/settings?tab=profile">{I.settings} Settings</Link>
-        {me.perms.manageUsers && <Link to="/settings?tab=people">{I.settings} People + permissions</Link>}
         <button onClick={logout}>{I.logout} Sign out</button>
       </div></>}
   </div>;

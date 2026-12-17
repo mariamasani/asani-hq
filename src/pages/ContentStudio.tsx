@@ -293,16 +293,18 @@ function FeedFrame({ rows, open, setOpen, onOpen, onChanged }: { rows: Rec[]; op
     return () => clearTimeout(t);
   }, [sig]);
   const handlers = useRef({ onOpen, onChanged }); handlers.current = { onOpen, onChanged };
+  const [viewer, setViewer] = useState(false);   // a post is open in the feed's viewer: give it the whole window
   useEffect(() => {
     const on = (e: MessageEvent) => {
       if (e.origin !== location.origin || e.source !== ref.current?.contentWindow) return;
       if (e.data?.type === 'asani:changed') handlers.current.onChanged();
       if (e.data?.type === 'asani:open' && typeof e.data.id === 'string') handlers.current.onOpen(e.data.id);
+      if (e.data?.type === 'asani:viewer') setViewer(!!e.data.open);
     };
     window.addEventListener('message', on); return () => window.removeEventListener('message', on);
   }, []);
   if (!open) return <aside className="feed-panel closed card"><button className="fp-open" onClick={() => setOpen(true)} aria-label="Show the Instagram feed preview">{I.insta}<span>Feed preview</span></button></aside>;
-  return <aside className="feed-frame card flush" aria-label="Instagram feed preview">
+  return <aside className={'feed-frame card flush' + (viewer ? ' viewing' : '')} aria-label="Instagram feed preview">
     <div className="ff-head"><span className="ff-title">{I.insta} Feed preview</span><span className="spacer" />
       <a className="btn link small" href="/feed/" target="_blank" rel="noreferrer">Full screen {I.ext}</a>
       <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Hide the feed preview" title="Hide">{I.right}</button></div>
@@ -321,7 +323,8 @@ function IdeasLibrary({ posts, onPlanned, onPillars }: { posts: Rec[]; onPlanned
   const [editPillars, setEditPillars] = useState(false);
   useEffect(() => { ideas.reload(); }, [version]);
   const pillars = me.pillars || [];
-  const list = (ideas.rows || []).filter(r => (!pillar || String(r.pillar || '').toLowerCase() === pillar.toLowerCase()) && (!format || r.format === format)
+  // an idea made into a post lives on in the calendar, so it leaves this tab (the idea record itself is kept)
+  const list = (ideas.rows || []).filter(r => !posts.some(p => p.idea === r.id)).filter(r => (!pillar || String(r.pillar || '').toLowerCase() === pillar.toLowerCase()) && (!format || r.format === format)
     && (!q || [r.title, r.description, r.hook, r.notes].some(x => String(x || '').toLowerCase().includes(q.toLowerCase()))));
   const postFor = (id: string) => posts.find(p => p.idea === id);
   const plan = (r: Rec) => { const p = postFor(r.id); if (p) open('posts', p.id); else setPlanning(r); };
@@ -525,16 +528,25 @@ function PillarPage({ pillar, usage, canEdit, posts, ideas, onBack, onRemove, on
         <div className="card"><div className="card-head"><h2>Posts</h2><span className="tiny muted">{posts.length}</span></div>
           {!recent.length ? <p className="small muted" style={{ margin: 0 }}>No posts use this pillar yet.</p>
             : recent.map(r => <button key={r.id} className="list-item click pp-item" onClick={() => open('posts', r.id)}>
+              <PpThumb src={postThumb(r)} />
               <span className="pp-item-t">{r.title || 'Untitled post'}</span><span className="tiny muted">{r.date ? `${fmtDate(r.date)} · ${optionLabel(r.status || '')}` : 'Unscheduled'}</span></button>)}
         </div>
         <div className="card"><div className="card-head"><h2>Ideas</h2><span className="tiny muted">{ideas.length}</span></div>
           {!ideas.length ? <p className="small muted" style={{ margin: 0 }}>No ideas filed under this pillar yet.</p>
             : ideas.slice(0, 8).map(r => <button key={r.id} className="list-item click pp-item" onClick={() => open('ideas', r.id)}>
+              <PpThumb src={thumbUrl(r.image, 120)} />
               <span className="pp-item-t">{r.title || 'Untitled idea'}</span></button>)}
         </div>
       </div>
     </div>
   </div>;
+}
+
+// a little square picture beside a post or idea, where it has one
+function PpThumb({ src }: { src?: string | null }) {
+  const [bad, setBad] = useState(false);
+  useEffect(() => setBad(false), [src]);
+  return src && !bad ? <img className="pp-thumb" src={src} alt="" loading="lazy" onError={() => setBad(true)} /> : null;
 }
 
 // add, rename, recolour, reorder and remove content pillars. Renaming moves every post across.

@@ -139,3 +139,17 @@ export function useStored<T>(key: string, initial: T | (() => T)) {
   });
   return [v, (x: T) => { setV(x); try { localStorage.setItem(key, JSON.stringify(x)); } catch { /* ignore */ } }] as const;
 }
+
+// date headings for the bell: Upcoming, Today, Yesterday, then the day itself
+export function noteGroups<T extends { at?: string | null }>(items: T[], today = new Date()): { label: string; items: T[] }[] {
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const t = iso(today), y = iso(new Date(today.getTime() - 86400000));
+  const dayOf = (at?: string | null) => (at ? (at.length > 10 ? iso(new Date(at)) : at.slice(0, 10)) : '');
+  const label = (d: string) => !d ? 'Earlier' : d > t ? 'Upcoming' : d === t ? 'Today' : d === y ? 'Yesterday'
+    : (() => { const x = new Date(d + 'T12:00:00'); return [x.toLocaleDateString('en-GB', { weekday: 'short' }), x.getDate(), x.toLocaleDateString('en-GB', { month: 'short' }), d.slice(0, 4) !== t.slice(0, 4) ? x.getFullYear() : ''].join(' ').trim(); })();
+  const sorted = [...items].sort((p, q) => { const a = dayOf(p.at), b = dayOf(q.at); return !a ? 1 : !b ? -1 : b.localeCompare(a); });
+  const out: { label: string; items: T[] }[] = [];
+  for (const i of sorted) { const l = label(dayOf(i.at)); const g = out.find(x => x.label === l); if (g) g.items.push(i); else out.push({ label: l, items: [i] }); }
+  return out;
+}
+

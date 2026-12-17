@@ -201,6 +201,12 @@ export const COLLECTIONS: Collection[] = [
       { key: 'r_spend', label: 'Total expenditure', type: 'money' },
       { key: 'r_orders', label: 'Attributed orders', type: 'number' },
       { key: 'r_traffic', label: 'Website traffic (sessions)', type: 'number' },
+      { key: 'r_views', label: 'Social views', type: 'number' },
+      { key: 'r_reach', label: 'Social reach', type: 'number' },
+      { key: 'r_engagement', label: 'Social engagement (likes, comments, shares, saves)', type: 'number' },
+      { key: 'r_opens', label: 'Email opens', type: 'number' },
+      { key: 'r_clicks', label: 'Email & SMS clicks', type: 'number' },
+      { key: 'r_conversions', label: 'Email & SMS conversions', type: 'number' },
       { key: 'r_email', label: 'Email & SMS performance', type: 'longtext', wide: true },
       { key: 'r_social', label: 'Social performance', type: 'longtext', wide: true },
       { key: 'r_influencer', label: 'Influencer & PR performance', type: 'longtext', wide: true },
@@ -213,7 +219,7 @@ export const COLLECTIONS: Collection[] = [
   },
   {
     // one planned activity in a campaign. It links to the post, send, creator, task or expense it is about instead of copying them.
-    key: 'touchpoints', section: 'marketing', label: 'Touchpoints', singular: 'touchpoint', titleField: 'title', statusField: 'status',
+    key: 'touchpoints', section: 'marketing', label: 'Campaign activities', singular: 'activity', titleField: 'title', statusField: 'status',
     fields: [
       { key: 'title', label: 'Title', type: 'text', required: true },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns', required: true },

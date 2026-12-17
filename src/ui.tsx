@@ -7,6 +7,7 @@ import { initials, useSession } from './lib';
 // thin-line icon set, 1.5 stroke, 18px
 const ic = (d: ReactNode, size = 18) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">{d}</svg>;
 export const I = {
+  home: ic(<><path d="M4 10.5 12 4l8 6.5" /><path d="M6 9v10a1 1 0 0 0 1 1h3.5v-5.5h3V20H17a1 1 0 0 0 1-1V9" /></>),
   overview: ic(<><path d="M4 13h6V4H4zM14 20h6v-9h-6zM14 4h6v4h-6zM4 20h6v-3H4z" /></>),
   marketing: ic(<><path d="M12 3l2.4 5.4L20 9l-4.2 3.9L17 19l-5-3-5 3 1.2-6.1L4 9l5.6-.6z" /></>),
   commerce: ic(<><path d="M5 8h14l-1.2 11.1a1 1 0 0 1-1 .9H7.2a1 1 0 0 1-1-.9z" /><path d="M9 8V6.5a3 3 0 0 1 6 0V8" /></>),

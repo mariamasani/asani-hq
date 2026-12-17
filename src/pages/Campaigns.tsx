@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CAMPAIGN_STAGES, COLLECTION_MAP, LISTS, campaignStage, optionLabel, type ListKey } from '../../shared/collections';
-import { PHASE_LABEL, channelKind, colourOf, duplicateTouchpoint, phaseOf, roas, stageCounts, touchDone, type Phase } from '../../shared/campaigns';
+import { ACTIVITY_GROUPS, channelKind, colourOf, duplicateTouchpoint, roas, roi, stageCounts, type Activity } from '../../shared/campaigns';
 import { api, ago, fmtDate, int, money, pct, useApi, useSession, useStored } from '../lib';
 import { useActions } from '../actions';
 import { FieldInput, RecordDrawer, type Rec } from '../records';
-import { Calendar, CalNav, type CalItem } from '../calendar';
 import { Empty, I, Person, Status, Tabs } from '../ui';
 import { thumbUrl } from '../studio';
 
@@ -212,12 +211,15 @@ function ListEditor({ keys, onClose }: { keys: ListKey[]; onClose: () => void })
 }
 
 // ═════════════════════════════════ Workspace ═════════════════════════════════
-const VIEWS = [{ key: 'overview', label: 'Overview' }, { key: 'touchpoints', label: 'Touchpoints' }, { key: 'timeline', label: 'Timeline' }, { key: 'results', label: 'Results' }] as const;
+// Three views: Overview (the snapshot), Activity (everything linked to the campaign, in date order) and Results.
+const VIEWS = [{ key: 'overview', label: 'Overview' }, { key: 'activity', label: 'Activity' }, { key: 'results', label: 'Results' }] as const;
 type ViewKey = typeof VIEWS[number]['key'];
-export const workspaceView = (raw?: string): ViewKey => (VIEWS.some(v => v.key === raw) ? raw as ViewKey : 'overview');
+// the old Touchpoints and Timeline addresses open Activity
+export const workspaceView = (raw?: string): ViewKey => raw === 'touchpoints' || raw === 'timeline' ? 'activity' : (VIEWS.some(v => v.key === raw) ? raw as ViewKey : 'overview');
 
-export type Workspace = { campaign: Rec; touchpoints: Rec[]; tasks: Rec[]; posts: Rec[]; sends: Rec[]; creators: Rec[]; expenses: Rec[]; launches: Rec[];
-  progress: { total: number; done: number; outstanding: number; overdue: number; progress: number | null }; budget: any; activity: any[]; canSee: { planner: boolean; finance: boolean } };
+type Spend = { allocated: number | null; estimated: number | null; actual: number; remaining: number | null; fromFinance: number; other: { id: string; name: string; amount: number; date: string | null }[] };
+export type Workspace = { campaign: Rec; touchpoints: Rec[]; tasks: Rec[]; posts: Rec[]; sends: Rec[]; creators: Rec[]; expenses: Rec[]; launches: Rec[]; activities: Activity[];
+  progress: { total: number; done: number; outstanding: number; overdue: number; progress: number | null }; budget: Spend; activity: any[]; canSee: { planner: boolean; finance: boolean } };
 
 export function CampaignWorkspace() {
   const { id = '', view: rawView } = useParams();
@@ -228,6 +230,7 @@ export function CampaignWorkspace() {
   const w = useApi<Workspace>(`/campaigns/${id}/workspace`, [version]);
   const [editing, setEditing] = useState(false);
   const [touch, setTouch] = useState<{ rec: Rec | null; defaults?: any } | null>(null);
+  useEffect(() => { if (rawView === 'touchpoints' || rawView === 'timeline') go(`/marketing/campaigns/${id}/activity`, { replace: true }); }, [rawView]);
   const d = w.data;
   const reload = () => w.reload();
   if (w.error) return <div className="campaigns"><Link to="/marketing/campaigns" className="back-link">{I.left} Campaigns</Link><div className="card"><Empty title="Campaign not found">{w.error}</Empty></div></div>;
@@ -238,7 +241,7 @@ export function CampaignWorkspace() {
     w.setData({ ...d, campaign: { ...c, status: s } });
     try { await api(`/records/campaigns/${c.id}`, { method: 'PATCH', body: { status: s } }); } catch (e: any) { toast(e.message); reload(); }
   };
-  const ctx: Ctx = { d, reload, openTouch: (rec, defaults) => setTouch({ rec, defaults }), canEdit };
+  const ctx: Ctx = { d, reload, openTouch: (rec, defaults) => setTouch({ rec, defaults }), canEdit, go: (v: ViewKey) => go(`/marketing/campaigns/${id}${v === 'overview' ? '' : '/' + v}`) };
   return <div className="campaigns workspace">
     <Link to="/marketing/campaigns" className="back-link">{I.left} Campaigns</Link>
     <header className="cw-head">
@@ -253,317 +256,394 @@ export function CampaignWorkspace() {
         </div>
       </div>
       <span className="spacer" />
-      <div className="cw-progress"><span className="tiny muted">Progress</span><Bar value={d.progress.progress} /></div>
       {canEdit && <button className="btn ghost sm" onClick={() => setEditing(true)}>{I.edit} Edit details</button>}
     </header>
-    <Tabs value={view} onChange={(v: ViewKey) => go(`/marketing/campaigns/${id}${v === 'overview' ? '' : '/' + v}`)} items={VIEWS} />
+    <Tabs value={view} onChange={(v: ViewKey) => ctx.go(v)} items={VIEWS.map(v => v.key === 'activity' ? { ...v, label: `Activity${d.activities.length ? ` · ${d.activities.length}` : ''}` } : v)} />
     <div className="cw-body page-fade" key={view}>
       {view === 'overview' && <OverviewTab {...ctx} />}
-      {view === 'touchpoints' && <TouchpointsTab {...ctx} />}
-      {view === 'timeline' && <TimelineTab {...ctx} />}
+      {view === 'activity' && <ActivityTab {...ctx} />}
       {view === 'results' && <ResultsTab {...ctx} />}
     </div>
     {editing && <CampaignForm record={c} onClose={() => setEditing(false)} onSaved={reload} />}
     {touch && <RecordDrawer collection="touchpoints" record={touch.rec} defaults={{ campaign: c.id, status: 'planned', ...touch.defaults }} onClose={() => setTouch(null)} onSaved={reload} />}
   </div>;
 }
-type Ctx = { d: Workspace; reload: () => void; openTouch: (rec: Rec | null, defaults?: any) => void; canEdit: boolean };
+type Ctx = { d: Workspace; reload: () => void; openTouch: (rec: Rec | null, defaults?: any) => void; canEdit: boolean; go: (v: ViewKey) => void };
+
+// opening an activity opens its own record, wherever it lives
+function useOpenActivity(d: Workspace, openTouch: Ctx['openTouch']) {
+  const { open } = useActions();
+  return (a: Activity) => a.collection === 'touchpoints' ? openTouch(d.touchpoints.find(t => t.id === a.id) || null) : open(a.collection, a.id);
+}
+const KIND_LABEL: Record<string, string> = { post: 'Post', email: 'Email', sms: 'SMS', influencer: 'Influencer & PR', activity: 'Activity', task: 'Planner task', 'ad spend': 'Ad spend' };
+const GROUP_COLOUR: Record<string, string> = { social: '#F3C6D0', email: '#BFDDE6', influencer: '#E3D7F2', paid: '#F7D9C4', other: '#DCE8DC', tasks: '#E6E8EE' };
+const GROUP_ICON: Record<string, ReactNode> = { social: I.insta, email: I.note, influencer: I.users, paid: I.spark, other: I.flag, tasks: I.check };
+const today = () => new Date().toISOString().slice(0, 10);
+const isLate = (a: Activity) => !a.done && !!a.date && String(a.date).slice(0, 10) < today();
+
+function Thumb({ a, size = 44 }: { a: Activity; size?: number }) {
+  const src = thumbUrl(a.thumb, 160);
+  const [bad, setBad] = useState(false);
+  return src && !bad ? <img className="act-thumb" src={src} alt="" style={{ width: size, height: size }} onError={() => setBad(true)} />
+    : <span className="act-thumb icon" style={{ width: size, height: size, background: GROUP_COLOUR[a.group] }} aria-hidden="true">{GROUP_ICON[a.group]}</span>;
+}
 
 // ─────────────── Overview ───────────────
-function OverviewTab({ d, openTouch, canEdit }: Ctx) {
+function OverviewTab({ d, openTouch, go }: Ctx) {
   const c = d.campaign;
-  const { open, create } = useActions();
+  const { create } = useActions();
   const { can } = useSession();
-  const today = new Date().toISOString().slice(0, 10);
-  const work = [...d.touchpoints.map(t => ({ id: t.id, col: 'touchpoints', title: t.title, due: t.due, done: touchDone(t, d.tasks), rec: t })),
-    ...d.tasks.filter(t => !d.touchpoints.some(x => x.task === t.id)).map(t => ({ id: t.id, col: 'tasks', title: t.title, due: t.due, done: t.status === 'completed', rec: t }))];
-  const upcoming = work.filter(x => !x.done && x.due).sort((a, b) => String(a.due).localeCompare(String(b.due))).slice(0, 6);
+  const openA = useOpenActivity(d, openTouch);
   const b = d.budget;
-  const linked = [
-    { label: 'Posts', n: d.posts.filter(x => !x._elsewhere).length, to: '/marketing/content?tab=calendar' },
-    { label: 'Email & SMS sends', n: d.sends.filter(x => !x._elsewhere).length, to: '/marketing/email' },
-    { label: 'Influencers & PR', n: d.creators.filter(x => !x._elsewhere).length, to: '/marketing/creators' },
-    ...(d.canSee.planner ? [{ label: 'Planner tasks', n: d.tasks.filter(x => !x._elsewhere).length, to: '/planner/tasks' }] : []),
-  ];
-  const brief = [['Objective', c.objective], ['Target audience', c.audience], ['Key messaging', c.messaging]].filter(([, v]) => v);
-  return <div className="cw-split">
-    <div className="stack" style={{ gap: 16 }}>
-      <section className="card">
-        <div className="eyebrow">About</div>
-        {c.description ? <p className="cw-desc">{c.description}</p> : <p className="small muted">No description yet.</p>}
-        {brief.length > 0 && <dl className="cw-brief">{brief.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
-        {(c.drive || c.assets) && <div className="row" style={{ gap: 8, marginTop: 14 }}>
-          {c.drive && <a className="btn ghost sm" href={c.drive} target="_blank" rel="noreferrer">{I.link} Drive folder {I.ext}</a>}
-          {c.assets && <a className="btn ghost sm" href={c.assets} target="_blank" rel="noreferrer">Creative assets {I.ext}</a>}</div>}
-      </section>
+  const t = today();
+  const upcoming = d.activities.filter(a => !a.done && a.date && a.collection !== 'expenses')
+    .sort((x, y) => String(x.date).localeCompare(String(y.date))).slice(0, 6);
+  const deadlines = [...(c.start && c.start >= t ? [{ label: 'Campaign starts', date: c.start }] : []), ...(c.end && c.end >= t ? [{ label: 'Campaign ends', date: c.end }] : [])];
+  const p = d.progress;
+  return <div className="ov-grid">
+    <section className="card ov-about">
+      <div className="eyebrow">About this campaign</div>
+      {c.description ? <p className="cw-desc">{c.description}</p> : <p className="small muted">No description yet. Add one in Edit details.</p>}
+      {c.objective && <p className="small soft ov-objective"><b>Objective</b> {c.objective}</p>}
+      {c.drive && <a className="btn ghost sm" href={c.drive} target="_blank" rel="noreferrer">{I.link} Drive folder {I.ext}</a>}
+    </section>
 
-      <section className="card">
-        <div className="card-head"><h2>Budget</h2>{d.canSee.finance && can('finance', 'create') && <button className="btn ghost sm" onClick={() => create('expenses', { campaign: c.id, date: today, category: 'marketing' })}>{I.plus} Log an expense</button>}</div>
-        {b.allocated == null && b.actual === 0 && b.estimated == null ? <p className="small muted">No budget or costs yet. Add a budget in Edit details, and estimated or actual costs on touchpoints.</p> : <>
-          <div className="budget-row">
-            <div><span className="tiny muted">Allocated</span><b className="num">{b.allocated != null ? money(b.allocated) : '–'}</b></div>
-            <div><span className="tiny muted">Estimated</span><b className="num">{b.estimated != null ? money(b.estimated) : '–'}</b></div>
-            <div><span className="tiny muted">Actual</span><b className="num">{money(b.actual)}</b></div>
-            <div><span className="tiny muted">Remaining</span><b className={'num' + (b.remaining != null && b.remaining < 0 ? ' od' : '')}>{b.remaining != null ? money(b.remaining) : '–'}</b></div>
-          </div>
-          {b.allocated ? <div className="bar-track" style={{ marginTop: 12 }}><div className={'bar-fill' + (b.actual > b.allocated ? ' over' : '')} style={{ width: `${Math.min(100, (b.actual / b.allocated) * 100)}%` }} /></div> : null}
-          {(b.lines.length > 0 || b.expenses.length > 0) && <details className="budget-lines"><summary className="small">Costs by activity</summary>
-            <table className="t"><thead><tr><th>Activity</th><th className="r">Estimated</th><th className="r">Actual</th></tr></thead><tbody>
-              {b.lines.map((l: any) => <tr key={l.id} className="click" onClick={() => openTouch(d.touchpoints.find(t => t.id === l.id) || null)}><td>{l.title}{l.fromExpense && <span className="tiny muted"> · from Finance</span>}</td><td className="r num">{l.estimated != null ? money(l.estimated, 2) : '–'}</td><td className="r num">{l.actual != null ? money(l.actual, 2) : '–'}</td></tr>)}
-              {b.expenses.map((e: any) => <tr key={e.id} className="click" onClick={() => open('expenses', e.id)}><td>{e.name} <span className="tiny muted">· expense</span></td><td className="r muted">–</td><td className="r num">{money(e.amount, 2)}</td></tr>)}
-            </tbody></table></details>}
-        </>}
-      </section>
+    <section className="card ov-progress">
+      <div className="eyebrow">Progress</div>
+      <div className="prog-big"><b className="num">{p.progress == null ? '–' : `${Math.round(p.progress * 100)}%`}</b><Bar value={p.progress} /></div>
+      <div className="stat-trio">
+        <button className="linkish" onClick={() => go('activity')}><b className="num">{p.total}</b><span className="tiny muted">Activities</span></button>
+        <div><b className="num">{p.done}</b><span className="tiny muted">Completed</span></div>
+        <div><b className={'num' + (p.overdue ? ' od' : '')}>{p.outstanding}</b><span className="tiny muted">Outstanding{p.overdue ? ` · ${p.overdue} late` : ''}</span></div>
+      </div>
+    </section>
 
-      <section className="card">
-        <div className="card-head"><h2>Linked across HQ</h2></div>
-        <div className="linked-grid">{linked.map(l => <Link key={l.label} to={l.to} className="linked-cell"><b className="num">{l.n}</b><span className="small soft">{l.label}</span></Link>)}</div>
-        <p className="tiny muted" style={{ marginBottom: 0 }}>Records stay in their own section and point at this campaign, so nothing is entered twice.</p>
-      </section>
-    </div>
+    <section className="card ov-budget">
+      <div className="card-head"><h2>Budget</h2><span className="spacer" />{b.allocated != null && <span className="tiny muted">of {money(b.allocated)} budget</span>}</div>
+      <div className="budget-row three">
+        <div><span className="tiny muted">Estimated</span><b className="num">{b.estimated != null ? money(b.estimated) : '–'}</b></div>
+        <div><span className="tiny muted">Actual</span><b className="num">{money(b.actual)}</b></div>
+        <div><span className="tiny muted">Remaining</span><b className={'num' + (b.remaining != null && b.remaining < 0 ? ' od' : '')}>{b.remaining != null ? money(b.remaining) : '–'}</b></div>
+      </div>
+      {b.allocated ? <div className="bar-track budget-bar" title={`${money(b.actual)} spent of ${money(b.allocated)}`}>
+        {b.estimated != null && <div className="bar-est" style={{ width: `${Math.min(100, (b.estimated / b.allocated) * 100)}%` }} />}
+        <div className={'bar-fill' + (b.actual > b.allocated ? ' over' : '')} style={{ width: `${Math.min(100, (b.actual / b.allocated) * 100)}%` }} /></div> : null}
+      <p className="tiny muted" style={{ margin: '10px 0 0' }}>{b.allocated == null && b.actual === 0 && b.estimated == null
+        ? 'Add a budget in Edit details, and costs on activities in Activity.'
+        : `Actual comes from activity costs${b.fromFinance ? `, ${money(b.fromFinance)} of it from Finance expenses` : ''}.`}
+        {d.canSee.finance && can('finance', 'create') && <> <button className="btn link tiny" onClick={() => create('expenses', { campaign: c.id, date: t, category: 'marketing' })}>Log an expense</button></>}</p>
+    </section>
 
-    <div className="stack" style={{ gap: 16 }}>
-      <section className="card">
-        <div className="eyebrow">Progress</div>
-        <div className="prog-big"><b className="num">{d.progress.progress == null ? '–' : `${Math.round(d.progress.progress * 100)}%`}</b><Bar value={d.progress.progress} /></div>
-        <div className="stat-trio">
-          <div><b className="num">{d.progress.done}</b><span className="tiny muted">Completed</span></div>
-          <div><b className="num">{d.progress.outstanding}</b><span className="tiny muted">Outstanding</span></div>
-          <div><b className={'num' + (d.progress.overdue ? ' od' : '')}>{d.progress.overdue}</b><span className="tiny muted">Overdue</span></div>
-        </div>
-      </section>
+    <section className="card ov-upcoming">
+      <div className="card-head"><h2>Coming up</h2><span className="spacer" /><button className="btn ghost sm" onClick={() => go('activity')}>All activity {I.right}</button></div>
+      {!upcoming.length && !deadlines.length ? <p className="small muted">Nothing scheduled. Activities with dates show here.</p>
+        : <ul className="up-list">
+          {[...deadlines.map(x => ({ d: String(x.date).slice(0, 10), el: <li key={x.label} className="up-row camp"><span className="cw-up-date">{fmtDate(x.date)}</span><span className="up-dia" aria-hidden="true">◆</span><span className="strong">{x.label}</span></li> })),
+            ...upcoming.map(a => ({ d: String(a.date).slice(0, 10), el: <li key={a.key} className="up-row click" onClick={() => openA(a)} data-key={a.key}>
+            <span className={'cw-up-date' + (isLate(a) ? ' od' : '')}>{fmtDate(a.date!)}</span><Thumb a={a} size={30} />
+            <span className="up-main"><span className="clamp1">{a.title}</span><span className="tiny muted">{KIND_LABEL[a.kind] || a.kind}</span></span>
+            <Status v={a.status} /></li> }))].sort((x, y) => x.d.localeCompare(y.d)).map(x => x.el)}
+        </ul>}
+    </section>
 
-      <section className="card">
-        <div className="card-head"><h2>Upcoming deadlines</h2>{canEdit && <button className="btn ghost sm" onClick={() => openTouch(null)}>{I.plus} Touchpoint</button>}</div>
-        {!upcoming.length ? <p className="small muted">Nothing due. Add touchpoints with dates to see them here.</p> :
-          <ul className="dl-list">{upcoming.map(x => <li key={x.id} className="click" onClick={() => x.col === 'touchpoints' ? openTouch(x.rec) : open('tasks', x.id)}>
-            <span className={'dl-date' + (String(x.due).slice(0, 10) < today ? ' od' : '')}>{fmtDate(x.due)}</span><span className="clamp1">{x.title}</span></li>)}</ul>}
-      </section>
-
-      <section className="card">
-        <div className="card-head"><h2>Recent activity</h2></div>
-        {!d.activity.length ? <p className="small muted">No activity yet.</p> :
-          <ul className="act-list">{d.activity.slice(0, 6).map(a => <li key={a.id}><span className="small">{a.summary}</span><span className="tiny muted">{a.actor_name || 'Aṣani HQ'} · {ago(a.created_at)}</span></li>)}</ul>}
-      </section>
-    </div>
-  </div>;
-}
-
-// ─────────────── Touchpoints ───────────────
-function TouchpointsTab({ d, reload, openTouch, canEdit }: Ctx) {
-  const { me, can, toast } = useSession();
-  const { open } = useActions();
-  const [closed, setClosed] = useStored<string[]>('asani.camp.closed', []);
-  const [lists, setLists] = useState(false);
-  const channels = me.lists?.campaign_channels || [];
-  const used = [...new Set(d.touchpoints.map(t => t.channel).filter(Boolean))] as string[];
-  const names = [...channels.map(c => c.name), ...used.filter(u => !channels.some(c => c.name.toLowerCase() === u.toLowerCase()))];
-  const of = (name: string | null) => d.touchpoints.filter(t => name ? String(t.channel || '').toLowerCase() === name.toLowerCase() : !t.channel)
-    .sort((a, b) => String(a.due || '￿').localeCompare(String(b.due || '￿')));
-  const groups = [...names.map(n => ({ name: n as string | null, items: of(n) })), { name: null, items: of(null) }].filter(g => g.items.length);
-  const empty = names.filter(n => !of(n).length);
-  const act = async (fn: () => Promise<any>, msg: string) => { try { const r = await fn(); toast(msg); reload(); return r; } catch (e: any) { toast(e.message); } };
-  const toggle = (t: Rec) => act(() => api(`/records/touchpoints/${t.id}`, { method: 'PATCH', body: { status: touchDone(t, d.tasks) ? 'in progress' : 'completed' } }), touchDone(t, d.tasks) ? 'Marked not done' : 'Marked done');
-  const dup = (t: Rec) => act(() => api('/records/touchpoints', { body: duplicateTouchpoint(t) }), 'Touchpoint duplicated');
-  const del = (t: Rec) => { if (confirm(`Delete “${t.title}”? Linked posts, sends and tasks are kept.`)) act(() => api(`/records/touchpoints/${t.id}`, { method: 'DELETE' }), 'Touchpoint deleted'); };
-  const task = (t: Rec) => act(() => api(`/touchpoints/${t.id}/task`, { body: {} }), 'Task added to the Planner');
-  const make = (t: Rec, kind: 'post' | 'send') => act(async () => { const r = await api(`/touchpoints/${t.id}/make`, { body: { kind } }); open(r.collection, r.id); return r; }, kind === 'post' ? 'Post started in Content Studio' : 'Send added to the Email & SMS plan');
-  const find = (rows: Rec[], id?: string) => id ? rows.find(r => r.id === id) : null;
-  return <div className="stack" style={{ gap: 14 }}>
-    <div className="row">
-      <p className="small soft" style={{ margin: 0, maxWidth: 620 }}>Every activity in the campaign, by channel. Link each one to the post, send, contact or task it’s about: the record stays in its own section.</p>
-      <span className="spacer" />
-      {can('marketing', 'edit') && <button className="btn ghost sm" onClick={() => setLists(true)}>Edit channels</button>}
-      {canEdit && <button className="btn" onClick={() => openTouch(null)}>{I.plus} Add touchpoint</button>}
-    </div>
-    {!d.touchpoints.length && <div className="card"><Empty title="No touchpoints yet"><p className="small soft">Add the posts, emails, influencer gifting, events and ads that make up this campaign.</p></Empty></div>}
-    {groups.map(g => { const key = g.name || '—'; const isClosed = closed.includes(key); const colour = colourOf(channels, g.name);
-      return <section key={key} className="tp-group card flush" data-channel={key}>
-        <button className="tp-head" aria-expanded={!isClosed} onClick={() => setClosed(isClosed ? closed.filter(x => x !== key) : [...closed, key])}>
-          <span className="tp-swatch" style={{ background: colour }} /><span className="strong">{g.name || 'No channel'}</span>
-          <span className="tiny muted">{g.items.filter(t => touchDone(t, d.tasks)).length}/{g.items.length} done</span><span className="spacer" />{isClosed ? I.down : I.up}</button>
-        {!isClosed && <div className="tp-list">
-          {g.items.map(t => { const done = touchDone(t, d.tasks); const post = find(d.posts, t.post), send = find(d.sends, t.send), creator = find(d.creators, t.creator), tk = find(d.tasks, t.task), exp = find(d.expenses, t.expense);
-            const kind = channelKind(t.channel);
-            return <div key={t.id} className={'tp-row' + (done ? ' done' : '')} data-id={t.id}>
-              <button className={'tp-check' + (done ? ' on' : '')} aria-label={done ? `Mark “${t.title}” not done` : `Mark “${t.title}” done`} disabled={!canEdit} onClick={() => toggle(t)}>{done && I.check}</button>
-              <div className="touch-main" onClick={() => openTouch(t)}>
-                <div className="tp-title">{t.milestone && <span className="ms" title="Key milestone">◆</span>}{t.title}</div>
-                <div className="tp-meta">
-                  <span className={t.due && !done && String(t.due).slice(0, 10) < new Date().toISOString().slice(0, 10) ? 'od' : ''}>{t.due ? fmtDate(t.due, true) : 'No date'}</span>
-                  {t.owner && <Person id={t.owner} />}
-                  {(t.est_cost != null || t.actual_cost != null || exp) && <span className="num">{exp ? money(exp.amount) : t.actual_cost != null ? money(t.actual_cost) : `~${money(t.est_cost)}`}</span>}
-                </div>
-                <div className="tp-links" onClick={e => e.stopPropagation()}>
-                  {post && <LinkChip label="Post" title={post.title} status={post.status} onClick={() => open('posts', post.id)} />}
-                  {send && <LinkChip label={send.channel === 'sms' ? 'SMS' : 'Email'} title={send.name} status={send.status} onClick={() => open('crm', send.id)} />}
-                  {creator && <LinkChip label="Contact" title={creator.name} status={creator.status} onClick={() => open('creators', creator.id)} />}
-                  {tk && <LinkChip label="Task" title={tk.title} status={tk.status} onClick={() => open('tasks', tk.id)} />}
-                  {t.task && !tk && !d.canSee.planner && <span className="lchip muted">Planner task</span>}
-                  {exp && <LinkChip label="Expense" title={exp.name} onClick={() => open('expenses', exp.id)} />}
-                  {t.link && <a className="lchip" href={t.link} target="_blank" rel="noreferrer">{I.link} Asset</a>}
-                  {canEdit && !t.task && can('planner', 'create') && <button className="lchip add" onClick={() => task(t)}>{I.plus} Planner task</button>}
-                  {canEdit && kind === 'post' && !t.post && <button className="lchip add" onClick={() => make(t, 'post')}>{I.plus} Start post</button>}
-                  {canEdit && kind === 'send' && !t.send && <button className="lchip add" onClick={() => make(t, 'send')}>{I.plus} Start send</button>}
-                </div>
-              </div>
-              <Status v={done ? 'completed' : t.status} />
-              {canEdit && <span className="row-actions nowrap">
-                <button className="icon-btn" aria-label={`Edit “${t.title}”`} title="Edit" onClick={() => openTouch(t)}>{I.edit}</button>
-                <button className="icon-btn" aria-label={`Duplicate “${t.title}”`} title="Duplicate" onClick={() => dup(t)}>{I.copy}</button>
-                <button className="icon-btn" aria-label={`Delete “${t.title}”`} title="Delete" onClick={() => del(t)}>{I.trash}</button></span>}
-            </div>; })}
-          {canEdit && <button className="tp-add small" onClick={() => openTouch(null, { channel: g.name })}>{I.plus} Add to {g.name || 'this list'}</button>}
-        </div>}
-      </section>; })}
-    {canEdit && empty.length > 0 && <div className="row tp-more"><span className="tiny muted">Add to</span>{empty.map(n => <button key={n} className="lchip add" onClick={() => openTouch(null, { channel: n })}>
-      <span className="tp-swatch" style={{ background: colourOf(channels, n) }} />{n}</button>)}</div>}
-    {lists && <ListEditor keys={['campaign_channels']} onClose={() => setLists(false)} />}
-  </div>;
-}
-function LinkChip({ label, title, status, onClick }: { label: string; title: string; status?: string; onClick: () => void }) {
-  return <button className="lchip" onClick={onClick} title={`Open ${label.toLowerCase()}`}><span className="lchip-k">{label}</span><span className="clamp1">{title}</span>{status && <span className="tiny muted">· {optionLabel(status)}</span>}</button>;
-}
-
-// ─────────────── Timeline ───────────────
-type TItem = { id: string; col: string; title: string; date: string | null; done: boolean; milestone: boolean; channel: string | null; status?: string; rec?: Rec };
-export function timelineItems(d: Pick<Workspace, 'campaign' | 'touchpoints' | 'tasks'>): TItem[] {
-  const c = d.campaign;
-  const out: TItem[] = [
-    ...d.touchpoints.map(t => ({ id: t.id, col: 'touchpoints', title: t.title, date: t.due || null, done: touchDone(t, d.tasks), milestone: !!t.milestone, channel: t.channel || null, status: t.status, rec: t })),
-    ...d.tasks.filter(t => !d.touchpoints.some(x => x.task === t.id)).map(t => ({ id: t.id, col: 'tasks', title: t.title, date: t.due || null, done: t.status === 'completed', milestone: false, channel: null, status: t.status, rec: t })),
-  ];
-  if (c.start) out.push({ id: 'start', col: 'campaign', title: 'Campaign starts', date: c.start, done: false, milestone: true, channel: null });
-  if (c.end) out.push({ id: 'end', col: 'campaign', title: 'Campaign ends', date: c.end, done: false, milestone: true, channel: null });
-  return out.sort((a, b) => String(a.date || '￿').localeCompare(String(b.date || '￿')) || (a.col === 'campaign' ? -1 : 1));
-}
-function TimelineTab({ d, reload, openTouch }: Ctx) {
-  const { me, toast } = useSession();
-  const { open } = useActions();
-  const [mode, setMode] = useStored<'list' | 'calendar'>('asani.camp.timeline', 'list');
-  const c = d.campaign;
-  const [anchor, setAnchor] = useState(() => new Date((c.start || new Date().toISOString().slice(0, 10)).slice(0, 10) + 'T12:00:00'));
-  const items = timelineItems(d);
-  const channels = me.lists?.campaign_channels || [];
-  const click = (x: { id: string; col: string; rec?: Rec }) => x.col === 'touchpoints' ? openTouch(x.rec || null) : x.col === 'tasks' ? open('tasks', x.id) : null;
-  const today = new Date().toISOString().slice(0, 10);
-  const phases: Phase[] = ['before', 'during', 'after', 'undated'];
-  const cal: CalItem[] = items.filter(x => x.date).map(x => ({ id: x.id, collection: x.col === 'campaign' ? 'campaigns' : x.col, source: 'hq', title: (x.milestone ? '◆ ' : '') + x.title,
-    start: x.date!, allDay: true, category: 'campaign', status: x.status, done: x.done, colour: x.col === 'campaign' ? '#23263A' : colourOf(channels, x.channel), locked: x.col === 'campaign' }));
-  const onMove = async (i: CalItem, day: string) => {
-    if (i.collection === 'campaigns') return;
-    const col = i.collection, key = 'due';
-    const cur = items.find(x => x.id === i.id)?.date || '';
-    const time = cur.length > 10 ? cur.slice(10) : 'T09:00:00.000Z';
-    try { await api(`/records/${col}/${i.id}`, { method: 'PATCH', body: { [key]: day + time } }); reload(); } catch (e: any) { toast(e.message); }
-  };
-  return <div className="stack" style={{ gap: 14 }}>
-    <div className="row">
-      <div className="seg icon-seg" role="group" aria-label="Timeline view">
-        <button className={mode === 'list' ? 'on' : ''} onClick={() => setMode('list')}>{I.list} List</button>
-        <button className={mode === 'calendar' ? 'on' : ''} onClick={() => setMode('calendar')}>{I.grid} Calendar</button></div>
-      {mode === 'calendar' && <CalNav view="month" anchor={anchor} setAnchor={setAnchor} />}
-      <span className="spacer" />
-      <span className="tiny muted row" style={{ gap: 12 }}><span><span className="ms">◆</span> milestone</span><span><span className="tl-dot done" /> done</span><span><span className="tl-dot" /> planned</span></span>
-    </div>
-    {!items.length ? <div className="card"><Empty title="Nothing on the timeline yet"><p className="small soft">Add dates to the campaign and its touchpoints.</p></Empty></div>
-      : mode === 'calendar' ? <div className="card flush cal-card"><Calendar view="month" anchor={anchor} items={cal} onItem={i => click({ id: i.id, col: i.collection, rec: items.find(x => x.id === i.id)?.rec })} onMove={onMove} /></div>
-      : <div className="timeline">{phases.map(p => { const list = items.filter(x => (x.col === 'campaign' ? 'during' : phaseOf(x.date, c.start, c.end)) === p);
-        if (!list.length) return null;
-        return <section key={p} className={'tl-phase ' + p}><h3 className="tl-label">{PHASE_LABEL[p]}</h3>
-          <ol className="tl-list">{list.map(x => <li key={x.col + x.id} className={'tl-item' + (x.done ? ' done' : '') + (x.milestone ? ' milestone' : '') + (x.col === 'campaign' ? ' camp' : '')} onClick={() => click(x)}>
-            <span className={'tl-date' + (!x.done && x.date && x.date.slice(0, 10) < today && x.col !== 'campaign' ? ' od' : '')}>{x.date ? fmtDate(x.date) : '–'}</span>
-            <span className={'tl-dot' + (x.done ? ' done' : '')} style={x.col !== 'campaign' && !x.done ? { borderColor: colourOf(channels, x.channel) } : undefined}>{x.milestone && <span className="ms">◆</span>}</span>
-            <span className="tl-title">{x.title}</span>
-            {x.channel && <span className="tiny muted">{x.channel}</span>}
-            {x.col === 'tasks' && <span className="tiny muted">Planner task</span>}
-            {x.col !== 'campaign' && <Status v={x.done ? 'completed' : x.status} />}
-          </li>)}</ol></section>; })}</div>}
-  </div>;
-}
-
-// ─────────────── Results ───────────────
-const RESULT_TEXT = ['r_email', 'r_social', 'r_influencer', 'r_outcomes', 'r_worked', 'r_improve', 'results'];
-function ResultsTab({ d, reload, canEdit }: Ctx) {
-  const c = d.campaign;
-  const { toast } = useSession();
-  const r = useApi<any>(`/campaigns/${c.id}/results`, []);
-  const [form, setForm] = useState<Record<string, any>>(() => Object.fromEntries(['r_revenue', 'r_spend', 'r_orders', 'r_traffic', ...RESULT_TEXT].map(k => [k, c[k] ?? ''])));
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { setForm(Object.fromEntries(['r_revenue', 'r_spend', 'r_orders', 'r_traffic', ...RESULT_TEXT].map(k => [k, c[k] ?? '']))); }, [c.id, c._updated_at]);
-  const set = (k: string, v: any) => setForm(f => ({ ...f, [k]: v }));
-  const save = async () => {
-    setBusy(true);
-    try { await api(`/records/campaigns/${c.id}`, { method: 'PATCH', body: form }); toast('Results saved'); reload(); } catch (e: any) { toast(e.message); } finally { setBusy(false); }
-  };
-  const num = (v: any) => v === '' || v == null ? null : Number(v);
-  const x = r.data;
-  const sh = x?.shopify, kl = x?.klaviyo, ig = x?.instagram;
-  const att = sh?.attributed;
-  return <div className="stack" style={{ gap: 16 }}>
-    <div className="notice small">Only figures that can be traced to this campaign count as its results: orders that used its discount codes, Klaviyo results of its own sends, and insights of its own Instagram posts. Store-wide sales in the same dates are shown separately as general business performance.</div>
-
-    <div className="res-grid">
-      <section className="card res-card">
-        <div className="card-head"><h2>Shopify</h2>{sh?.connected && !sh.hidden && <span className="tiny muted">{c.start ? `${fmtDate(c.start)} – ${c.end ? fmtDate(c.end) : 'today'}` : ''}</span>}</div>
-        {!x ? <p className="small muted">{r.error || 'Loading…'}</p> : sh.hidden ? <p className="small muted">You don’t have access to Commerce.</p>
-          : sh.connected === false ? <p className="small muted">Shopify isn’t connected.</p> : sh.needsDates ? <p className="small muted">Add a start date to see sales for the campaign period.</p>
-          : sh.notStarted ? <p className="small muted">The campaign hasn’t started yet.</p> : sh.error ? <div className="error small">{sh.error}</div> : <>
-            <div className="res-label">Attributed to this campaign</div>
-            {att ? <div className="res-figs"><Fig k="Revenue" v={money(att.totalSales, 2)} /><Fig k="Orders" v={int(att.orders)} /><Fig k="Avg order" v={money(att.aov, 2)} /></div>
-              : <p className="small muted">Add the campaign’s discount codes in Edit details to attribute orders. Nothing is attributed without them.</p>}
-            {att && sh.byCode?.length > 1 && <div className="tiny muted">{sh.byCode.map((b: any) => `${b.code}: ${b.orders} orders`).join(' · ')}</div>}
-            <div className="res-label general">General business performance <span className="tiny muted">(all store orders in these dates, not attributed)</span></div>
-            <div className="res-figs muted-figs"><Fig k="Store sales" v={money(sh.store.totalSales, 2)} /><Fig k="Orders" v={int(sh.store.orders)} /></div>
-            {sh.truncated && <p className="tiny muted">Only the most recent 2,000 orders were counted.</p>}
-          </>}
-      </section>
-
-      <section className="card res-card">
-        <div className="card-head"><h2>Klaviyo</h2></div>
-        {!x ? <p className="small muted">Loading…</p> : kl.error ? <div className="error small">{kl.error}</div> : kl.connected === false ? <p className="small muted">Klaviyo isn’t connected.</p>
-          : !kl.sends ? <p className="small muted">No email or SMS sends are linked to this campaign.</p>
-          : !kl.linked ? <p className="small muted">{kl.sends} send{kl.sends > 1 ? 's' : ''} planned. Paste each send’s Klaviyo campaign ID on it to pull its results.</p> : <>
-            <div className="res-label">Results of this campaign’s sends (Klaviyo’s attribution)</div>
-            <table className="t compact"><thead><tr><th>Send</th><th className="r">Recipients</th><th className="r">Open</th><th className="r">Click</th><th className="r">Revenue</th></tr></thead><tbody>
-              {kl.rows.map((s: any) => <tr key={s.id}><td>{s.name}</td>{s.found ? <><td className="r num">{int(s.recipients)}</td><td className="r num">{s.channel === 'sms' ? '–' : pct(s.open_rate)}</td><td className="r num">{pct(s.click_rate)}</td><td className="r num">{s.conversion_value != null ? money(s.conversion_value, 2) : '–'}</td></>
-                : <td colSpan={4} className="tiny muted">No report from Klaviyo yet (only the last 90 days are available)</td>}</tr>)}</tbody></table>
-          </>}
-      </section>
-
-      <section className="card res-card">
-        <div className="card-head"><h2>Instagram</h2></div>
-        {!x ? <p className="small muted">Loading…</p> : ig.error ? <div className="error small">{ig.error}</div> : !ig.planned ? <p className="small muted">No Content Studio posts are linked to this campaign.</p>
-          : !ig.connected && !ig.matched ? <p className="small muted">Instagram isn’t connected.</p> : !ig.matched ? <p className="small muted">{ig.planned} post{ig.planned > 1 ? 's' : ''} planned. Insights appear once they’re published and matched.</p> : <>
-            <div className="res-label">Insights of this campaign’s {ig.matched} published post{ig.matched > 1 ? 's' : ''}</div>
-            <div className="res-figs"><Fig k="Reach" v={int(ig.totals.reach)} /><Fig k="Views" v={int(ig.totals.views)} /><Fig k="Interactions" v={int(ig.totals.interactions)} /></div>
-            <ul className="res-posts">{ig.posts.slice(0, 5).map((p: any) => <li key={p.id}><a href={p.permalink} target="_blank" rel="noreferrer" className="clamp1">{p.title || 'Instagram post'}</a><span className="tiny muted num">{int(p.reach)} reach · {int(p.interactions)} interactions</span></li>)}</ul>
-          </>}
-      </section>
-    </div>
-
-    <section className="card">
-      <div className="card-head"><h2>Campaign results</h2><span className="tiny muted">Optional. Enter what you can confirm.</span></div>
-      <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
-        <div className="res-inputs">
-          <Num k="r_revenue" form={form} set={set} hint={att ? { label: `Use ${money(att.totalSales, 2)} from Shopify codes`, v: att.totalSales } : null} />
-          <Num k="r_spend" form={form} set={set} hint={d.budget.actual ? { label: `Use ${money(d.budget.actual, 2)} actual costs`, v: d.budget.actual } : null} />
-          <div className="field"><span>Return on spend</span><div className="roas num">{roas(num(form.r_revenue), num(form.r_spend)) != null ? `${roas(num(form.r_revenue), num(form.r_spend))}×` : '–'}</div><span className="help">Attributed revenue ÷ total expenditure.</span></div>
-          <Num k="r_orders" form={form} set={set} hint={att ? { label: `Use ${att.orders} from Shopify codes`, v: att.orders } : null} />
-          <Num k="r_traffic" form={form} set={set} />
-        </div>
-        <div className="res-notes">
-          {RESULT_TEXT.map(k => <label key={k} className={'field' + (k === 'results' ? ' full' : '')}>{field(k).label}<textarea className="input" value={form[k] ?? ''} onChange={e => set(k, e.target.value)}
-            placeholder={k === 'results' ? 'What you learned, and what to do next time.' : ''} /></label>)}
-        </div>
-      </fieldset>
-      {canEdit && <div className="row" style={{ marginTop: 14 }}><button className="btn" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save results'}</button></div>}
+    <section className="card ov-recent">
+      <div className="card-head"><h2>Recent activity</h2></div>
+      {!d.activity.length ? <p className="small muted">Nothing yet.</p> :
+        <ul className="act-list">{d.activity.slice(0, 5).map(a => <li key={a.id}><span className="small">{a.summary}</span><span className="tiny muted">{a.actor_name || 'Aṣani HQ'} · {ago(a.created_at)}</span></li>)}</ul>}
     </section>
   </div>;
 }
-const Fig = ({ k, v }: { k: string; v: ReactNode }) => <div className="fig"><span className="tiny muted">{k}</span><b className="num">{v}</b></div>;
-function Num({ k, form, set, hint }: { k: string; form: any; set: (k: string, v: any) => void; hint?: { label: string; v: number } | null }) {
-  const f = field(k);
-  return <label className="field">{f.label}<input className="input num" type="number" step="any" inputMode="decimal" value={form[k] ?? ''} onChange={e => set(k, e.target.value)} />
-    {hint && <button type="button" className="btn link tiny" onClick={() => set(k, hint.v)}>{hint.label}</button>}</label>;
+
+// ─────────────── Activity ───────────────
+function ActivityTab({ d, reload, openTouch, canEdit }: Ctx) {
+  const c = d.campaign;
+  const { can, toast } = useSession();
+  const { create } = useActions();
+  const openA = useOpenActivity(d, openTouch);
+  const [group, setGroup] = useState<string>('all');
+  const [state, setState] = useStored<'all' | 'todo' | 'done'>('asani.camp.state', 'all');
+  const [adding, setAdding] = useState(false);
+  const [costOf, setCostOf] = useState<Activity | null>(null);
+  const [menu, setMenu] = useState<string | null>(null);
+  const [lists, setLists] = useState(false);
+  const { open } = useActions();
+  const items = d.activities;
+  // a manual activity can still become a post, a send or a Planner task (linked, never copied), be duplicated or deleted
+  const run = async (fn: () => Promise<any>, msg: string) => { setMenu(null); try { const r = await fn(); toast(msg); reload(); return r; } catch (e: any) { toast(e.message); } };
+  const touchOf = (a: Activity) => d.touchpoints.find(t => t.id === a.id);
+  const make = (t: Rec, kind: 'post' | 'send') => run(async () => { const r = await api(`/touchpoints/${t.id}/make`, { body: { kind } }); open(r.collection, r.id); return r; }, kind === 'post' ? 'Post started in Content Studio' : 'Send added to the Email & SMS plan');
+  const counts = Object.fromEntries(ACTIVITY_GROUPS.map(g => [g.key, items.filter(a => a.group === g.key).length]));
+  const list = items.filter(a => (group === 'all' || a.group === group) && (state === 'all' || (state === 'done') === a.done));
+  const t = today();
+  // month by month, with the campaign's start and end and today marked
+  const marks = [...(c.start ? [{ key: 'start', date: c.start, label: 'Campaign starts' }] : []), ...(c.end ? [{ key: 'end', date: c.end, label: 'Campaign ends' }] : [])];
+  type Row = { type: 'item'; a: Activity } | { type: 'mark'; key: string; date: string; label: string } | { type: 'today' };
+  const dated = list.filter(a => a.date), undated = list.filter(a => !a.date);
+  const rows: Row[] = [...dated.map(a => ({ type: 'item' as const, a })), ...marks.map(m => ({ type: 'mark' as const, ...m }))]
+    .sort((x, y) => String(x.type === 'item' ? x.a.date : x.date).slice(0, 10).localeCompare(String(y.type === 'item' ? y.a.date : y.date).slice(0, 10)) || (x.type === 'mark' ? -1 : 1));
+  const at = rows.findIndex(r => String(r.type === 'item' ? r.a.date : (r as any).date).slice(0, 10) > t);
+  if (rows.length && group === 'all' && state === 'all') rows.splice(at < 0 ? rows.length : at, 0, { type: 'today' });
+  const monthOf = (r: Row) => r.type === 'today' ? t.slice(0, 7) : String(r.type === 'item' ? r.a.date : r.date).slice(0, 7);
+  const months: { m: string; rows: Row[] }[] = [];
+  for (const r of rows) { const m = monthOf(r); const last = months[months.length - 1]; if (last && last.m === m) last.rows.push(r); else months.push({ m, rows: [r] }); }
+  const toggle = async (a: Activity) => {
+    try {
+      if (a.collection === 'touchpoints') await api(`/records/touchpoints/${a.id}`, { method: 'PATCH', body: { status: a.done ? 'in progress' : 'completed' } });
+      else await api(`/records/tasks/${a.id}`, { method: 'PATCH', body: { status: a.done ? 'in progress' : 'completed' } });
+      toast(a.done ? 'Marked not done' : 'Marked done'); reload();
+    } catch (e: any) { toast(e.message); }
+  };
+  const add = (what: string) => {
+    setAdding(false);
+    if (what === 'activity') return openTouch(null);
+    if (what === 'posts') return create('posts', { campaign: c.id, status: 'unscheduled', platform: ['instagram'] });
+    if (what === 'crm') return create('crm', { campaign: c.id, channel: 'email', status: 'planning' });
+    if (what === 'creators') return create('creators', { campaign: c.id, status: 'shortlist' });
+    if (what === 'expenses') return create('expenses', { campaign: c.id, date: t, category: 'advertising' });
+    if (what === 'tasks') return create('tasks', { campaign: c.id, category: 'campaign', status: 'not started' });
+  };
+  const item = (a: Activity) => <li key={a.key} className={'act-row' + (a.done ? ' done' : '') + (a.milestone ? ' milestone' : '')} data-key={a.key} data-group={a.group}>
+    <span className={'act-date' + (isLate(a) ? ' od' : '')}>{a.date ? <><b className="num">{new Date(String(a.date).slice(0, 10) + 'T12:00:00').getDate()}</b>
+      <span>{new Date(String(a.date).slice(0, 10) + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short' })}</span></> : <span>–</span>}</span>
+    <button className="act-open" onClick={() => openA(a)} title={`Open ${KIND_LABEL[a.kind]?.toLowerCase() || 'activity'}`}>
+      <Thumb a={a} />
+      <span className="act-main">
+        <span className="act-title">{a.milestone && <span className="ms" title="Key milestone">◆ </span>}{a.title}</span>
+        <span className="act-meta"><span className="act-kind" style={{ background: GROUP_COLOUR[a.group] }}>{KIND_LABEL[a.kind] || a.kind}</span>
+          {a.channel && a.collection === 'touchpoints' && <span className="tiny muted">{a.channel}</span>}
+          {a.date && String(a.date).length > 10 && <span className="tiny muted">{new Date(a.date).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>}
+          {a.owner && <Person id={a.owner} small />}
+          {a.elsewhere && <span className="tiny muted">from another campaign</span>}</span>
+      </span>
+    </button>
+    <span className="act-cost">{a.actual != null ? <><b className="num">{money(a.actual, 2)}</b>{a.expense && <span className="tiny muted" title="Recorded in Finance">Finance</span>}</>
+      : a.estimated != null ? <span className="num soft">~{money(a.estimated)}</span> : null}</span>
+    <Status v={a.done && a.collection === 'touchpoints' ? 'completed' : a.status} />
+    <span className="act-actions">
+      {canEdit && a.collection !== 'expenses' && <button className="icon-btn" aria-label={`Costs for “${a.title}”`} title="Estimated and actual cost" onClick={() => setCostOf(a)}>£</button>}
+      {canEdit && a.collection === 'touchpoints' && touchOf(a) && (() => { const t = touchOf(a)!; const k = channelKind(t.channel);
+        return <span className="menu-wrap"><button className="icon-btn" aria-label={`More for “${a.title}”`} onClick={() => setMenu(menu === a.key ? null : a.key)}>{I.dots}</button>
+          {menu === a.key && <><div className="menu-scrim" onClick={() => setMenu(null)} /><div className="pop-menu small-menu" role="menu">
+            {can('marketing', 'create') && k !== 'send' && <button role="menuitem" onClick={() => make(t, 'post')}>Start post</button>}
+            {can('marketing', 'create') && k === 'send' && <button role="menuitem" onClick={() => make(t, 'send')}>Start send</button>}
+            {d.canSee.planner && can('planner', 'create') && !t.task && <button role="menuitem" onClick={() => run(() => api(`/touchpoints/${t.id}/task`, { body: {} }), 'Task added to the Planner')}>Planner task</button>}
+            <button role="menuitem" onClick={() => run(() => api('/records/touchpoints', { body: duplicateTouchpoint(t) }), 'Activity duplicated')}>Duplicate</button>
+            <button role="menuitem" onClick={() => { if (confirm(`Delete “${t.title}”? Linked posts, sends and tasks are kept.`)) run(() => api(`/records/touchpoints/${t.id}`, { method: 'DELETE' }), 'Activity deleted'); else setMenu(null); }}>Delete</button>
+          </div></>}</span>; })()}
+      {canEdit && (a.collection === 'touchpoints' || a.collection === 'tasks') && <button className={'tp-check' + (a.done ? ' on' : '')} aria-label={a.done ? `Mark “${a.title}” not done` : `Mark “${a.title}” done`} onClick={() => toggle(a)}>{a.done && I.check}</button>}
+    </span>
+  </li>;
+  return <div className="stack" style={{ gap: 14 }}>
+    <div className="act-bar">
+      <div className="act-filters" role="group" aria-label="Channel">
+        <button className={'chip' + (group === 'all' ? ' on' : '')} onClick={() => setGroup('all')}>All <span className="num">{items.length}</span></button>
+        {ACTIVITY_GROUPS.filter(g => counts[g.key]).map(g => <button key={g.key} className={'chip' + (group === g.key ? ' on' : '')} onClick={() => setGroup(g.key)} data-group={g.key}>
+          <i style={{ background: GROUP_COLOUR[g.key] }} />{g.label} <span className="num">{counts[g.key]}</span></button>)}
+      </div>
+      <span className="spacer" />
+      <div className="seg" role="group" aria-label="Status">{(['all', 'todo', 'done'] as const).map(k => <button key={k} className={state === k ? 'on' : ''} onClick={() => setState(k)}>{k === 'all' ? 'All' : k === 'todo' ? 'To do' : 'Done'}</button>)}</div>
+      {canEdit && <div className="menu-wrap"><button className="btn sm" onClick={() => setAdding(!adding)} aria-expanded={adding}>{I.plus} Add</button>
+        {adding && <><div className="menu-scrim" onClick={() => setAdding(false)} /><div className="pop-menu" role="menu">
+          <button role="menuitem" onClick={() => add('activity')}><b>Activity</b><span className="tiny muted">An ad, event, shoot or anything else</span></button>
+          {can('marketing', 'create') && <><button role="menuitem" onClick={() => add('posts')}><b>Post</b><span className="tiny muted">In Content Studio</span></button>
+            <button role="menuitem" onClick={() => add('crm')}><b>Email or SMS send</b><span className="tiny muted">In the Email & SMS plan</span></button>
+            <button role="menuitem" onClick={() => add('creators')}><b>Influencer or PR contact</b><span className="tiny muted">In Influencer & PR</span></button></>}
+          {d.canSee.finance && can('finance', 'create') && <button role="menuitem" onClick={() => add('expenses')}><b>Ad spend</b><span className="tiny muted">An expense in Finance</span></button>}
+          {d.canSee.planner && can('planner', 'create') && <button role="menuitem" onClick={() => add('tasks')}><b>Task</b><span className="tiny muted">In the Planner</span></button>}
+          {can('marketing', 'edit') && <button role="menuitem" className="menu-foot" onClick={() => { setAdding(false); setLists(true); }}><span className="small">Edit channels…</span></button>}
+        </div></>}</div>}
+    </div>
+    {!items.length ? <div className="card"><Empty title="No activity yet"><p className="small soft">Posts, emails, influencer work and ads linked to this campaign appear here automatically. Link them by choosing this campaign on the record, or add one here.</p></Empty></div>
+      : !list.length ? <div className="card"><Empty title="Nothing matches" /></div>
+      : <div className="card act-card">
+        {months.map(g => <section key={g.m} className="act-month"><h3 className="act-month-h">{new Date(g.m + '-01T12:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h3>
+          <ol className="act-list-rows">{g.rows.map((r, n) => r.type === 'item' ? item(r.a)
+            : r.type === 'today' ? <li key={'today' + n} className="act-today"><span>Today</span></li>
+            : <li key={r.key} className="act-mark"><span className="act-date"><b className="num">{new Date(r.date.slice(0, 10) + 'T12:00:00').getDate()}</b></span><span className="ms">◆</span><b>{r.label}</b></li>)}</ol>
+        </section>)}
+        {undated.length > 0 && <section className="act-month"><h3 className="act-month-h">No date yet</h3><ol className="act-list-rows">{undated.map(item)}</ol></section>}
+      </div>}
+    <p className="tiny muted" style={{ margin: 0 }}>Each item is the record in its own section (Content Studio, Email & SMS, Influencer & PR, Finance or the Planner); opening it opens that record. Anything that names this campaign appears here by itself.</p>
+    {lists && <ListEditor keys={['campaign_channels']} onClose={() => setLists(false)} />}
+    {costOf && <CostDialog a={costOf} d={d} onClose={() => setCostOf(null)} onSaved={() => { setCostOf(null); reload(); }} />}
+  </div>;
+}
+
+// an activity's estimated and actual cost; the actual can be recorded in Finance as an expense, or linked to one
+function CostDialog({ a, d, onClose, onSaved }: { a: Activity; d: Workspace; onClose: () => void; onSaved: () => void }) {
+  const { can, toast } = useSession();
+  const { open } = useActions();
+  const [est, setEst] = useState(a.estimated ?? '' as any);
+  const [act, setAct] = useState(a.actual != null && !a.expense ? a.actual : '' as any);
+  const [exp, setExp] = useState<string>(a.expense ? 'keep' : 'none');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const linked = a.expense ? d.expenses.find(e => e.id === a.expense) : null;
+  const free = d.budget.other || [];
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr(null);
+    try {
+      await api(`/campaigns/${d.campaign.id}/activity-cost`, { method: 'PUT', body: { collection: a.collection, id: a.id, estimated: est, actual: exp === 'keep' && linked ? linked.amount : act, expense: exp } });
+      toast(exp === 'new' ? 'Saved, and recorded in Finance' : 'Costs saved'); onSaved();
+    } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-scrim" onClick={onClose}><form className="modal cost-modal" onClick={e => e.stopPropagation()} onSubmit={save} role="dialog" aria-label="Activity costs">
+    <h2>Costs</h2><p className="small muted" style={{ marginTop: 4 }}>{a.title}</p>
+    {err && <div className="error" style={{ margin: '8px 0' }}>{err}</div>}
+    <div className="form-grid" style={{ marginTop: 12 }}>
+      <label className="field">Estimated cost (£)<input className="input num" type="number" min="0" step="0.01" value={est} onChange={e => setEst(e.target.value)} /></label>
+      {exp === 'keep' && linked ? <div className="field">Actual cost<div className="cost-linked"><b className="num">{money(Number(linked.amount), 2)}</b>
+        <span className="tiny muted">from the Finance expense “{linked.name}”</span></div></div>
+        : <label className="field">Actual cost (£)<input className="input num" type="number" min="0" step="0.01" value={act} onChange={e => setAct(e.target.value)} /></label>}
+    </div>
+    {d.canSee.finance && <div className="cost-finance">
+      {a.expense ? <div className="row" style={{ gap: 8 }}><span className="small">Linked to Finance{linked ? `: ${linked.name}` : ''}</span>
+        {linked && <button type="button" className="btn link tiny" onClick={() => open('expenses', linked.id)}>Open</button>}
+        <button type="button" className="btn link tiny" onClick={() => { setExp(exp === 'none' ? 'keep' : 'none'); if (linked) setAct(linked.amount); }}>{exp === 'none' ? 'Keep the link' : 'Unlink'}</button></div>
+        : <>
+          {can('finance', 'create') && <label className="check small"><input type="checkbox" checked={exp === 'new'} onChange={e => setExp(e.target.checked ? 'new' : 'none')} />Record the actual cost in Finance as an expense</label>}
+          {free.length > 0 && <label className="field" style={{ marginTop: 8 }}>Or link an expense already in Finance
+            <select className="select input" value={free.some(f => f.id === exp) ? exp : ''} onChange={e => setExp(e.target.value || 'none')}>
+              <option value="">None</option>{free.map(f => <option key={f.id} value={f.id}>{f.name} · {money(f.amount, 2)}</option>)}</select></label>}
+        </>}
+    </div>}
+    <div className="row" style={{ marginTop: 18 }}><button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
+  </form></div>;
+}
+
+// ─────────────── Results ───────────────
+const RESULT_TEXT = ['r_outcomes', 'r_worked', 'r_improve', 'results'];
+const MANUAL = ['r_revenue', 'r_orders', 'r_spend', 'r_traffic', 'r_views', 'r_reach', 'r_engagement', 'r_opens', 'r_clicks', 'r_conversions'];
+const val = (v: any) => (v === '' || v == null || !isFinite(Number(v)) ? null : Number(v));
+// a figure from an integration if there is one, else one typed in, and where it came from
+const pick = (auto: number | null | undefined, manual: any, autoFrom: string) => auto != null ? { v: auto, from: autoFrom } : val(manual) != null ? { v: val(manual)!, from: 'Entered' } : { v: null, from: '' };
+
+function ResultsTab({ d, reload, canEdit }: Ctx) {
+  const c = d.campaign;
+  const r = useApi<any>(`/campaigns/${c.id}/results`, [c._updated_at]);
+  const [editing, setEditing] = useState(false);
+  const x = r.data;
+  const sh = x?.shopify, kl = x?.klaviyo, ig = x?.instagram, inf = x?.influencer;
+  const att = sh && !sh.error && !sh.hidden && sh.connected !== false && !sh.needsDates && !sh.notStarted ? sh.attributed : null;
+  // revenue and orders: what was typed in wins, because that is someone's confirmed figure; otherwise Shopify's codes
+  const rev = val(c.r_revenue) != null ? { v: val(c.r_revenue)!, from: 'Entered' } : att ? { v: att.totalSales as number, from: 'Discount codes' } : { v: null as number | null, from: '' };
+  const ord = val(c.r_orders) != null ? { v: val(c.r_orders)!, from: 'Entered' } : att ? { v: att.orders as number, from: 'Discount codes' } : { v: null as number | null, from: '' };
+  const spendAuto = x?.spend?.actual ?? d.budget.actual;
+  const spend = val(c.r_spend) != null ? { v: val(c.r_spend)!, from: 'Entered' } : { v: spendAuto as number, from: 'Activity costs' };
+  const ro = roas(rev.v, spend.v), ri = roi(rev.v, spend.v);
+  const store = sh?.store && !sh.error ? sh.store.totalSales : null;
+  const views = pick(ig?.totals?.views, c.r_views, 'Instagram'), reach = pick(ig?.totals?.reach, c.r_reach, 'Instagram'), eng = pick(ig?.totals?.interactions, c.r_engagement, 'Instagram');
+  const kt = kl?.totals;
+  const opens = pick(kt?.opens, c.r_opens, 'Klaviyo'), clicks = pick(kt?.clicks, c.r_clicks, 'Klaviyo'), conv = pick(kt?.conversions, c.r_conversions, 'Klaviyo');
+  const notes = RESULT_TEXT.filter(k => c[k]);
+  return <div className="stack" style={{ gap: 16 }}>
+    <div className="row res-intro">
+      <p className="small soft" style={{ margin: 0, maxWidth: 760 }}><b>Attributed</b> means traced to this campaign: Shopify orders that used its discount codes, results of its own Klaviyo sends and its own Instagram posts. Store revenue in the same dates is shown separately and never counted as the campaign’s.</p>
+      <span className="spacer" />{canEdit && <button className="btn ghost sm" onClick={() => setEditing(true)}>{I.edit} Enter figures</button>}
+    </div>
+
+    <div className="res-kpis">
+      <Kpi k="revenue" label="Attributed revenue" v={rev.v != null ? money(rev.v, 2) : null} from={rev.from} tone="pink" hint={!x ? 'Loading…' : sh?.hidden ? 'No Commerce access' : !c.discount_codes ? 'Add discount codes or enter it' : undefined} />
+      <Kpi k="orders" label="Attributed orders" v={ord.v != null ? int(ord.v) : null} from={ord.from} tone="blue" />
+      <Kpi k="spend" label="Campaign spend" v={money(spend.v, 2)} from={spend.from} tone="cream" sub={d.budget.allocated != null ? `of ${money(d.budget.allocated)} budget` : undefined} />
+      <Kpi k="roas" label="ROAS" v={ro != null ? `${ro}×` : null} from={ro != null ? 'Revenue ÷ spend' : ''} tone="sage" hint={ro == null ? (spend.v ? 'Needs attributed revenue' : 'Needs spend') : undefined} />
+      <Kpi k="roi" label="ROI" v={ri != null ? `${ri > 0 ? '+' : ''}${ri}%` : null} from={ri != null ? '(Revenue − spend) ÷ spend' : ''} tone={ri != null && ri < 0 ? 'bad' : 'sage'} />
+    </div>
+
+    <div className="res-two">
+      <section className="card res-rev">
+        <div className="card-head"><h2>Revenue in the campaign dates</h2>{x?.period?.from && <span className="tiny muted">{fmtDate(x.period.from)} – {x.period.to ? fmtDate(x.period.to) : 'today'}</span>}</div>
+        {!x ? <p className="small muted">{r.error || 'Loading…'}</p> : sh?.hidden ? <p className="small muted">You don’t have access to Commerce.</p>
+          : sh?.connected === false ? <p className="small muted">Shopify isn’t connected.</p> : sh?.needsDates ? <p className="small muted">Add a start date to compare with the store’s sales.</p>
+          : sh?.notStarted ? <p className="small muted">The campaign hasn’t started yet.</p> : sh?.error ? <div className="error small">{sh.error}</div> : <>
+            <div className="rev-split">
+              <div className="rev-split-bar" role="img" aria-label={`Attributed ${money(att?.totalSales || 0)} of ${money(store || 0)} store revenue`}>
+                <span className="att" style={{ width: `${store ? Math.min(100, ((att?.totalSales || 0) / store) * 100) : 0}%` }} /></div>
+              <div className="rev-split-legend">
+                <span><i className="att" />Attributed to this campaign <b className="num">{money(att?.totalSales || 0, 2)}</b></span>
+                <span><i />All store revenue (general business) <b className="num">{money(store || 0, 2)}</b></span>
+              </div>
+            </div>
+            {att && store ? <p className="small soft" style={{ margin: '10px 0 0' }}>{Math.round((att.totalSales / store) * 100)}% of store revenue in these dates came through this campaign’s codes.</p>
+              : <p className="small muted" style={{ margin: '10px 0 0' }}>{c.discount_codes ? 'No orders used this campaign’s codes yet.' : 'Add the campaign’s discount codes in Edit details to attribute orders. Nothing is attributed without them.'}</p>}
+            {att && sh.byCode?.length > 0 && <div className="code-list">{sh.byCode.map((b: any) => <span key={b.code} className="code-chip"><b>{b.code}</b> {b.orders} order{b.orders === 1 ? '' : 's'} · {money(b.totalSales)}</span>)}</div>}
+          </>}
+      </section>
+      <section className="card res-spend">
+        <div className="card-head"><h2>Spend</h2></div>
+        <SpendBars b={d.budget} />
+      </section>
+    </div>
+
+    <div className="res-channels">
+      <section className="card res-ch" data-channel="social">
+        <div className="card-head"><h2><i style={{ background: GROUP_COLOUR.social }} />Social</h2><span className="tiny muted">{ig?.matched ? `${ig.matched} of ${ig.planned} posts matched` : ig?.planned ? `${ig.planned} posts` : ''}</span></div>
+        <div className="mini-figs"><Mini k="Views" p={views} /><Mini k="Reach" p={reach} /><Mini k="Engagement" p={eng} /></div>
+        {ig?.posts?.length > 0 && <div className="res-thumbs">{ig.posts.slice(0, 6).map((p: any) => <a key={p.id} href={p.permalink} target="_blank" rel="noreferrer" title={`${p.title || 'Instagram post'} · ${int(p.reach)} reach`}>
+          {p.image || x?.thumbs?.[p.post_id] ? <img src={thumbUrl(x?.thumbs?.[p.post_id], 160) || p.image} alt="" /> : <span />}</a>)}</div>}
+        {!ig?.planned && <p className="tiny muted">No posts linked yet.</p>}
+        {ig?.planned > 0 && !ig?.matched && <p className="tiny muted">Insights appear once posts are published and matched to Instagram.</p>}
+      </section>
+      <section className="card res-ch" data-channel="email">
+        <div className="card-head"><h2><i style={{ background: GROUP_COLOUR.email }} />Email & SMS</h2><span className="tiny muted">{kl?.sends ? `${kl.linked} of ${kl.sends} sends in Klaviyo` : ''}</span></div>
+        <div className="mini-figs"><Mini k="Opens" p={opens} sub={kt?.open_rate != null ? pct(kt.open_rate) : undefined} /><Mini k="Clicks" p={clicks} sub={kt?.click_rate != null ? pct(kt.click_rate) : undefined} /><Mini k="Conversions" p={conv} /></div>
+        {kt?.revenue != null && <p className="small soft" style={{ margin: '8px 0 0' }}>Klaviyo credits <b className="num">{money(kt.revenue, 2)}</b> to these sends (its own attribution window; may overlap the discount codes).</p>}
+        {kl?.connected === false && <p className="tiny muted">Klaviyo isn’t connected.</p>}
+        {kl?.sends > 0 && !kl?.linked && <p className="tiny muted">Paste each send’s Klaviyo campaign ID on it to pull its results.</p>}
+        {!kl?.sends && <p className="tiny muted">No sends linked yet.</p>}
+      </section>
+      <section className="card res-ch" data-channel="influencer">
+        <div className="card-head"><h2><i style={{ background: GROUP_COLOUR.influencer }} />Influencer & PR</h2></div>
+        <div className="mini-figs"><Mini k="Contacts" p={{ v: inf?.contacts ?? null, from: inf ? 'Influencer & PR' : '' }} /><Mini k="Gifted" p={{ v: inf?.gifted ?? null, from: '' }} /><Mini k="Posted" p={{ v: inf?.posted ?? null, from: '' }} /></div>
+        {inf?.audience != null && <p className="small soft" style={{ margin: '8px 0 0' }}>Posted to about <b className="num">{int(inf.audience)}</b> followers combined.</p>}
+        {inf?.links?.length > 0 && <div className="code-list">{inf.links.map((l: any) => <a key={l.id} className="code-chip" href={l.link} target="_blank" rel="noreferrer">{l.name} {I.ext}</a>)}</div>}
+      </section>
+      {val(c.r_traffic) != null && <section className="card res-ch"><div className="card-head"><h2>Website</h2></div><div className="mini-figs"><Mini k="Sessions" p={{ v: val(c.r_traffic), from: 'Entered' }} /></div></section>}
+    </div>
+
+    <section className="card">
+      <div className="card-head"><h2>Notes & learnings</h2><span className="spacer" />{canEdit && <button className="btn ghost sm" onClick={() => setEditing(true)}>{I.edit} Edit</button>}</div>
+      {!notes.length && !c.r_email && !c.r_social && !c.r_influencer ? <p className="small muted">What worked, what to change next time. Add notes with Enter figures.</p>
+        : <dl className="res-notes-view">{[...notes, 'r_email', 'r_social', 'r_influencer'].filter(k => c[k]).map(k => <div key={k}><dt>{field(k).label}</dt><dd>{c[k]}</dd></div>)}</dl>}
+    </section>
+    {editing && <FiguresForm c={c} hints={{ r_revenue: att?.totalSales, r_orders: att?.orders, r_spend: d.budget.actual }} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); r.reload(); }} />}
+  </div>;
+}
+function Kpi({ k, label, v, from, tone, sub, hint }: { k: string; label: string; v: ReactNode; from: string; tone: string; sub?: string; hint?: string }) {
+  return <div className={'res-kpi ' + tone} data-metric={k}><span className="tiny muted">{label}</span><b className="num">{v ?? '–'}</b>
+    <span className="tiny res-from">{v != null ? from : hint || 'Not available'}{sub ? ` · ${sub}` : ''}</span></div>;
+}
+function Mini({ k, p, sub }: { k: string; p: { v: number | null; from: string }; sub?: string }) {
+  return <div className="mini-fig" data-metric={k.toLowerCase()}><span className="tiny muted">{k}</span><b className="num">{p.v != null ? int(p.v) : '–'}</b>
+    <span className="tiny muted">{p.v != null ? [sub, p.from === 'Entered' ? 'entered' : ''].filter(Boolean).join(' · ') : ''}</span></div>;
+}
+function SpendBars({ b }: { b: Spend }) {
+  const top = Math.max(b.allocated || 0, b.estimated || 0, b.actual || 0, 1);
+  const rows = [{ k: 'Budget', v: b.allocated, c: 'budget' }, { k: 'Estimated', v: b.estimated, c: 'est' }, { k: 'Actual', v: b.actual, c: 'act' }];
+  return <div className="spend-bars">{rows.map(r => <div key={r.k} className="spend-row" data-key={r.c}><span className="small">{r.k}</span>
+    <span className="spend-track"><span className={'spend-fill ' + r.c} style={{ width: `${((r.v || 0) / top) * 100}%` }} /></span><b className="num">{r.v != null ? money(r.v) : '–'}</b></div>)}
+    <p className="tiny muted" style={{ margin: '6px 0 0' }}>{b.remaining != null ? (b.remaining >= 0 ? `${money(b.remaining)} left of the budget.` : `${money(-b.remaining)} over budget.`) : 'Set a budget in Edit details.'}{b.fromFinance ? ` ${money(b.fromFinance)} is recorded in Finance.` : ''}</p>
+  </div>;
+}
+function FiguresForm({ c, hints, onClose, onSaved }: { c: Rec; hints: Record<string, number | undefined>; onClose: () => void; onSaved: () => void }) {
+  const { toast } = useSession();
+  const keys = [...MANUAL, ...RESULT_TEXT, 'r_email', 'r_social', 'r_influencer'];
+  const [form, setForm] = useState<Record<string, any>>(() => Object.fromEntries(keys.map(k => [k, c[k] ?? ''])));
+  const [busy, setBusy] = useState(false);
+  const set = (k: string, v: any) => setForm(f => ({ ...f, [k]: v }));
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true);
+    try { await api(`/records/campaigns/${c.id}`, { method: 'PATCH', body: Object.fromEntries(keys.map(k => [k, form[k] === '' ? null : form[k]])) }); toast('Results saved'); onSaved(); }
+    catch (x: any) { toast(x.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-scrim" onClick={onClose}><form className="modal figures-modal" onClick={e => e.stopPropagation()} onSubmit={save} role="dialog" aria-label="Enter figures">
+    <h2>Campaign figures</h2>
+    <p className="small muted" style={{ marginTop: 4 }}>Fill in what the integrations can’t see. Leave a box empty to use the live figure where there is one.</p>
+    <div className="res-inputs">{MANUAL.map(k => { const f = field(k); const h = hints[k];
+      return <label key={k} className="field">{f.label}<input className="input num" type="number" step="any" min="0" inputMode="decimal" value={form[k] ?? ''} onChange={e => set(k, e.target.value)} />
+        {h != null && h !== 0 && <button type="button" className="btn link tiny" onClick={() => set(k, h)}>Use {k === 'r_orders' ? int(h) : money(h, 2)}</button>}</label>; })}</div>
+    <div className="res-notes">{[...RESULT_TEXT, 'r_email', 'r_social', 'r_influencer'].map(k => <label key={k} className={'field' + (k === 'results' ? ' full' : '')}>{field(k).label}
+      <textarea className="input" value={form[k] ?? ''} onChange={e => set(k, e.target.value)} /></label>)}</div>
+    <div className="row" style={{ marginTop: 16 }}><button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
+  </form></div>;
 }

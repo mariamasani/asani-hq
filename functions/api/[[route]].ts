@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import {
   type Env, type User, type Access, audit, can, diff, hashPassword, verifyPassword, newId, randomToken, sha256, now,
@@ -14,6 +14,7 @@ import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } 
 import { THEME_COLOURS, THEME_SETTING, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import * as ig from '../_lib/instagram';
 import * as camp from '../_lib/campaigns';
+import { channelKind } from '../../shared/campaigns';
 import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
 import { LISTS, POST_FORMATS, campaignStage, cleanFolder, duplicateData, libraryCategory, libraryItem, placePostStatus } from '../../shared/collections';
@@ -1110,6 +1111,61 @@ app.post('/touchpoints/:id/make', async c => {
   return c.json({ id, collection: col, existing: false });
 });
 
+// An activity's costs. They live on its touchpoint: a manual activity is one; a post, send, contact or task gets one linked
+// to it the first time a cost is added (the record itself is never copied). "Record in Finance" turns the actual cost into
+// a Finance expense for the campaign and links it, so the expense is the one figure for that money.
+app.put('/campaigns/:id/activity-cost', async c => {
+  if (!may(c, 'marketing', 'edit')) return forbid(c);
+  const cid = c.req.param('id'); const u = c.get('user');
+  const found = await c.env.DB.prepare("SELECT id FROM records WHERE id = ? AND collection = 'campaigns' AND archived = 0").bind(cid).first();
+  if (!found) return c.json({ error: 'Not found' }, 404);
+  const b = await c.req.json<any>().catch(() => ({}));
+  const field = ({ posts: 'post', crm: 'send', creators: 'creator', tasks: 'task' } as Record<string, string>)[b.collection];
+  if (b.collection !== 'touchpoints' && !field) return c.json({ error: 'That activity can’t carry a cost.' }, 400);
+  const money = (v: any) => v === '' || v == null ? null : isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v) * 100) / 100 : NaN;
+  const est = money(b.estimated), act = money(b.actual);
+  if (Number.isNaN(est) || Number.isNaN(act)) return c.json({ error: 'Costs should be amounts of £0 or more.' }, 400);
+  const rec = await c.env.DB.prepare('SELECT id, data FROM records WHERE id = ? AND collection = ? AND archived = 0').bind(b.id, b.collection).first<{ id: string; data: string }>();
+  if (!rec) return c.json({ error: 'Not found' }, 404);
+  const r = JSON.parse(rec.data);
+  let tid: string, t: any;
+  if (b.collection === 'touchpoints') { tid = rec.id; t = r; }
+  else {
+    const have = await c.env.DB.prepare(`SELECT id, data FROM records WHERE collection = 'touchpoints' AND archived = 0 AND json_extract(data, '$.${field}') = ? AND json_extract(data, '$.campaign') = ?`).bind(rec.id, cid).first<{ id: string; data: string }>();
+    if (have) { tid = have.id; t = JSON.parse(have.data); }
+    else {
+      const lists = await camp.getList(c.env, 'campaign_channels');
+      const kind = field === 'post' ? 'post' : field === 'send' ? 'send' : field === 'creator' ? 'creator' : null;
+      const channel = kind ? lists.find(x => channelKind(x.name) === kind)?.name || null : null;
+      t = { title: r.title || r.name || 'Activity', campaign: cid, status: 'planned', [field]: rec.id, ...(channel ? { channel } : {}) };
+      tid = newId('touc');
+      await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(tid, 'touchpoints', JSON.stringify(t), u.id, u.id).run();
+    }
+  }
+  const next = { ...t, est_cost: est, actual_cost: act };
+  if (next.est_cost == null) delete next.est_cost;
+  if (next.actual_cost == null) delete next.actual_cost;
+  let expenseId: string | null = null;
+  if (b.expense === 'new') {
+    if (!may(c, 'finance', 'create')) return forbid(c, 'Ask someone who can add Finance expenses.');
+    if (!act) return c.json({ error: 'Add the actual cost first.' }, 400);
+    const kind = b.collection === 'creators' ? 'influencer + pr' : /paid|ads?\b|advert/i.test(t.channel || '') ? 'advertising' : 'marketing';
+    const e = { name: next.title || r.title || r.name, amount: act, date: new Date().toISOString().slice(0, 10), category: kind, campaign: cid };
+    expenseId = newId('expe');
+    await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(expenseId, 'expenses', JSON.stringify(e), u.id, u.id).run();
+    await audit(c.env, u.id, 'create', 'expenses', expenseId, `Recorded “${e.name}” (£${act.toFixed(2)}) in Finance for a campaign activity`, e, ip(c));
+    next.expense = expenseId;
+  } else if (b.expense === 'none') delete next.expense;
+  else if (typeof b.expense === 'string' && b.expense !== 'keep') {
+    const e = await c.env.DB.prepare("SELECT id FROM records WHERE id = ? AND collection = 'expenses' AND archived = 0").bind(b.expense).first();
+    if (!e) return c.json({ error: 'That expense wasn’t found.' }, 400);
+    next.expense = b.expense;
+  }
+  await c.env.DB.prepare('UPDATE records SET data = ?, updated_by = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(next), u.id, now(), tid).run();
+  await audit(c.env, u.id, 'update', 'touchpoints', tid, `Updated the costs of “${next.title}”`, { est_cost: est, actual_cost: act, expense: next.expense || null }, ip(c));
+  return c.json({ ok: true, touchpoint: tid, expense: expenseId || next.expense || null });
+});
+
 // figures from Shopify, Klaviyo and Instagram for the campaign, each labelled for what it is
 app.get('/campaigns/:id/results', async c => {
   if (!may(c, 'marketing')) return forbid(c);
@@ -1130,7 +1186,15 @@ app.get('/campaigns/:id/results', async c => {
     const rows = withId.map(s => { const m = (k.campaigns || []).find((x: any) => x.id === s.klaviyo_id);
       return { id: s.id, name: s.name, channel: s.channel, klaviyo_id: s.klaviyo_id, found: !!m, recipients: m?.recipients ?? null, open_rate: m?.open_rate ?? null,
         click_rate: m?.click_rate ?? null, conversions: m?.conversions ?? null, conversion_value: m?.conversion_value ?? null }; });
-    return { connected: true, sends: sends.length, linked: withId.length, rows, reportError: k.reportError || null };
+    const found = rows.filter(r => r.found);
+    const sum = (k: string) => found.length ? found.reduce((a, r: any) => a + (r[k] || 0), 0) : null;
+    const recipients = sum('recipients') || 0;
+    const weighted = (k: string, only?: string) => { const f = found.filter(r => !only || r.channel === only); const n = f.reduce((a, r) => a + (r.recipients || 0), 0);
+      return n ? f.reduce((a, r: any) => a + (r[k] || 0) * (r.recipients || 0), 0) / n : null; };
+    const totals = found.length ? { recipients, open_rate: weighted('open_rate', 'email'), click_rate: weighted('click_rate'), conversions: sum('conversions'), revenue: sum('conversion_value'),
+      opens: Math.round(found.filter(r => r.channel !== 'sms').reduce((a, r) => a + (r.open_rate || 0) * (r.recipients || 0), 0)),
+      clicks: Math.round(found.reduce((a, r) => a + (r.click_rate || 0) * (r.recipients || 0), 0)) } : null;
+    return { connected: true, sends: sends.length, linked: withId.length, rows, totals, reportError: k.reportError || null };
   });
   const instagram = await safe(async () => {
     const st = await ig.status(c.env);
@@ -1140,7 +1204,15 @@ app.get('/campaigns/:id/results', async c => {
       posts: media.map((m: any) => ({ id: m.id, post_id: m.post_id, title: posts.find(p => p.id === m.post_id)?.title || null, permalink: m.permalink, image: m.image, timestamp: m.timestamp, format: m.format, reach: m.reach, views: m.views, interactions: m.interactions })),
       totals: { reach: sum('reach'), views: sum('views'), interactions: sum('interactions') } };
   });
-  return c.json({ period: { from: d.start || null, to: d.end || null }, shopify, klaviyo, instagram });
+  // spend, and the influencer & PR contacts, from the same activity list the campaign page shows
+  const w: any = await camp.workspace(c.env, id, s => may(c, s as SectionKey));
+  const creators = (w?.creators || []).filter((x: any) => x.campaign === id);
+  const posted = creators.filter((x: any) => x.status === 'posted');
+  const influencer = { contacts: creators.length, posted: posted.length, gifted: creators.filter((x: any) => ['gifted', 'posted', 'no post', 'paid collab'].includes(x.status)).length,
+    audience: posted.length && posted.some((x: any) => x.audience) ? posted.reduce((a: number, x: any) => a + (Number(x.audience) || 0), 0) : null,
+    links: posted.filter((x: any) => x.content_link).map((x: any) => ({ id: x.id, name: x.name, link: x.content_link })).slice(0, 6) };
+  const thumbs = Object.fromEntries(posts.map(p => [p.id, p.image || p.asset || null]));
+  return c.json({ period: { from: d.start || null, to: d.end || null }, shopify, klaviyo, instagram, spend: w?.budget || null, influencer, thumbs });
 });
 
 // ═════════════════════════ planner feed ═════════════════════════
@@ -1250,6 +1322,10 @@ app.get('/search', async c => {
 
 // ═════════════════════════ notifications ═════════════════════════
 app.get('/notifications', async c => {
+  const shown = await collectNotes(c);
+  return c.json({ items: shown, unread: shown.filter(i => !i.read).length });
+});
+async function collectNotes(c: Context<{ Bindings: Env; Variables: Vars }>): Promise<any[]> {
   const u = c.get('user');
   const prefs = { assigned: true, due: true, compliance: true, stock: true, integrations: true, ...(JSON.parse(u.settings || '{}').notify || {}) };
   const items: any[] = [];
@@ -1262,28 +1338,50 @@ app.get('/notifications', async c => {
     const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'tasks' AND archived = 0 AND json_extract(data, '$.status') != 'completed' AND json_extract(data, '$.due') < ? AND (json_extract(data, '$.assignee') = ? OR json_extract(data, '$.assignee') IS NULL)")
       .bind(today + 'T23:59:59', u.id).all<any>();
     for (const r of results) { const d = JSON.parse(r.data); const overdue = d.due.slice(0, 10) < today;
-      items.push({ key: 't' + r.id, kind: overdue ? 'overdue' : 'due', title: `${overdue ? 'Overdue' : 'Due today'}: ${d.title}`, collection: 'tasks', record_id: r.id, at: d.due, read: false }); }
+      items.push({ key: 't' + r.id + (overdue ? ':o' : ':d'), kind: overdue ? 'overdue' : 'due', title: `${overdue ? 'Overdue' : 'Due today'}: ${d.title}`, collection: 'tasks', record_id: r.id, at: d.due, read: false }); }
   }
   if (prefs.compliance && may(c, 'products')) {
     const soon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'compliance' AND archived = 0").all<any>();
     for (const r of results) { const d = JSON.parse(r.data);
-      if (d.review && d.review <= soon && d.status !== 'not applicable') items.push({ key: 'c' + r.id, kind: 'compliance', title: `${d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
+      if (d.review && d.review <= soon && d.status !== 'not applicable') items.push({ key: 'c' + r.id + ':' + d.review + (d.review < today ? ':o' : ''), kind: 'compliance', title: `${d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
       if (d.status === 'missing') items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.type} is missing`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
   }
   if (prefs.stock && may(c, 'commerce') && shopifyConfigured(c.env)) {
-    try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce/inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
+    try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id + ':' + p.state, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce/inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
   }
   if (prefs.integrations && can.manageUsers(u)) {
     const { results } = await c.env.DB.prepare('SELECT * FROM integration_status WHERE last_error IS NOT NULL').all<any>();
-    for (const r of results) items.push({ key: 'i' + r.provider, kind: 'integration', title: `${r.provider} sync problem: ${r.last_error}`, link: '/settings?tab=integrations', at: r.last_error_at, read: false });
+    for (const r of results) items.push({ key: 'i' + r.provider + ':' + (r.last_error_at || ''), kind: 'integration', title: `${r.provider} sync problem: ${r.last_error}`, link: '/settings?tab=integrations', at: r.last_error_at, read: false });
   }
-  return c.json({ items, unread: items.filter(i => !i.read).length });
-});
-app.post('/notifications/read', async c => {
-  await c.env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').bind(now(), c.get('user').id).run();
-  return c.json({ ok: true });
-});
+  // what this person has read or cleared; a cleared alert stays away until it changes (its key then changes too)
+  const state = await noteState(c.env, u.id);
+  return items.filter(i => !state.get(i.key)?.cleared_at).map(i => ({ ...i, read: i.read || !!state.get(i.key)?.read_at }));
+}
+const NOTE_STATE = 'CREATE TABLE IF NOT EXISTS notification_state (user_id TEXT NOT NULL, key TEXT NOT NULL, read_at TEXT, cleared_at TEXT, PRIMARY KEY (user_id, key))';
+async function noteState(env: Env, userId: string) {
+  await env.DB.prepare(NOTE_STATE).run();
+  const { results } = await env.DB.prepare('SELECT key, read_at, cleared_at FROM notification_state WHERE user_id = ?').bind(userId).all<any>();
+  return new Map(results.map(r => [r.key as string, r]));
+}
+// mark read (one, several, or all when no keys are given)
+async function markNotes(c: Context<{ Bindings: Env; Variables: Vars }>, what: 'read' | 'clear') {
+  const u = c.get('user');
+  const b = await c.req.json().catch(() => ({})) as { keys?: string[] };
+  const keys = Array.isArray(b.keys) ? b.keys.filter(k => typeof k === 'string' && k.length < 200).slice(0, 500) : null;
+  await c.env.DB.prepare(NOTE_STATE).run();
+  const t = now();
+  const stored = (keys || []).filter(k => /^n\d+$/.test(k)).map(k => Number(k.slice(1)));
+  if (keys) { for (const id of stored) await c.env.DB.prepare('UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND user_id = ?').bind(t, id, u.id).run(); }
+  else await c.env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').bind(t, u.id).run();
+  // with no keys, act on everything the bell shows now
+  const all: string[] = keys || (await collectNotes(c)).map(i => i.key);
+  const col = what === 'read' ? 'read_at' : 'cleared_at';
+  for (const k of all) await c.env.DB.prepare(`INSERT INTO notification_state (user_id, key, ${col}) VALUES (?, ?, ?) ON CONFLICT (user_id, key) DO UPDATE SET ${col} = excluded.${col}${what === 'clear' ? ', read_at = COALESCE(read_at, excluded.cleared_at)' : ''}`).bind(u.id, k, t).run();
+  return c.json({ ok: true, count: all.length });
+}
+app.post('/notifications/read', c => markNotes(c, 'read'));
+app.post('/notifications/clear', c => markNotes(c, 'clear'));
 
 // ═════════════════════════ integrations data ═════════════════════════
 const RANGES: Range[] = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'last_30_days', 'last_90_days', 'last_12_months', 'last_3_years', 'custom'];

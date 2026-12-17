@@ -143,7 +143,7 @@ describe('Content Studio pages', () => {
   it('the feed preview opens a post as the Instagram mock-up first, sized to the screen, without pillars', () => {
     const app = readFileSync('feed/app.html', 'utf8');
     expect(app).toContain('cur = {list:o, i:idx, raw:false}');
-    expect(app).toMatch(/\.post\{[^}]*width:min\(100%, 420px, calc\(\(100vh - 300px\) \* 4 \/ 5\)\)/);
+    expect(app).toMatch(/\.post\{[^}]*width:min\(100%, 560px, calc\(\(100vh - 330px\) \* 4 \/ 5\)\)/);   // larger when it has the room (in HQ the viewer takes the whole window), still fits the screen
     expect(app).not.toContain('tgRow("contentMap"');
     expect(app).not.toContain('l2.push(esc(x.pillar))');
     expect(readFileSync('feed/settings.html', 'utf8')).not.toContain('<h2>Content pillars</h2>');

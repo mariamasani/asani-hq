@@ -1,6 +1,6 @@
 import { audit, getSetting, now, setSetting, type Env } from './core';
 import { LISTS, campaignStage, type ListItem, type ListKey } from '../../shared/collections';
-import { budgetSummary, campaignProgress } from '../../shared/campaigns';
+import { activityProgress, campaignActivities, campaignSpend } from '../../shared/campaigns';
 
 // ── editable lists: campaign types and channels ──
 const LIST_USE: Record<ListKey, { collection: string; field: string }> = {
@@ -96,16 +96,16 @@ async function linked(env: Env, collection: string, field: string, id: string) {
 export const normaliseCampaign = (d: any) => (d && 'status' in d ? { ...d, status: campaignStage(d.status) } : d);
 
 export async function summary(env: Env, canTasks: boolean) {
-  const [{ results: cs }, { results: ts }, { results: tks }] = await Promise.all([
-    env.DB.prepare("SELECT * FROM records WHERE collection = 'campaigns' AND archived = 0").all<any>(),
-    env.DB.prepare("SELECT id, data FROM records WHERE collection = 'touchpoints' AND archived = 0").all<any>(),
-    env.DB.prepare("SELECT id, data FROM records WHERE collection = 'tasks' AND archived = 0 AND json_extract(data, '$.campaign') IS NOT NULL").all<any>(),
-  ]);
-  const touches = ts.map(out), tasks = tks.map(out);
-  return cs.map(r => {
+  const q = (col: string, linkedOnly = true) => env.DB.prepare(`SELECT * FROM records WHERE collection = ? AND archived = 0${linkedOnly ? " AND json_extract(data, '$.campaign') IS NOT NULL" : ''}`).bind(col).all<any>();
+  const [cs, ts, tks, ps, ss, cr, ex] = await Promise.all([q('campaigns', false), q('touchpoints'), q('tasks'), q('posts'), q('crm'), q('creators'), q('expenses')]);
+  const [touches, tasks, posts, sends, creators, expenses] = [ts, tks, ps, ss, cr, ex].map(x => x.results.map(out));
+  const of = (rows: any[], id: string) => rows.filter(r => r.campaign === id);
+  return cs.results.map(r => {
     const c = normaliseCampaign(out(r));
-    const tp = touches.filter(t => t.campaign === c.id), tk = tasks.filter(t => t.campaign === c.id);
-    const p = campaignProgress(tk, tp);
+    const tp = of(touches, c.id);
+    const items = campaignActivities({ campaign: c, touchpoints: tp, tasks: of(tasks, c.id), posts: of(posts, c.id), sends: of(sends, c.id), creators: of(creators, c.id), expenses: of(expenses, c.id) })
+      .filter(a => canTasks || a.collection !== 'tasks');
+    const p = activityProgress(items);
     return { ...c, _progress: p.progress, _outstanding: p.outstanding, _overdue: p.overdue, _items: p.total, _touchpoints: tp.length, _tasksVisible: canTasks };
   });
 }
@@ -128,14 +128,16 @@ export async function workspace(env: Env, id: string, see: (section: string) => 
   const [allTasks, allPosts, allSends, allCreators, allExpenses] = await Promise.all([
     extra('tasks', 'task', tasks), extra('posts', 'post', posts), extra('crm', 'send', sends), extra('creators', 'creator', creators), extra('expenses', 'expense', expenses),
   ]);
-  const progress = campaignProgress(tasks, touchpoints);
-  const budget = budgetSummary(campaign, touchpoints, allExpenses.filter(e => e.campaign === id || touchpoints.some(t => t.expense === e.id)));
-  const ids = [id, ...touchpoints.map(t => t.id), ...tasks.map(t => t.id)].slice(0, 90);
+  const all = campaignActivities({ campaign, touchpoints, tasks: allTasks, posts: allPosts, sends: allSends, creators: allCreators, expenses: allExpenses });
+  const activities = all.filter(a => see('planner') || a.collection !== 'tasks');
+  const progress = activityProgress(activities);
+  const budget = campaignSpend(campaign, all, allExpenses);
+  const ids = [id, ...touchpoints.map(t => t.id), ...activities.map(a => a.id)].slice(0, 90);
   const { results: activity } = await env.DB.prepare(`SELECT a.id, a.action, a.entity_type, a.entity_id, a.summary, a.created_at, u.name AS actor_name FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
     WHERE a.entity_id IN (${ids.map(() => '?').join(',')}) ORDER BY a.id DESC LIMIT 12`).bind(...ids).all<any>();
   const hide = (section: string, rows: any[]) => (see(section) ? rows : []);
   return {
-    campaign, touchpoints, progress, activity, budget: see('finance') ? budget : { ...budget, expenses: [] },
+    campaign, touchpoints, activities, progress, activity, budget: see('finance') ? budget : { ...budget, other: [] },
     tasks: hide('planner', allTasks), posts: allPosts, sends: allSends, creators: allCreators, launches: hide('products', launches),
     expenses: hide('finance', allExpenses), canSee: { planner: see('planner'), finance: see('finance') },
   };

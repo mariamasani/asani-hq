@@ -1,10 +1,56 @@
 // Campaigns: stages, touchpoints that link (never copy), Planner tasks, budget, results and editable lists.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CAMPAIGN_STAGES, COLLECTION_MAP, LISTS, campaignStage } from '../shared/collections';
-import { budgetSummary, campaignProgress, channelKind, duplicateTouchpoint, phaseOf, roas, stageCounts, touchDone } from '../shared/campaigns';
+import { activityProgress, budgetSummary, campaignActivities, campaignProgress, campaignSpend, channelKind, duplicateTouchpoint, groupOfChannel, phaseOf, roas, roi, stageCounts, touchDone } from '../shared/campaigns';
 import { attributeOrders, parseCodes } from '../functions/_lib/integrations';
 import type { Env } from '../functions/_lib/core';
 import { call, makeUser, startEnv } from './helpers';
+
+describe('campaign activity', () => {
+  const campaign = { id: 'c1', budget: 1000 };
+  const posts = [{ id: 'p1', title: 'Reveal', status: 'scheduled', date: '2026-05-02T09:00:00Z', image: 'https://x/a.jpg', campaign: 'c1' },
+    { id: 'p2', title: 'Recap', status: 'published', date: '2026-05-10', campaign: 'c1' }];
+  const sends = [{ id: 's1', name: 'Launch email', channel: 'email', status: 'sent', send_at: '2026-05-03', campaign: 'c1' }];
+  const creators = [{ id: 'cr1', name: 'Ada', status: 'gifted', cost: 80, campaign: 'c1' }];
+  const expenses = [{ id: 'e1', name: 'Meta ads', amount: 200, date: '2026-05-04', category: 'advertising', campaign: 'c1' },
+    { id: 'e2', name: 'Shoot', amount: 150, date: '2026-05-01', category: 'production', campaign: 'c1' }];
+  const touchpoints = [{ id: 't1', title: 'Reveal post', campaign: 'c1', post: 'p1', est_cost: 50, actual_cost: 40 },
+    { id: 't2', title: 'Pop-up', campaign: 'c1', channel: 'Events', due: '2026-05-06', status: 'planned', est_cost: 300, expense: 'e2' },
+    { id: 't3', title: 'Print', campaign: 'c1', status: 'completed', task: 'k1' }];
+  const tasks = [{ id: 'k1', title: 'Print', status: 'in progress', campaign: 'c1' }, { id: 'k2', title: 'Brief designer', status: 'completed', campaign: 'c1', due: '2026-04-30' }];
+  const items = campaignActivities({ campaign, touchpoints, tasks, posts, sends, creators, expenses });
+
+  it('pulls every linked record into one dated list, once each, scheduled posts with their pictures', () => {
+    const keys = items.map(a => a.key);
+    expect(keys).toEqual(['tasks:k2', 'posts:p1', 'crm:s1', 'expenses:e1', 'touchpoints:t2', 'posts:p2', 'creators:cr1', 'touchpoints:t3']);
+    const p1 = items.find(a => a.key === 'posts:p1')!;
+    expect(p1).toMatchObject({ group: 'social', status: 'scheduled', done: false, thumb: 'https://x/a.jpg', estimated: 50, actual: 40, touch: 't1' });
+    expect(items.find(a => a.key === 'posts:p2')!.done).toBe(true);
+    expect(items.find(a => a.key === 'crm:s1')).toMatchObject({ group: 'email', done: true });
+    expect(items.find(a => a.key === 'creators:cr1')).toMatchObject({ group: 'influencer', estimated: 80 });
+    expect(items.find(a => a.key === 'expenses:e1')).toMatchObject({ group: 'paid', actual: 200, done: true });
+    // the touchpoint's linked Finance expense is its actual cost, and that expense isn't listed twice
+    expect(items.find(a => a.key === 'touchpoints:t2')).toMatchObject({ actual: 150, expense: 'e2', group: 'other' });
+    expect(keys).not.toContain('expenses:e2');
+    // a touchpoint with a task follows the task, and the task isn't listed again
+    expect(items.find(a => a.key === 'touchpoints:t3')!.done).toBe(false);
+    expect(keys).not.toContain('tasks:k1');
+  });
+
+  it('works out progress and spend from the activities', () => {
+    const p = activityProgress(items, '2026-05-05');
+    expect(p).toMatchObject({ total: 7, done: 3, outstanding: 4 });   // expenses aren't work
+    const sp = campaignSpend(campaign, items, expenses);
+    expect(sp).toMatchObject({ allocated: 1000, actual: 40 + 150 + 200, fromFinance: 350 });
+    expect(sp.estimated).toBe(50 + 300 + 80);
+    expect(sp.remaining).toBe(1000 - 390);
+    expect(roi(800, 400)).toBe(100);
+    expect(roi(100, 0)).toBeNull();
+    expect(groupOfChannel('Paid advertising')).toBe('paid');
+    expect(groupOfChannel('Meta ads')).toBe('paid');
+    expect(groupOfChannel('Email marketing')).toBe('email');
+  });
+});
 
 describe('campaign logic', () => {
   it('reads old stages as the new ones and defaults to planning', () => {
@@ -231,6 +277,37 @@ describe('campaigns API', () => {
     expect((await call(env, '/campaigns/nope/workspace', { cookie: admin.cookie })).status).toBe(404);
   });
 
+  it('lists linked posts, sends and creators as activities, and records costs on them (in Finance when asked)', async () => {
+    const camp = await make('campaigns', { name: 'Activity costs', budget: 600 });
+    const p = await make('posts', { title: 'Scheduled reveal', status: 'scheduled', date: '2026-07-01T09:00:00.000Z', campaign: camp.id });
+    await make('crm', { name: 'Reveal email', channel: 'email', status: 'planning', campaign: camp.id });
+    let w = await get(`/campaigns/${camp.id}/workspace`);
+    expect(w.activities.map((a: any) => a.key)).toEqual([`posts:${p.id}`, expect.stringMatching(/^crm:/)]);
+    expect(w.progress.total).toBe(2);
+    const r = await (await call(env, `/campaigns/${camp.id}/activity-cost`, { method: 'PUT', cookie: admin.cookie, ...j({ collection: 'posts', id: p.id, estimated: 120, actual: 95, expense: 'new' }) })).json() as any;
+    expect(r.ok).toBe(true);
+    const exp = await get(`/records/expenses/${r.expense}`);
+    expect(exp).toMatchObject({ amount: 95, campaign: camp.id });
+    // one wrapper touchpoint holds the costs; the post itself is untouched and not copied
+    const tp = await get(`/records/touchpoints/${r.touchpoint}`);
+    expect(tp).toMatchObject({ post: p.id, est_cost: 120, expense: r.expense, campaign: camp.id });
+    expect((await get('/records/posts')).filter((x: any) => x.title === 'Scheduled reveal')).toHaveLength(1);
+    w = await get(`/campaigns/${camp.id}/workspace`);
+    expect(w.activities).toHaveLength(2);
+    expect(w.activities[0]).toMatchObject({ collection: 'posts', estimated: 120, actual: 95, expense: r.expense });
+    expect(w.budget).toMatchObject({ allocated: 600, estimated: 120, actual: 95, remaining: 505, fromFinance: 95 });
+    // saving again reuses the same touchpoint, and unlinking keeps the Finance expense
+    const again = await (await call(env, `/campaigns/${camp.id}/activity-cost`, { method: 'PUT', cookie: admin.cookie, ...j({ collection: 'posts', id: p.id, estimated: 100, actual: 60, expense: 'none' }) })).json() as any;
+    expect(again.touchpoint).toBe(r.touchpoint);
+    expect((await get(`/records/touchpoints/${r.touchpoint}`))).toMatchObject({ est_cost: 100, actual_cost: 60 });
+    expect((await get(`/records/expenses/${r.expense}`)).amount).toBe(95);
+    expect((await call(env, `/campaigns/${camp.id}/activity-cost`, { method: 'PUT', cookie: admin.cookie, ...j({ collection: 'banana', id: 'x' }) })).status).toBe(400);
+    // the results include the spend, influencer counts and post pictures
+    const res = await get(`/campaigns/${camp.id}/results`);
+    expect(res.spend.actual).toBe(60 + 95);   // the unlinked expense is still the campaign’s in Finance, so it still counts
+    expect(res.influencer).toMatchObject({ contacts: 0 });
+  });
+
   it('hides Finance lines from people who can’t see Finance', async () => {
     const camp = await make('campaigns', { name: 'Private bits', budget: 100 });
     await make('tasks', { title: 'Team task', campaign: camp.id });
@@ -242,7 +319,8 @@ describe('campaigns API', () => {
     expect(w.campaign.name).toBe('Private bits');
     expect(w.tasks.map((t: any) => t.title)).toEqual(['Team task']); // the Planner is open to everyone
     expect(w.expenses).toEqual([]);
-    expect(w.budget.expenses).toEqual([]);
+    expect(w.budget.other).toEqual([]);
+    expect(w.activities.some((a: any) => a.collection === 'expenses')).toBe(false);
     expect(w.canSee).toEqual({ planner: true, finance: false });
     // and nothing at all without Brand & Marketing
     const outsider = await makeUser(env, 'contributor');
