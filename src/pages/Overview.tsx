@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { fmtDate, money, useApi, useSession } from '../lib';
+import { api, fmtDate, money, useApi, useSession } from '../lib';
+import { Agenda, itemDay, useCalendar, type CalItem } from '../calendar';
+import { QuickCapture } from '../capture';
 import { useActions } from '../actions';
 import { quoteOfTheDay } from '../../shared/quotes';
-import { Globe, type GlobePoint } from '../globe';
-import { CountUp, LineChart, NotConnected } from '../ui';
+import { Globe, globeMode, type GlobeMode, type GlobePlace } from '../globe';
+import { CountUp, LineChart } from '../ui';
 
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
 
@@ -18,7 +20,7 @@ function Clock() {
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
-// Home: the globe of today's orders is the one visual; a few quiet cards around it
+// Home: a small globe of today's orders, today's calendar and tasks, and a few compact cards
 export default function Overview() {
   const { me, can } = useSession();
   const { version } = useActions();
@@ -32,17 +34,17 @@ export default function Overview() {
         <h1 className="title-xl">{greeting()}{me.user.name ? <>, <span className="home-name">{me.user.name.split(' ')[0]}</span></> : ''}</h1>
         {d && <p className="home-summary">{summary(d)}</p>}
       </div>
+      <QuoteCard />
     </div>
     {o.error && <div className="error">{o.error}</div>}
-    <div className="home-main">
-      {commerce ? <OrdersHero d={d} /> : <QuoteCard big />}
-      <div className="home-side">
-        {commerce && <QuoteCard />}
-        {commerce && <MonthCard d={d} />}
-        <Deadlines d={d} />
-      </div>
+    <div className={'home-main' + (commerce ? '' : ' no-globe')}>
+      {commerce && <OrdersHero d={d} />}
+      <TodayCalendar />
+      <TodayTasks d={d} reload={o.reload} />
     </div>
     <div className="home-row">
+      {commerce && <MonthCard d={d} />}
+      <Deadlines d={d} />
       <Upcoming d={d} />
       {commerce && <StockAlerts d={d} />}
     </div>
@@ -55,40 +57,73 @@ function summary(d: any) {
   return bits.length ? bits.join(' · ') : 'Nothing urgent today.';
 }
 
-// ── the hero: today's orders on the globe, with today's figures beside it ──
+const countryName = (code: string) => { try { return code ? new Intl.DisplayNames(['en-GB'], { type: 'region' }).of(code) || code : 'Unknown'; } catch { return code; } };
+
+// ── the globe: where today's orders are going, with today's figures beneath ──
 function OrdersHero({ d }: { d: any }) {
   const [tick, setTick] = useState(0);
-  useEffect(() => { const t = setInterval(() => setTick(n => n + 1), 60_000); return () => clearInterval(t); }, []);
+  const [mode, setMode] = useState<GlobeMode>(() => globeMode());
+  useEffect(() => { const t = setInterval(() => { setTick(n => n + 1); setMode(globeMode()); }, 60_000); return () => clearInterval(t); }, []);
   const g = useApi<any>('/home/globe', [tick]);
+  const [tip, setTip] = useState<{ p: GlobePlace; x: number; y: number } | null>(null);
   const today = d?.sales?.today, month = d?.sales?.month;
-  const points: GlobePoint[] = g.data?.points || [];
-  const todays = points.filter(p => p.today);
   const off = today?.connected === false;
-  const places = useMemo(() => new Set(todays.map(p => `${Math.round(p.lat)},${Math.round(p.lng)}`)).size, [g.data]);
-  const label = off ? 'Globe. Shopify isn’t connected.' : `Globe showing ${todays.length} order${todays.length === 1 ? '' : 's'} placed today and ${points.length - todays.length} earlier this week.`;
-  return <section className="card hero-globe" data-widget="orders">
-    <Globe points={off ? [] : points} label={label} />
-    <div className="hg-top"><span className="hg-eyebrow">Orders around the world</span>
-      {!off && g.data?.available && <span className="hg-live"><i />{todays.length ? `${todays.length} today${places > 1 ? ` · ${places} places` : ''}` : 'Waiting for today’s first order'}</span>}</div>
+  const places: GlobePlace[] = off ? [] : g.data?.places || [];
+  const ordersToday = places.reduce((a, p) => a + p.ordersToday, 0), countriesToday = places.filter(p => p.ordersToday).length;
+  const label = off ? 'Globe. Shopify isn’t connected.' : `Globe showing orders from ${places.length} ${places.length === 1 ? 'country' : 'countries'} this week, ${ordersToday} placed today.`;
+  return <section className={'card hero-globe ' + mode} data-widget="orders" data-mode={mode}>
+    <Globe places={places} label={label} mode={mode} onHover={(p, x, y) => setTip(p ? { p, x, y } : null)} />
+    <div className="hg-top"><span className="hg-eyebrow">Orders</span>
+      {!off && g.data?.available && <span className="hg-live">{ordersToday ? `${ordersToday} today · ${countriesToday} ${countriesToday === 1 ? 'country' : 'countries'}` : 'No orders yet today'}</span>}</div>
+    {tip && <div className={'hg-tip' + (tip.y < 90 ? ' below' : '')} style={{ left: tip.x, top: tip.y }} role="tooltip">
+      <b>{countryName(tip.p.country)}</b>
+      <span>{tip.p.ordersToday ? `${tip.p.ordersToday} order${tip.p.ordersToday === 1 ? '' : 's'} today · ${money(tip.p.revenueToday, 2)}` : 'No orders today'}</span>
+      <span className="soft">{tip.p.ordersWeek} this week · {money(tip.p.revenueWeek, 2)}</span></div>}
+    {places.length > 0 && <ul className="sr-only" aria-label="Orders by country">{places.map(p => <li key={p.country + p.lat}>{countryName(p.country)}: {p.ordersToday} today ({money(p.revenueToday, 2)}), {p.ordersWeek} this week ({money(p.revenueWeek, 2)})</li>)}</ul>}
     <div className="hg-figs">
-      {off ? <NotConnected what="Shopify">Today’s revenue and orders, and where they’re going, show here once Shopify is connected.</NotConnected> : !today ? <p className="small muted">Loading…</p> : today.error ? <div className="error">{today.error}</div> : <>
-        <div className="hg-fig hg-main"><span className="hg-label">Revenue today</span><span className="hg-value"><CountUp value={today.current.totalSales} format={n => money(n)} /></span></div>
-        <div className="hg-pair">
-          <div className="hg-fig"><span className="hg-label">Orders today</span><span className="hg-value sm"><CountUp value={today.current.orders} /></span></div>
-          {month && !month.error && <div className="hg-fig"><span className="hg-label">This month</span><span className="hg-value sm"><CountUp value={month.current.totalSales} format={n => money(n)} /></span></div>}
-        </div>
+      {off ? <p className="small hg-note">Connect Shopify to see today’s orders here.</p> : !today ? <p className="small hg-note">Loading…</p> : today.error ? <p className="small hg-note">{today.error}</p> : <>
+        <div className="hg-fig"><span className="hg-label">Revenue today</span><span className="hg-value"><CountUp value={today.current.totalSales} format={n => money(n)} /></span></div>
+        <div className="hg-fig"><span className="hg-label">Orders today</span><span className="hg-value"><CountUp value={today.current.orders} /></span></div>
+        {month && !month.error && <div className="hg-fig"><span className="hg-label">This month</span><span className="hg-value"><CountUp value={month.current.totalSales} format={n => money(n)} /></span></div>}
       </>}
-      {g.data && !g.data.available && g.data.note && <p className="tiny hg-note">{g.data.note}</p>}
-      {g.data?.available && g.data.unplaced > 0 && <p className="tiny hg-note">{g.data.unplaced} order{g.data.unplaced > 1 ? 's' : ''} this week had no address to place.</p>}
     </div>
+    {g.data && !g.data.available && g.data.note && <p className="tiny hg-foot">{g.data.note}</p>}
   </section>;
 }
 
-function QuoteCard({ big }: { big?: boolean }) {
+function QuoteCard() {
   const q = quoteOfTheDay();
-  return <section className={'card home-quote' + (big ? ' big' : '')} data-widget="quote">
-    <span className="hq-eyebrow">Today’s quote</span>
+  return <figure className="home-quote" data-widget="quote">
     <blockquote>“{q.text}”</blockquote><cite>{q.by}</cite>
+  </figure>;
+}
+
+function TodayCalendar() {
+  const { openItem, version } = useActions();
+  const cal = useCalendar('day', new Date());
+  useEffect(() => { cal.reload(); }, [version]);
+  const t = todayKey();
+  const items = (cal.data?.items || []).filter((i: CalItem) => itemDay(i.start) === t && i.collection !== 'tasks');
+  return <section className="card home-card" data-widget="calendar">
+    <div className="card-head"><h2>Today</h2><Link className="btn link sm" to="/planner/calendar">Calendar</Link></div>
+    {cal.data?.google && !cal.data.google.connected && cal.data.google.available && <a className="btn ghost sm" style={{ marginBottom: 8 }} href="/api/auth/google?consent=1">Connect Google Calendar</a>}
+    {!cal.data ? <p className="small muted">Loading…</p> : <Agenda items={items} onItem={openItem} empty="Nothing in the calendar today." />}
+  </section>;
+}
+
+function TodayTasks({ d, reload }: { d: any; reload: () => void }) {
+  const { open } = useActions();
+  const t = todayKey();
+  const done = async (x: any) => { await api(`/records/tasks/${x.id}`, { method: 'PATCH', body: { status: 'completed' } }); reload(); };
+  const list = d ? [...d.tasks.overdue, ...d.tasks.today] : [];
+  return <section className="card home-card" data-widget="tasks">
+    <div className="card-head"><h2>Today’s tasks</h2><Link className="btn link sm" to="/planner/tasks">Tasks</Link></div>
+    <QuickCapture onDone={reload} />
+    {!d ? <p className="small muted">Loading…</p> : !list.length ? <p className="small muted" style={{ margin: '8px 0 0' }}>Nothing due today.</p>
+      : <ul className="home-list home-tasks">{list.map((x: any) => <li key={x.id}>
+        <input type="checkbox" className="tick" onChange={() => done(x)} aria-label={`Mark ${x.title} done`} />
+        <button onClick={() => open('tasks', x.id)}><span className="hl-title">{x.title}</span>
+          <span className={'hl-when' + (x.due.slice(0, 10) < t ? ' late' : '')}>{x.due.slice(0, 10) < t ? `Overdue · ${fmtDate(x.due)}` : x.due.length > 10 ? new Date(x.due).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'Today'}</span></button></li>)}</ul>}
   </section>;
 }
 
@@ -101,7 +136,7 @@ function MonthCard({ d }: { d: any }) {
     {!m ? <p className="small muted">Loading…</p> : m.connected === false ? <p className="small muted" style={{ margin: 0 }}>Needs Shopify.</p> : m.error ? <div className="error">{m.error}</div> : <>
       <div className="hm-figure"><span className="hm-value num">{money(now)}</span>
         <span className={'chg ' + (delta == null ? 'none' : delta >= 0 ? 'up' : 'down')}>{delta == null ? 'No sales in the same days last month' : `${delta >= 0 ? '↑' : '↓'} ${Math.abs(delta * 100).toFixed(0)}% vs the same days last month (${money(before)})`}</span></div>
-      {m.series?.length > 1 && <LineChart labels={m.labels} series={m.series} previous={m.previous} fmt={n => money(n)} height={110} label="Revenue this month against last month" />}
+      {m.series?.length > 1 && <LineChart labels={m.labels} series={m.series} previous={m.previous} fmt={n => money(n)} height={80} label="Revenue this month against last month" />}
     </>}
   </section>;
 }
@@ -118,9 +153,9 @@ function Deadlines({ d }: { d: any }) {
   const nav = useNavigate();
   const t = todayKey();
   const rows: Row[] = !d ? [] : [
-    ...[...d.tasks.overdue, ...d.tasks.today, ...d.tasks.upcoming].map((x: any) => ({ key: 't' + x.id, title: x.title, date: x.due.slice(0, 10), go: () => open('tasks', x.id) })),
+    ...d.tasks.upcoming.map((x: any) => ({ key: 't' + x.id, title: x.title, date: x.due.slice(0, 10), go: () => open('tasks', x.id) })),
     ...(d.projectDates || []).map((x: any, i: number) => ({ key: 'p' + i + x.id, title: x.title, date: x.date, go: () => nav('/planner/projects') })),
-  ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 6).map(x => ({ ...x, late: x.date < t, when: x.date < t ? `Overdue · ${fmtDate(x.date)}` : x.date === t ? 'Today' : fmtDate(x.date) }));
+  ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5).map(x => ({ ...x, late: x.date < t, when: x.date < t ? `Overdue · ${fmtDate(x.date)}` : x.date === t ? 'Today' : fmtDate(x.date) }));
   return <section className="card home-card" data-widget="deadlines">
     <div className="card-head"><h2>Upcoming deadlines</h2><Link className="btn link sm" to="/planner/tasks">Tasks</Link></div>
     {!d ? <p className="small muted">Loading…</p> : <Rows rows={rows} empty="Nothing due in the next two weeks." />}

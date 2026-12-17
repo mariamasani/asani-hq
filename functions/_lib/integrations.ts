@@ -288,39 +288,53 @@ export async function latestOrders(env: Env, force = false) {
 }
 
 // ═══ where orders come from, for the Home globe ═══
-// Real orders only: the shipping (or billing) address Shopify stores on each order from the last 7 days. Coordinates are
-// rounded to about 10 km and nothing else about the address or customer leaves the server. An order with a country but no
-// coordinates is placed at the country's centre; one with no address at all (e.g. a POS sale) is counted but not placed.
-export type OrderPoint = { lat: number; lng: number; at: string; today: boolean; precise: boolean };
+// Real orders only, from the last 7 days, grouped by country: how many orders and how much revenue, today and this week.
+// Each country's marker sits at the average of its orders' shipping (or billing) coordinates, rounded to about 10 km,
+// or at the country's centre when Shopify only gives a country. Orders with no address at all (e.g. a shop sale) are
+// counted apart. Nothing about a customer or a street address leaves the server.
+export type OrderPlace = { country: string; lat: number; lng: number; ordersToday: number; revenueToday: number; ordersWeek: number; revenueWeek: number; lastAt: string };
 export async function orderLocations(env: Env, force = false) {
   if (!shopifyConfigured(env)) return notConnected('Shopify');
-  return cached(env, 'shopify:globe', 60, async () => {
+  return cached(env, 'shopify:globe2', 60, async () => {
     const n = ukParts(), today = ukMidnight(n.y, n.m, n.d), since = ukMidnight(n.y, n.m, n.d - 6);
     const addr = 'latitude longitude countryCodeV2';
     const q = `query($q: String!, $after: String) { orders(first: 100, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
-      pageInfo { hasNextPage endCursor } nodes { id createdAt cancelledAt test shippingAddress { ${addr} } billingAddress { ${addr} } } } }`;
-    const points: OrderPoint[] = [];
-    let unplaced = 0, after: string | null = null, pages = 0;
+      pageInfo { hasNextPage endCursor } nodes { id createdAt cancelledAt test currentTotalPriceSet { shopMoney { amount currencyCode } }
+      shippingAddress { ${addr} } billingAddress { ${addr} } } } }`;
+    const acc: Record<string, OrderPlace & { sLat: number; sLng: number; nPrecise: number }> = {};
+    let unplaced = 0, currency = 'GBP', after: string | null = null, pages = 0;
+    const r2 = (x: number) => Math.round(x * 100) / 100;
     try {
       do {
         const d: any = await shopifyGql(env, q, { q: `created_at:>='${since.toISOString()}'`, after });
         for (const o of d.orders.nodes) {
           if (o.test || o.cancelledAt) continue;
+          const total = +(o.currentTotalPriceSet?.shopMoney?.amount ?? 0); currency = o.currentTotalPriceSet?.shopMoney?.currencyCode || currency;
           const a = [o.shippingAddress, o.billingAddress].find((x: any) => x && (x.latitude != null || x.countryCodeV2));
+          const code = a?.countryCodeV2 ? String(a.countryCodeV2).toUpperCase() : null;
           const precise = a?.latitude != null && a?.longitude != null;
-          const c = !precise && a?.countryCodeV2 ? COUNTRY_CENTRES[String(a.countryCodeV2).toUpperCase()] : null;
-          if (!precise && !c) { unplaced++; continue; }
-          const lat = precise ? +a.latitude : c![0], lng = precise ? +a.longitude : c![1];
-          points.push({ lat: Math.round(lat * 10) / 10, lng: Math.round(lng * 10) / 10, at: o.createdAt, today: new Date(o.createdAt) >= today, precise });
+          const centre = code ? COUNTRY_CENTRES[code] : null;
+          if (!precise && !centre) { unplaced++; continue; }
+          const key = code || `${Math.round(+a.latitude)},${Math.round(+a.longitude)}`;
+          const p = acc[key] ||= { country: code || '', lat: 0, lng: 0, ordersToday: 0, revenueToday: 0, ordersWeek: 0, revenueWeek: 0, lastAt: o.createdAt, sLat: 0, sLng: 0, nPrecise: 0 };
+          if (precise) { p.sLat += +a.latitude; p.sLng += +a.longitude; p.nPrecise++; }
+          p.ordersWeek++; p.revenueWeek += total;
+          if (new Date(o.createdAt) >= today) { p.ordersToday++; p.revenueToday += total; }
+          if (o.createdAt > p.lastAt) p.lastAt = o.createdAt;
         }
         after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
       } while (after && ++pages < 5);
     } catch (e: any) {
-      // the token may not be allowed to read addresses (Shopify's protected customer data): say so, and show no places
-      return { connected: true, available: false, points: [], unplaced: 0,
+      // the token may not be allowed to read addresses (Shopify's protected customer data): say so, and place nothing
+      return { connected: true, available: false, places: [], unplaced: 0,
         note: /access|denied|protected|scope|permission/i.test(e.message) ? 'Shopify didn’t share order addresses with Aṣani HQ, so orders can’t be placed on the globe. Allow the app to read customer addresses (protected customer data) in Shopify.' : 'Order locations couldn’t be loaded: ' + e.message };
     }
-    return { connected: true, available: true, points, unplaced, checkedAt: new Date().toISOString() };
+    const places: OrderPlace[] = Object.values(acc).map(({ sLat, sLng, nPrecise, ...p }) => {
+      const c = p.country ? COUNTRY_CENTRES[p.country] : null;
+      const lat = nPrecise ? sLat / nPrecise : c![0], lng = nPrecise ? sLng / nPrecise : c![1];
+      return { ...p, lat: Math.round(lat * 10) / 10, lng: Math.round(lng * 10) / 10, revenueToday: r2(p.revenueToday), revenueWeek: r2(p.revenueWeek) };
+    }).sort((x, y) => y.ordersWeek - x.ordersWeek);
+    return { connected: true, available: true, currency, places, unplaced, checkedAt: new Date().toISOString() };
   }, force);
 }
 

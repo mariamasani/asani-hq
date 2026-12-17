@@ -1,102 +1,127 @@
 import { useEffect, useRef } from 'react';
 import { LAND_DOTS } from '../shared/globe-data';
 
-// The Home globe: a slowly turning blush-pink globe drawn on a canvas. Each real Shopify order from today pulses softly
-// where it was sent; orders from earlier this week rest as small cherry dots. With no orders, it simply turns and breathes.
-export type GlobePoint = { lat: number; lng: number; at: string; today: boolean };
+// The Home globe, drawn on a canvas: a softly lit sphere that turns slowly, pearl and blush by day and midnight blue at
+// night (with faint stars and glowing continents). Pink markers show where real Shopify orders went; today's pulse gently.
+// Hovering a marker shows the country, its orders and revenue.
+export type GlobePlace = { country: string; lat: number; lng: number; ordersToday: number; revenueToday: number; ordersWeek: number; revenueWeek: number };
+export type GlobeMode = 'day' | 'night';
+export const globeMode = (d = new Date()): GlobeMode => { const h = d.getHours(); return h >= 7 && h < 19 ? 'day' : 'night'; };
 
 const RAD = Math.PI / 180;
-const TILT = -16 * RAD;          // a little of the northern hemisphere towards us
-const SPIN = 2.4 * RAD;          // degrees a second: one turn every two and a half minutes
-const PULSE = 3600;              // ms per ping
+const TILT = -18 * RAD;
+const SPIN = 2 * RAD;            // degrees a second: a full turn every three minutes
+const PULSE = 4200;
+const LIGHT = (() => { const v = [-0.55, 0.5, 0.67]; const l = Math.hypot(...v); return v.map(x => x / l); })();   // upper left, in front
 const land = (() => { const out: { la: number; lo: number }[] = []; for (let i = 0; i < LAND_DOTS.length; i += 2) out.push({ la: LAND_DOTS[i] / 10 * RAD, lo: LAND_DOTS[i + 1] / 10 * RAD }); return out; })();
+// a fixed scatter of stars for the night sky (decoration, not data)
+const stars = (() => { let s = 7; const r = () => (s = (s * 16807) % 2147483647) / 2147483647; return Array.from({ length: 90 }, () => ({ x: r(), y: r(), size: 0.4 + r() * 0.9, tw: r() * Math.PI * 2 })); })();
 const reduced = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-export function Globe({ points, label }: { points: GlobePoint[]; label: string }) {
+const THEME = {
+  day: { bg: ['#FFFDFC', '#FBF3F4'], sphere: ['#FFFFFF', '#F8EBEE', '#EBCBD5', '#D9A9B9'], land: [150, 92, 112], landLo: 0.14, landHi: 0.62, rim: 'rgba(255,255,255,0.85)', halo: 'rgba(232, 178, 196, 0.28)', haloOut: 'rgba(232, 178, 196, 0)', ping: [201, 63, 104] },
+  night: { bg: ['#0E1530', '#18224A'], sphere: ['#2A3A6E', '#1A2652', '#111A3D', '#0A1130'], land: [255, 222, 206], landLo: 0.26, landHi: 0.95, rim: 'rgba(150, 170, 255, 0.35)', halo: 'rgba(110, 130, 230, 0.22)', haloOut: 'rgba(110, 130, 230, 0)', ping: [255, 140, 176] },
+};
+
+export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; label: string; mode: GlobeMode; onHover?: (p: GlobePlace | null, x: number, y: number) => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const pts = useRef(points);
-  const born = useRef(new Map<string, number>());   // when each order first appeared here, so a new one arrives with a brighter burst
-  useEffect(() => {
-    const now = performance.now(), first = born.current.size === 0;
-    for (const p of points) { const k = `${p.at}|${p.lat}|${p.lng}`; if (!born.current.has(k)) born.current.set(k, first ? -1 : now); }
-    pts.current = points;
-  }, [points]);
+  const data = useRef(places); data.current = places;
+  const theme = useRef(mode); theme.current = mode;
+  const shown = useRef<{ p: GlobePlace; x: number; y: number }[]>([]);
+  const hovering = useRef(false);
+  const hoverCb = useRef(onHover); hoverCb.current = onHover;
+  const redraw = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const cv = ref.current; if (!cv) return;
     const ctx = cv.getContext('2d'); if (!ctx) return;
-    let raf = 0, w = 0, h = 0, dpr = 1;
+    let raf = 0, w = 0, h = 0, dpr = 1, rot = -20 * RAD, last = performance.now();
+    const still = reduced();
     const size = () => { const r = cv.getBoundingClientRect(); dpr = Math.min(2, window.devicePixelRatio || 1); w = r.width; h = r.height; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); };
     size();
     const ro = new ResizeObserver(() => { size(); if (still) draw(performance.now()); }); ro.observe(cv);
-    const still = reduced();
-    const start = performance.now();
-    // start with the UK a little left of centre, turning east
-    const lng0 = -25 * RAD;
 
     const draw = (t: number) => {
-      const el = (t - start) / 1000;
-      const rot = lng0 + (still ? 0 : el * SPIN);
+      const T = THEME[theme.current];
+      const dt = Math.min(100, t - last); last = t;
+      if (!still && !hovering.current) rot += SPIN * dt / 1000;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-      const R = Math.min(w, h) * 0.335, cx = w * 0.57, cy = h * 0.45;
-      const breathe = still ? 0 : Math.sin(el * 0.8) * 0.5 + 0.5;
+      // the card's own background, so day and night each have their own sky
+      const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, T.bg[0]); bg.addColorStop(1, T.bg[1]);
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+      if (theme.current === 'night') for (const s of stars) {
+        const a = 0.25 + 0.35 * (still ? 0.5 : 0.5 + 0.5 * Math.sin(t / 1400 + s.tw));
+        ctx.fillStyle = `rgba(235, 238, 255, ${a})`; ctx.fillRect(s.x * w, s.y * h * 0.75, s.size, s.size);
+      }
+      const R = Math.min(w, h) * 0.3, cx = w / 2, cy = h * 0.4;
 
-      // a soft halo around the globe
-      const halo = ctx.createRadialGradient(cx, cy, R * 0.9, cx, cy, R * 1.55);
-      halo.addColorStop(0, `rgba(240, 170, 190, ${0.32 + breathe * 0.08})`); halo.addColorStop(1, 'rgba(240, 170, 190, 0)');
-      ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(cx, cy, R * 1.55, 0, Math.PI * 2); ctx.fill();
+      const halo = ctx.createRadialGradient(cx, cy, R * 0.95, cx, cy, R * 1.35);
+      halo.addColorStop(0, T.halo); halo.addColorStop(1, T.haloOut);
+      ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(cx, cy, R * 1.35, 0, Math.PI * 2); ctx.fill();
 
-      // the sphere: pearl light top left, blush, a deeper rose at the edge
-      const body = ctx.createRadialGradient(cx - R * 0.38, cy - R * 0.42, R * 0.08, cx, cy, R);
-      body.addColorStop(0, '#FFFFFF'); body.addColorStop(0.35, '#FBE6EC'); body.addColorStop(0.8, '#F1C3D0'); body.addColorStop(1, '#E6A3B7');
+      // the sphere, lit from the upper left
+      const body = ctx.createRadialGradient(cx - R * 0.42, cy - R * 0.45, R * 0.05, cx, cy, R * 1.02);
+      body.addColorStop(0, T.sphere[0]); body.addColorStop(0.4, T.sphere[1]); body.addColorStop(0.82, T.sphere[2]); body.addColorStop(1, T.sphere[3]);
       ctx.fillStyle = body; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
 
-      // land, as a fine dot matrix that fades towards the edge
       const sinT = Math.sin(TILT), cosT = Math.cos(TILT);
       const project = (la: number, lo: number) => {
         const d = lo - rot, cl = Math.cos(la);
-        const z = cosT * cl * Math.cos(d) - sinT * Math.sin(la);   // towards us
-        const x = cl * Math.sin(d), y = sinT * cl * Math.cos(d) + cosT * Math.sin(la);
-        return { x: cx + x * R, y: cy - y * R, z };
+        const x = cl * Math.sin(d), y = sinT * cl * Math.cos(d) + cosT * Math.sin(la), z = cosT * cl * Math.cos(d) - sinT * Math.sin(la);
+        return { x, y, z, sx: cx + x * R, sy: cy - y * R };
       };
+      // continents: fine dots, shaded by the light (by day) or glowing softly (by night)
+      const [lr, lg, lb] = T.land, night = theme.current === 'night';
       for (const p of land) {
-        const q = project(p.la, p.lo); if (q.z <= 0.02) continue;
-        ctx.fillStyle = `rgba(176, 72, 108, ${0.16 + q.z * 0.5})`;
-        const s = 0.7 + q.z * 0.85;
-        ctx.beginPath(); ctx.arc(q.x, q.y, s, 0, Math.PI * 2); ctx.fill();
+        const q = project(p.la, p.lo); if (q.z <= 0) continue;
+        const lit = Math.max(0, q.x * LIGHT[0] + q.y * LIGHT[1] + q.z * LIGHT[2]);
+        const a = night ? T.landLo + (T.landHi - T.landLo) * Math.pow(q.z, 0.8) : T.landLo + (T.landHi - T.landLo) * (0.35 + 0.65 * lit) * Math.min(1, q.z * 2.2);
+        ctx.fillStyle = `rgba(${lr}, ${lg}, ${lb}, ${a})`;
+        const s = (night ? 1.05 : 1.15) * (0.55 + 0.45 * q.z);
+        ctx.fillRect(q.sx - s / 2, q.sy - s / 2, s, s);
       }
+      // a soft shadow on the far side, and a fine rim of light
+      const shade = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.6, cx, cy, R);
+      shade.addColorStop(0, night ? 'rgba(4, 8, 24, 0)' : 'rgba(120, 60, 80, 0)'); shade.addColorStop(1, night ? 'rgba(4, 8, 24, 0.45)' : 'rgba(120, 60, 80, 0.10)');
+      ctx.fillStyle = shade; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = T.rim; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2); ctx.stroke();
 
-      // a slow sheen that sweeps across, so the idle globe still feels alive
-      if (!still) {
-        const sx = cx + Math.sin(el * 0.35) * R * 0.9;
-        const sheen = ctx.createRadialGradient(sx, cy - R * 0.3, 0, sx, cy - R * 0.3, R * 0.9);
-        sheen.addColorStop(0, 'rgba(255,255,255,0.22)'); sheen.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip(); ctx.fillStyle = sheen; ctx.fillRect(cx - R, cy - R, R * 2, R * 2); ctx.restore();
-      }
-      // a fine rim
-      ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2); ctx.stroke();
-
-      // orders: today's pulse, earlier ones rest as small dots
-      const list = pts.current;
-      list.forEach((p, i) => {
-        const q = project(p.lat * RAD, p.lng * RAD); if (q.z <= 0.05) return;
-        const fade = Math.min(1, q.z * 1.6);
-        if (!p.today) { ctx.fillStyle = `rgba(190, 40, 86, ${0.45 * fade})`; ctx.beginPath(); ctx.arc(q.x, q.y, 1.8, 0, Math.PI * 2); ctx.fill(); return; }
-        const b = born.current.get(`${p.at}|${p.lat}|${p.lng}`) ?? -1;
-        const fresh = b > 0 && t - b < 8000;
-        const phase = still ? 0.35 : (((t + i * 997) % PULSE) / PULSE);
-        const ring = (fresh ? 26 : 16) * phase;
-        ctx.strokeStyle = `rgba(214, 69, 111, ${(1 - phase) * 0.75 * fade})`; ctx.lineWidth = fresh ? 1.8 : 1.3;
-        ctx.beginPath(); ctx.arc(q.x, q.y, 2 + ring, 0, Math.PI * 2); ctx.stroke();
-        ctx.save(); ctx.shadowColor = 'rgba(214, 69, 111, 0.9)'; ctx.shadowBlur = fresh ? 16 : 10;
-        ctx.fillStyle = `rgba(206, 46, 94, ${0.95 * fade})`; ctx.beginPath(); ctx.arc(q.x, q.y, fresh ? 3.4 : 2.6, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      // orders: a marker per country; today's pulse
+      const [pr, pg, pb] = T.ping;
+      const vis: typeof shown.current = [];
+      data.current.forEach((p, i) => {
+        const q = project(p.lat * RAD, p.lng * RAD); if (q.z <= 0.08) return;
+        vis.push({ p, x: q.sx, y: q.sy });
+        const fade = Math.min(1, q.z * 1.8);
+        if (p.ordersToday) {
+          const ph = still ? 0.4 : ((t + i * 1300) % PULSE) / PULSE;
+          ctx.strokeStyle = `rgba(${pr}, ${pg}, ${pb}, ${(1 - ph) * 0.55 * fade})`; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(q.sx, q.sy, 2.5 + ph * 12, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.save(); ctx.shadowColor = `rgba(${pr}, ${pg}, ${pb}, 0.8)`; ctx.shadowBlur = p.ordersToday ? 8 : 4;
+        ctx.fillStyle = `rgba(${pr}, ${pg}, ${pb}, ${(p.ordersToday ? 0.95 : 0.55) * fade})`;
+        ctx.beginPath(); ctx.arc(q.sx, q.sy, p.ordersToday ? 2.6 : 1.8, 0, Math.PI * 2); ctx.fill(); ctx.restore();
       });
+      shown.current = vis;
       if (!still) raf = requestAnimationFrame(draw);
     };
+    const move = (e: PointerEvent) => {
+      const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      let best: { p: GlobePlace; x: number; y: number } | null = null, bd = 14;
+      for (const m of shown.current) { const d = Math.hypot(m.x - x, m.y - y); if (d < bd) { bd = d; best = m; } }
+      hovering.current = !!best;
+      cv.style.cursor = best ? 'pointer' : '';
+      hoverCb.current?.(best?.p || null, best?.x || 0, best?.y || 0);
+      if (still) draw(performance.now());
+    };
+    const leave = () => { hovering.current = false; hoverCb.current?.(null, 0, 0); };
+    cv.addEventListener('pointermove', move); cv.addEventListener('pointerleave', leave);
+    redraw.current = still ? () => draw(performance.now()) : null;
     if (still) draw(performance.now()); else raf = requestAnimationFrame(draw);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerleave', leave); };
   }, []);
+  // with motion off nothing redraws by itself, so redraw when the data or day/night changes
+  useEffect(() => { redraw.current?.(); }, [mode, places]);
 
   return <canvas ref={ref} className="globe-canvas" role="img" aria-label={label} />;
 }

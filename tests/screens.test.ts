@@ -1283,33 +1283,62 @@ describe('Commerce with Shopify connected', () => {
     await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
-  it('Home: the globe places today’s real orders, with today’s figures, the quote, this month and the supporting cards', async () => {
+  it('Home: a third-width globe of real orders with hover details, today’s calendar and tasks, and compact cards', async () => {
     for (const o of state.orders) if (!o.ship) o.ship = { lat: 51.5, lng: -0.1, country: 'GB' };
     state.orders.push({ id: 'gid://shopify/Order/2010', name: '#2010', createdAt: new Date(Date.now() - 60000).toISOString(), total: 52, customer: 'Noa', lines: [{ title: 'Glow body oil', qty: 1, price: 52, productId: P(2) }], ship: { country: 'US' } });
     await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
     await visit('/', '.hero-globe .hg-value');
-    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['orders', 'quote', 'month', 'deadlines', 'upcoming', 'stock']);
+    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['quote', 'orders', 'calendar', 'tasks', 'month', 'deadlines', 'upcoming', 'stock']);
     const hero = await page.locator('.hero-globe').boundingBox(), main = await page.locator('.home-main').boundingBox();
     expect(Math.abs(hero!.width - hero!.height)).toBeLessThan(2);                     // square
-    expect(hero!.width / main!.width).toBeGreaterThan(0.45); expect(hero!.width / main!.width).toBeLessThan(0.55);   // half the width
-    expect(await page.textContent('.hero-globe')).toContain('Revenue today');
-    expect(await page.textContent('.hero-globe')).toContain('Orders today');
-    expect(await page.textContent('.hero-globe')).toContain('This month');
+    expect(hero!.width / main!.width).toBeGreaterThan(0.28); expect(hero!.width / main!.width).toBeLessThan(0.36);   // a third of the width
+    for (const l of ['Revenue today', 'Orders today', 'This month']) expect(await page.textContent('.hero-globe .hg-figs')).toContain(l);
+    expect(['day', 'night']).toContain(await page.getAttribute('.hero-globe', 'data-mode'));
     await page.waitForSelector('.hg-live');
-    const label = await page.getAttribute('.globe-canvas', 'aria-label');
-    const today = state.orders.filter(o => new Date(o.createdAt).toDateString() === new Date().toDateString() && !o.test && !o.cancelled).length;
-    expect(label).toMatch(new RegExp(`showing ${today} orders? placed today`));
-    // the canvas really draws: pink pixels at the centre
-    const px = await page.$eval('.globe-canvas', (c: any) => { const x = c.getContext('2d').getImageData(c.width * 0.57, c.height * 0.45, 1, 1).data; return [x[0], x[1], x[2], x[3]]; });
-    expect(px[3]).toBeGreaterThan(200); expect(px[0]).toBeGreaterThan(px[2] - 5);
+    // hover a marker: the country, its orders and revenue
+    const gb = await page.$eval('.hero-globe ul.sr-only', u => u.textContent);
+    expect(gb).toContain('United Kingdom'); expect(gb).toContain('United States');
+    // with motion reduced the globe holds still, so the UK marker's place can be worked out the way the globe draws it
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload(); await page.waitForSelector('.hg-live');
+    const box = (await page.locator('.globe-canvas').boundingBox())!;
+    const RAD = Math.PI / 180, rot = -20 * RAD, tilt = -18 * RAD, la = 51.5 * RAD, lo = -0.1 * RAD;
+    const R = Math.min(box.width, box.height) * 0.3, cx = box.x + box.width / 2, cy = box.y + box.height * 0.4;
+    const d = lo - rot, x = Math.cos(la) * Math.sin(d), y = Math.sin(tilt) * Math.cos(la) * Math.cos(d) + Math.cos(tilt) * Math.sin(la);
+    await page.mouse.move(cx + x * R, cy - y * R);
+    await page.waitForSelector('.hg-tip');
+    const tip = await page.textContent('.hg-tip');
+    expect(tip).toContain('United Kingdom');
+    expect(tip).toMatch(/\d+ orders? today · £[\d,.]+/);
+    expect(tip).toMatch(/\d+ this week · £/);
+    await page.screenshot({ path: `${shots}/home-globe-hover.png` });
+    await page.mouse.move(0, 0);
+    await page.emulateMedia({ reducedMotion: null });
     const { quoteOfTheDay } = await import('../shared/quotes');
     expect(await page.textContent('.home-quote blockquote')).toContain(quoteOfTheDay().text);
     expect(await page.textContent('[data-widget=month]')).toMatch(/vs the same days last month|No sales in the same days last month/);
+    expect(await page.textContent('[data-widget=calendar] h2')).toBe('Today');
+    expect(await page.textContent('[data-widget=tasks] h2')).toBe('Today’s tasks');
     expect(await page.$('.quick-row')).toBeNull();
-    expect(await page.$('button:has-text("Customise")')).toBeNull();
     await page.screenshot({ path: `${shots}/home-globe.png` });
+    // and at night: midnight blue, in a second tab with the clock set to 10pm
+    const night = await page.context().newPage();
+    const ten = new Date(); ten.setHours(22, 0, 0, 0);
+    await night.clock.setFixedTime(ten);
+    await night.goto(base + '/'); await night.waitForSelector('.hero-globe[data-mode=night] .hg-value');
+    await night.waitForTimeout(400);
+    await night.screenshot({ path: `${shots}/home-globe-night.png` });
+    await night.close();
+    const day = await page.context().newPage();
+    const noon = new Date(); noon.setHours(12, 0, 0, 0);
+    await day.clock.setFixedTime(noon);
+    await day.goto(base + '/'); await day.waitForSelector('.hero-globe[data-mode=day] .hg-value');
+    await day.waitForTimeout(400);
+    await day.screenshot({ path: `${shots}/home-globe-day.png` });
+    await day.close();
     expect(errors).toEqual([]);
   });
+
   it('Campaign results: store revenue for the dates, tracked revenue apart from it, and Meta Ads linked from the card', async () => {
     const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
     state.orders.push({ id: 'gid://shopify/Order/2005', name: '#2005', createdAt: ago(30), total: 45, customer: 'Eve', lines: [{ title: 'Glow body oil', qty: 1, price: 45, productId: P(2) }],

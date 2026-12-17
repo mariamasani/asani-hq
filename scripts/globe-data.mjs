@@ -9,7 +9,7 @@ const land = feature(JSON.parse(readFileSync('node_modules/world-atlas/land-110m
 const countries = feature(JSON.parse(readFileSync('node_modules/world-atlas/countries-110m.json', 'utf8')), 'countries').features;
 
 // evenly spread points over the sphere, kept where there's land
-const N = 12000, dots = [], golden = Math.PI * (3 - Math.sqrt(5));
+const N = 36000, dots = [], golden = Math.PI * (3 - Math.sqrt(5));
 for (let i = 0; i < N; i++) {
   const y = 1 - (i / (N - 1)) * 2, lat = Math.asin(y) * 180 / Math.PI, lng = ((i * golden * 180 / Math.PI) % 360 + 540) % 360 - 180;
   if (lat < -60) continue;   // leave Antarctica out

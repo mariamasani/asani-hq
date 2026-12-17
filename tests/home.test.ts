@@ -21,6 +21,14 @@ describe('quote of the day', () => {
   });
 });
 
+describe('globe day and night', () => {
+  it('is pearl and blush by day and midnight blue at night, by the local hour', async () => {
+    const { globeMode } = await import('../src/globe');
+    const at = (h: number) => { const d = new Date(2026, 11, 17, h, 30); return globeMode(d); };
+    expect([at(6), at(7), at(12), at(18), at(19), at(23)]).toEqual(['night', 'day', 'day', 'day', 'night', 'night']);
+  });
+});
+
 describe('globe data', () => {
   it('has land dots and country centres from Natural Earth', () => {
     expect(LAND_DOTS.length / 2).toBeGreaterThan(2000);
@@ -44,7 +52,7 @@ describe('Home with Shopify', () => {
       { id: 'gid://shopify/Order/2', name: '#2', createdAt: ago(0.1), total: 45, lines: line, ship: { country: 'FR' } },   // country only
       { id: 'gid://shopify/Order/3', name: '#3', createdAt: ago(0.05), total: 12, lines: line },                              // no address: counted, not placed
       { id: 'gid://shopify/Order/4', name: '#4', createdAt: ago(0.05), total: 99, lines: line, test: true, ship: { lat: 1, lng: 1 } },   // test orders never show
-      { id: 'gid://shopify/Order/5', name: '#5', createdAt: ago(24 * 4), total: 60, lines: line, ship: { lat: 40.7128, lng: -74.006 } },
+      { id: 'gid://shopify/Order/5', name: '#5', createdAt: ago(24 * 4), total: 60, lines: line, ship: { lat: 40.7128, lng: -74.006, country: 'US' } },
       { id: 'gid://shopify/Order/6', name: '#6', createdAt: ago(24 * 10), total: 60, lines: line, ship: { lat: 35.6, lng: 139.7 } },  // older than a week
     ];
     shop = mockShopify(state as any);
@@ -52,31 +60,28 @@ describe('Home with Shopify', () => {
   });
   afterAll(async () => { shop.restore(); await dispose(); });
 
-  it('places this week’s real orders: coordinates rounded, a country’s centre when that’s all there is, nothing invented', async () => {
+  it('groups this week’s real orders by country with their counts and revenue; coordinates rounded, nothing invented', async () => {
     const r = await (await call(env, '/home/globe', { cookie: admin.cookie })).json() as any;
-    expect(r).toMatchObject({ connected: true, available: true, unplaced: 1 });
-    expect(r.points).toHaveLength(3);
-    const byLat = Object.fromEntries(r.points.map((p: any) => [p.lat, p]));
-    expect(byLat[51.5]).toMatchObject({ lng: -0.1, precise: true });
-    expect(byLat[46.6]).toMatchObject({ lng: 2.4, precise: false });
-    expect(byLat[40.7]).toMatchObject({ lng: -74, precise: true });
-    // today's orders are the ones that pulse (the New York order is from four days ago, unless today began less than 15 minutes ago)
-    expect(byLat[40.7].today).toBe(false);
+    expect(r).toMatchObject({ connected: true, available: true, unplaced: 1, currency: 'GBP' });
+    const by = Object.fromEntries(r.places.map((p: any) => [p.country, p]));
+    expect(Object.keys(by).sort()).toEqual(['FR', 'GB', 'US']);
+    expect(by.GB).toMatchObject({ lat: 51.5, lng: -0.1, ordersToday: 1, revenueToday: 30, ordersWeek: 1, revenueWeek: 30 });
+    expect(by.FR).toMatchObject({ lat: 46.6, lng: 2.4, ordersToday: 1, revenueToday: 45 });   // only a country: placed at its centre
+    expect(by.US).toMatchObject({ lat: 40.7, lng: -74, ordersToday: 0, revenueToday: 0, ordersWeek: 1, revenueWeek: 60 });
     // nothing about the customer or address leaves the server
     expect(JSON.stringify(r)).not.toMatch(/Ada|London|street|address1/i);
-    for (const p of r.points) expect(Object.keys(p).sort()).toEqual(['at', 'lat', 'lng', 'precise', 'today']);
-    // only people who can see Commerce
+    for (const p of r.places) expect(Object.keys(p).sort()).toEqual(['country', 'lastAt', 'lat', 'lng', 'ordersToday', 'ordersWeek', 'revenueToday', 'revenueWeek']);
     expect((await call(env, '/home/globe', { cookie: viewer.cookie })).status).toBe(403);
   });
 
   it('says plainly when Shopify won’t share addresses, and places nothing', async () => {
     state.addressError = 'Access denied for shippingAddress field. Required access: protected customer data.';
-    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:globe'").run();   // the last answer is kept for a minute
+    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:globe2'").run();   // the last answer is kept for a minute
     const r = await (await call(env, '/home/globe', { cookie: admin.cookie })).json() as any;
-    expect(r).toMatchObject({ connected: true, available: false, points: [] });
+    expect(r).toMatchObject({ connected: true, available: false, places: [] });
     expect(r.note).toMatch(/protected customer data/);
     delete state.addressError;
-    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:globe'").run();
+    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:globe2'").run();
   });
 
   it('the overview carries today’s and this month’s figures, stock, launches, campaigns and deadlines; no week figure', async () => {

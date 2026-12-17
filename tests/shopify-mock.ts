@@ -41,7 +41,7 @@ export function mockShopify(state: { orders: MockOrder[]; products: MockProduct[
       const m = String(body.variables?.q || '').match(/created_at:>='([^']+)'/);
       const addr = (o: MockOrder) => o.ship ? { latitude: o.ship.lat ?? null, longitude: o.ship.lng ?? null, countryCodeV2: o.ship.country ?? null } : null;
       return reply({ orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: newest.filter(o => !m || o.createdAt >= m[1])
-        .map(o => ({ id: o.id, createdAt: o.createdAt, cancelledAt: o.cancelled ? o.createdAt : null, test: !!o.test, shippingAddress: addr(o), billingAddress: null })) } });
+        .map(o => ({ id: o.id, createdAt: o.createdAt, cancelledAt: o.cancelled ? o.createdAt : null, test: !!o.test, currentTotalPriceSet: { shopMoney: { amount: String(o.total), currencyCode: 'GBP' } }, shippingAddress: addr(o), billingAddress: null })) } });
     }
     if (/orders\(first: (50|250)/.test(q)) {
       const m = String(body.variables?.q || '').match(/created_at:>='([^']+)' AND created_at:<'([^']+)'/);
