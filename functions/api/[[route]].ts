@@ -891,6 +891,15 @@ async function notifyAssignee(c: any, def: any, id: string, before: any, after: 
   }
 }
 
+// a file field that limits its types (expense receipts: PDF, JPG, PNG) refuses any other upload
+async function checkFiles(env: Env, collection: string, data: Record<string, any>) {
+  for (const f of COLLECTION_MAP[collection].fields.filter(f => f.type === 'file' && f.accept && data[f.key])) {
+    const row = await env.DB.prepare('SELECT mime FROM files WHERE id = ?').bind(String(data[f.key])).first<{ mime: string }>();
+    if (!row) return 'That file wasn’t found. Upload it again.';
+    if (!f.accept!.split(',').includes(row.mime)) return `${f.label} must be a PDF, JPG or PNG.`;
+  }
+  return null;
+}
 app.post('/records/:collection', async c => {
   const u = c.get('user');
   const def = COLLECTION_MAP[c.req.param('collection')];
@@ -898,6 +907,7 @@ app.post('/records/:collection', async c => {
   if (!may(c, def.section, 'create')) return forbid(c);
   const data = placePost(def.key, stampPublished(def.key, null, cleanData(def.key, await c.req.json<any>())));
   for (const f of def.fields.filter(f => f.required)) if (data[f.key] == null) return c.json({ error: `Add ${f.label.toLowerCase()}.` }, 400);
+  const badFile = await checkFiles(c.env, def.key, data); if (badFile) return c.json({ error: badFile }, 400);
   const id = newId(def.key.slice(0, 4));
   await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, def.key, JSON.stringify(data), u.id, u.id).run();
   await audit(c.env, u.id, 'create', def.key, id, `Added ${def.singular} “${titleOf(def.key, data)}”`, data, ip(c));
@@ -934,6 +944,7 @@ async function updateRecord(c: any, collection: string, id: string, input: Recor
   if (!may(c, def.section, 'edit', row.created_by)) return { status: 403, body: { error: 'You can only edit things you added.' } };
   const before = JSON.parse(row.data);
   const after = placePost(def.key, stampPublished(def.key, before, { ...before, ...cleanData(def.key, input) }));
+  const badFile = await checkFiles(c.env, def.key, after); if (badFile) return { status: 400, body: { error: badFile } };
   for (const k of Object.keys(after)) if (after[k] === null) delete after[k];
   const changes = diff(before, after);
   if (!Object.keys(changes).length) return { status: 200, body: rowOut(row) };
@@ -1488,7 +1499,7 @@ app.get('/overview', async c => {
 });
 
 // ═════════════════════════ finance ═════════════════════════
-const MARKETING_CATS = ['marketing', 'advertising', 'influencer + pr', 'photography'];
+// A simple picture, not accounts: Shopify revenue, logged expenses, and profit estimated from the unit costs on products.
 function expenseInMonth(e: any, ym: string) {
   if (!e.date || !e.amount) return false;
   const d = String(e.date).slice(0, 7);
@@ -1496,30 +1507,31 @@ function expenseInMonth(e: any, ym: string) {
   if (e.recurring === 'yearly') return d <= ym && d.slice(5) === ym.slice(5);
   return d === ym;
 }
+const monthEnd = (ym: string) => { const [y, m] = ym.split('-').map(Number); return `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`; };
+const addMonths = (ym: string, n: number) => { const d = new Date(ym + '-15T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); };
 app.get('/finance', async c => {
   if (!may(c, 'finance')) return forbid(c);
   const ym = /^\d{4}-\d{2}$/.test(c.req.query('month') || '') ? c.req.query('month')! : new Date().toISOString().slice(0, 7);
   const rows = async (col: string) => (await c.env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = 0').bind(col).all<any>()).results.map(rowOut);
-  const [expenses, budgets, campaigns, launches, products] = await Promise.all(['expenses', 'budgets', 'campaigns', 'launches', 'products'].map(rows));
+  const [expenses, products] = await Promise.all(['expenses', 'products'].map(rows));
+  const sum = (l: any[]) => Math.round(l.reduce((a: number, e: any) => a + Number(e.amount || 0), 0) * 100) / 100;
   const monthExp = expenses.filter((e: any) => expenseInMonth(e, ym));
-  const spent = monthExp.reduce((a: number, e: any) => a + Number(e.amount), 0);
+  const spent = sum(monthExp);
   const byCat: Record<string, number> = {};
-  for (const e of monthExp) byCat[e.category || 'other'] = (byCat[e.category || 'other'] || 0) + Number(e.amount);
-  const trend = Array.from({ length: 6 }, (_, i) => { const d = new Date(ym + '-15T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() - (5 - i)); const k = d.toISOString().slice(0, 7);
-    return { month: k, spent: expenses.filter((e: any) => expenseInMonth(e, k)).reduce((a: number, e: any) => a + Number(e.amount), 0) }; });
-  const budgetRows = budgets.map((b: any) => ({ id: b.id, name: b.name, planned: Number(b.amount) || 0,
-    actual: b.scope === 'expense category' ? byCat[b.category] || 0 : spent }));
-  const linked = (key: string, id: string) => expenses.filter((e: any) => e[key] === id).reduce((a: number, e: any) => a + Number(e.amount || 0), 0);
-  const campaignBudgets = campaigns.filter((x: any) => x.budget).map((x: any) => ({ id: x.id, name: x.name, planned: x.budget, actual: linked('campaign', x.id) }));
-  const launchBudgets = launches.filter((x: any) => x.budget).map((x: any) => ({ id: x.id, name: x.name, planned: x.budget, actual: linked('launch', x.id) }));
+  for (const e of monthExp) byCat[e.category || 'other'] = Math.round(((byCat[e.category || 'other'] || 0) + Number(e.amount)) * 100) / 100;
+  const months = Array.from({ length: 6 }, (_, i) => addMonths(ym, i - 5));
+  const trend: { month: string; revenue: number | null; spent: number }[] = months.map(k => ({ month: k, revenue: null, spent: sum(expenses.filter((e: any) => expenseInMonth(e, k))) }));
+  const recent = [...expenses].filter((e: any) => e.date).sort((a: any, b: any) => String(b.date).localeCompare(String(a.date)) || String(b.created_at).localeCompare(String(a.created_at)))
+    .slice(0, 6).map((e: any) => ({ id: e.id, name: e.name, amount: Number(e.amount) || 0, date: e.date, category: e.category || null, supplier: e.supplier || null, attachment: e.attachment || null }));
 
   let revenue: any = { connected: shopifyConfigured(c.env) };
   let profit: any = null;
   if (shopifyConfigured(c.env) && may(c, 'commerce')) {
     try {
-      const [y, m] = ym.split('-').map(Number); const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-      const s: any = await salesSummary(c.env, 'custom', `${ym}-01`, `${ym}-${String(last).padStart(2, '0')}`);
-      revenue = { connected: true, ...s.current, currency: s.currency };
+      const [s, six]: any[] = await Promise.all([salesSummary(c.env, 'custom', `${ym}-01`, monthEnd(ym)), salesSummary(c.env, 'custom', `${months[0]}-01`, monthEnd(ym))]);
+      revenue = { connected: true, revenue: s.current.netSales, orders: s.current.orders, currency: s.currency };
+      const byMonth = six.views?.month?.series;
+      if (Array.isArray(byMonth) && byMonth.length === months.length) byMonth.forEach((v: number, i: number) => { trend[i].revenue = v; });
       const bySku: Record<string, any> = {}, byName: Record<string, any> = {};
       for (const p of products) { if (p.sku) bySku[p.sku] = p; byName[String(p.name).toLowerCase()] = p; }
       let cogs = 0, unitsKnown = 0, unitsAll = 0;
@@ -1529,11 +1541,11 @@ app.get('/finance', async c => {
         unitsAll += l.units; if (unit != null) { unitsKnown += l.units; cogs += unit * l.units; }
         return { title: l.title, units: l.units, revenue: l.revenue, unitCost: unit, cogs: unit != null ? unit * l.units : null, gross: unit != null ? l.revenue - unit * l.units : null };
       });
-      const marketing = monthExp.filter((e: any) => MARKETING_CATS.includes(e.category)).reduce((a: number, e: any) => a + Number(e.amount), 0);
-      profit = { lines, costCoverage: unitsAll ? unitsKnown / unitsAll : 1, cogs, grossProfit: revenue.netSales - cogs, contribution: revenue.netSales - cogs - marketing, marketing, estimatedNet: revenue.netSales - cogs - spent };
+      const r2 = (n: number) => Math.round(n * 100) / 100;
+      profit = { lines, costCoverage: unitsAll ? unitsKnown / unitsAll : 1, cogs: r2(cogs), grossProfit: r2(revenue.revenue - cogs), netProfit: r2(revenue.revenue - cogs - spent) };
     } catch (e: any) { revenue = { connected: true, error: e.message }; }
   }
-  return c.json({ month: ym, spent, byCategory: byCat, trend, budgets: budgetRows, campaignBudgets, launchBudgets, revenue, profit });
+  return c.json({ month: ym, spent, expenseCount: monthExp.length, byCategory: byCat, trend, recent, revenue, profit });
 });
 
 // files ─────────────────────────────────────────────────────────
@@ -1569,7 +1581,7 @@ const serveFile = async (c: any) => {
   const range = parseRange(c.req.header('range'), f.size);
   const obj = await c.env.FILES.get(f.r2_key, range ? { range } : undefined);
   if (!obj) return c.json({ error: 'Not found' }, 404);
-  const inline = /^(image|video|audio)\//.test(f.mime) || f.mime === 'application/pdf';
+  const inline = !c.req.query('download') && (/^(image|video|audio)\//.test(f.mime) || f.mime === 'application/pdf');
   const headers: Record<string, string> = {
     'Content-Type': f.mime, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes',
     'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${f.name.replace(/["\r\n]/g, '')}"`,

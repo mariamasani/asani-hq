@@ -29,9 +29,8 @@ export const SUBPAGES: Record<string, SubPage[]> = {
     { key: 'projects', label: 'Projects', about: 'Projects with their tasks, milestones, deadline and progress.' },
   ],
   finance: [
-    { key: 'overview', label: 'Overview', about: 'Spending against budget.' },
-    { key: 'expenses', label: 'Expenses', about: 'Spending as it happens.' },
-    { key: 'budgets', label: 'Budgets', about: 'Monthly budgets by category.' },
+    { key: 'overview', label: 'Overview', about: 'Revenue, spending and estimated profit.' },
+    { key: 'expenses', label: 'Expenses', about: 'Everything spent, with receipts.' },
   ],
 };
 
@@ -44,6 +43,8 @@ const MOVED: Record<string, Record<string, { to: string; tab?: string }>> = {
   planner: { today: { to: 'calendar' } },
   // development, documents and launches live on each product's own page
   products: { development: { to: 'products' }, compliance: { to: 'products' }, launches: { to: 'products' } },
+  // budgets live on campaigns; Finance tracks expenses
+  finance: { budgets: { to: 'overview' } },
 };
 
 export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean }): SubPage[] {

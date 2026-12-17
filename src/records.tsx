@@ -52,7 +52,7 @@ export function Cell({ f, v }: { f: Field; v: any }) {
     case 'media': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{({ video: 'Video', image: 'Image', embed: 'Preview', link: 'Open' } as const)[mediaKind(v) || 'link']} {I.ext}</a>;
     case 'url': case 'image': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{embedUrl(v) ? 'preview' : 'open'} {I.ext}</a>;
     case 'checkbox': return <>{v ? 'Yes' : '–'}</>;
-    case 'file': return <span className="badge blue">file</span>;
+    case 'file': return <span className="badge blue">Attached</span>;
     case 'checklist': case 'milestones': return Array.isArray(v) ? <span className="num">{v.filter((x: any) => x.done).length}/{v.length}</span> : <span className="muted">–</span>;
     default: return <>{String(v).length > 70 ? String(v).slice(0, 70) + '…' : String(v)}</>;
   }
@@ -112,10 +112,8 @@ export function FieldInput({ f, value, onChange }: { f: Field; value: any; onCha
         {v && <button type="button" className="btn ghost sm" onClick={() => onChange('')}>Remove</button>}</div>
       {v && <MediaPreview src={v} />}
     </div>;
-    case 'file': return <div className="row">
-      {value ? <a className="btn ghost sm" href={`/api/files/${value}`} target="_blank" rel="noreferrer">View file {I.ext}</a> : <span className="small muted">No file</span>}
-      <label className="btn ghost sm">{busy ? 'Uploading…' : value ? 'Replace' : 'Upload'}<input hidden type="file" onChange={e => e.target.files?.[0] && upload(e.target.files[0], false)} /></label>
-    </div>;
+    case 'file': return <FileField id={value || null} accept={f.accept} busy={busy} onChange={onChange}
+      onPick={file => { if (f.accept && !f.accept.split(',').includes(file.type)) { alert('Upload a PDF, JPG or PNG.'); return; } upload(file, false); }} />;
     case 'checklist': return <ChecklistInput value={Array.isArray(value) ? value : []} onChange={onChange} />;
     case 'milestones': return <MilestonesInput value={Array.isArray(value) ? value : []} onChange={onChange} />;
     default: return <input className="input" value={v} placeholder={f.placeholder} onChange={e => onChange(e.target.value)} />;
@@ -246,7 +244,7 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
         <div className="form-grid">
           {fields.map(f => f.type === 'checkbox'
             ? <div key={f.key} className="field wide"><FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />{f.help && <span className="help">{f.help}</span>}</div>
-            : f.type === 'media' || f.type === 'checklist' || f.type === 'milestones' ? <div key={f.key} className="field wide">{f.label}{f.required && ' *'}
+            : f.type === 'media' || f.type === 'file' || f.type === 'checklist' || f.type === 'milestones' ? <div key={f.key} className="field wide">{f.label}{f.required && ' *'}
               <FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />
               {f.help && <span className="help">{f.help}</span>}</div>
             : <label key={f.key} className={'field' + (f.wide || f.type === 'longtext' || f.type === 'multiselect' || f.type === 'relations' ? ' wide' : '')}>
@@ -357,4 +355,24 @@ export function useOpener() {
   const [target, setTarget] = useState<{ collection: string; id: string } | null>(null);
   const [creating, setCreating] = useState<{ collection: string; defaults?: any } | null>(null);
   return { target, setTarget, creating, setCreating };
+}
+
+// an uploaded file kept on the record: a preview, open, download, replace and remove
+export function FileField({ id, accept, busy, onChange, onPick }: { id: string | null; accept?: string; busy: boolean; onChange: (v: any) => void; onPick: (f: File) => void }) {
+  const [meta, setMeta] = useState<{ name: string; mime: string; size: number } | null>(null);
+  useEffect(() => { setMeta(null); if (id) api(`/files/${id}/meta`).then(setMeta).catch(() => setMeta(null)); }, [id]);
+  const pick = <label className="btn ghost sm">{busy ? 'Uploading…' : id ? 'Replace' : 'Upload'}<input hidden type="file" accept={accept} disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) onPick(file); }} /></label>;
+  if (!id) return <div className="row file-field"><span className="small muted">No file</span>{pick}</div>;
+  const isImg = meta?.mime?.startsWith('image/');
+  return <div className="file-field">
+    <a className="file-thumb" href={`/api/files/${id}`} target="_blank" rel="noreferrer" aria-label="Preview">
+      {isImg ? <img src={`/api/files/${id}`} alt="" /> : <span className="file-kind">{meta?.mime === 'application/pdf' ? 'PDF' : 'FILE'}</span>}</a>
+    <div className="stack" style={{ gap: 4, minWidth: 0 }}>
+      <span className="small strong file-name">{meta?.name || 'Uploaded file'}</span>
+      <span className="row" style={{ gap: 4 }}>
+        <a className="btn ghost sm" href={`/api/files/${id}`} target="_blank" rel="noreferrer">Preview</a>
+        <a className="btn ghost sm" href={`/api/files/${id}?download=1`} download>Download</a>
+        {pick}<button type="button" className="btn ghost sm" onClick={() => onChange(null)}>Remove</button></span>
+    </div>
+  </div>;
 }

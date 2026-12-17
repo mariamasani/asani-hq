@@ -1796,3 +1796,54 @@ describe('Products', () => {
     expect(errors).toEqual([]);
   });
 });
+
+describe('Finance', () => {
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
+  const ym = new Date().toISOString().slice(0, 7);
+  it('Expenses: add one with a PDF invoice, preview it, then edit it and replace the invoice with a photo', async () => {
+    await visit('/finance/expenses', '.page-head h1');
+    expect(await page.$$eval('#menu-finance a', a => a.map(x => x.textContent!.trim()))).toEqual(['Overview', 'Expenses']);
+    await page.click('button:has-text("New expense")');
+    await page.fill('.drawer label.field:has-text("Expense") input', 'Courier');
+    await page.fill('.drawer label.field:has-text("Amount") input', '18.5');
+    await page.fill('.drawer label.field:has-text("Supplier") input', 'DPD');
+    await page.setInputFiles('.drawer .file-field input[type=file]', { name: 'invoice.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') });
+    await page.waitForSelector('.drawer .file-name:text-is("invoice.pdf")');
+    expect(await page.getAttribute('.drawer .file-field a:has-text("Download")', 'href')).toMatch(/\?download=1$/);
+    await page.click('.drawer button:has-text("Add expense")');
+    await page.waitForSelector('tr:has-text("Courier")');
+    expect(await page.textContent('tr:has-text("Courier")')).toContain('Attached');
+    // edit after creation, replacing the invoice
+    await page.click('tr:has-text("Courier")');
+    await page.waitForSelector('.drawer .file-name:text-is("invoice.pdf")');
+    await page.setInputFiles('.drawer .file-field input[type=file]', { name: 'receipt.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex') });
+    await page.waitForSelector('.drawer .file-name:text-is("receipt.png")');
+    expect(await page.$('.drawer .file-thumb img')).not.toBeNull();
+    await page.fill('.drawer label.field:has-text("Amount") input', '19');
+    await page.screenshot({ path: `${shots}/finance-expense.png` });
+    await page.click('.drawer button:has-text("Save changes")');
+    await expect.poll(async () => {
+      const r = await env.DB.prepare("SELECT data FROM records WHERE collection = 'expenses' AND json_extract(data, '$.name') = 'Courier'").first<{ data: string }>();
+      const d = JSON.parse(r!.data);
+      const f = await env.DB.prepare('SELECT name FROM files WHERE id = ?').bind(d.attachment).first<{ name: string }>();
+      return [d.amount, f?.name];
+    }).toEqual([19, 'receipt.png']);
+    expect(await page.isVisible('button:has-text("Export CSV")')).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('Overview: four figures, revenue vs expenses by month, spending by category, recent expenses and product profitability', async () => {
+    await visit('/finance/overview', '.fin-kpis');
+    expect(await page.$$eval('.fin-kpis .kpi-label, .fin-kpis .label, .fin-kpis > * > :first-child', l => l.map(x => x.textContent!.trim()).filter(Boolean))).toEqual(expect.arrayContaining(['Total revenue', 'Logged expenses', 'Gross profit', 'Estimated net profit']));
+    expect(await page.$$eval('.card-head h2', h => h.map(x => x.textContent))).toEqual(expect.arrayContaining(['Revenue vs expenses', 'Spending by category', 'Recent expenses', 'Product profitability']));
+    expect(await page.$$eval('.card-head h2', h => h.map(x => x.textContent))).not.toEqual(expect.arrayContaining(['Monthly budgets']));
+    expect(await page.locator('.fin-month').count()).toBe(6);
+    expect(await page.textContent('.fin-recent')).toContain('Courier');
+    await page.hover('.fin-month >> nth=5');
+    expect(await page.textContent('.fin-tip')).toContain('Expenses');
+    expect(await page.textContent('.fin-kpis')).toMatch(/Logged expenses£[\d,]+/);
+    await page.screenshot({ path: `${shots}/finance-overview.png`, fullPage: true });
+    expect(ym).toBeTruthy();
+    expect(errors).toEqual([]);
+  });
+});

@@ -12,7 +12,7 @@ It runs entirely on Cloudflare:
 
 **Getting around.** Home is the one dashboard, with today's date and a live clock (hh:mm:ss) at the top. Page names have no coloured dots after them, and the sidebar shows just the logo (no "Headquarters" under it); folded to icons, it shows the favicon instead. The other sections (Brand & Marketing, Commerce, Products, Planner, Finance) have no page of their own: clicking one in the sidebar opens or closes its menu, one section at a time, and the section you're in stays open with your page highlighted. A bare section address such as `/planner` opens its first page (Planner > Calendar; the old Today address opens the calendar too), so old links and bookmarks still work. With the sidebar folded to icons, clicking a section goes straight to its first page.
 
-Nothing is ever faked. Until Shopify, Klaviyo or Google Calendar are connected, those panels say so and link to Settings > Integrations. Everything else (planner, content, campaigns, products, product documents, costing, expenses, budgets) works from day one.
+Nothing is ever faked. Until Shopify, Klaviyo or Google Calendar are connected, those panels say so and link to Settings > Integrations. Everything else (planner, content, campaigns, products, product documents, costing, expenses) works from day one.
 
 ---
 
@@ -159,6 +159,11 @@ Every panel has a clear empty state when there's no data or Shopify isn't connec
 
 Older records keep what they stored and read as the simpler lists: old product statuses (e.g. "samples received" reads as Sampling), compliance statuses ("in place" reads as Complete) and supplier types ("formulator" reads as Manufacturer).
 
+**Finance.** Two pages, kept light: it's a clear picture and a record of what Aśani spends, not accounting software.
+- **Overview** (pick a month): *Total revenue* (Shopify net sales), *Logged expenses*, *Gross profit* (revenue minus product costs, from the unit costs on your products) and *Estimated net profit* (gross profit minus logged expenses). Below: revenue vs expenses for the last six months (hover a month, or "Show as a table"), spending by category, recent expenses and product profitability.
+- **Expenses**: name, amount, date, category, supplier, an optional campaign, notes and the receipt or invoice itself (PDF, JPG or PNG, stored with the expense, not just a Drive link). Click an expense to edit it, preview, download, replace or remove its file. Export CSV is unchanged. An expense linked to a campaign counts towards that campaign's budget.
+- Budgets are set on campaigns only; the old Budgets page is gone (its address opens the overview, and nothing saved was deleted).
+
 ### Brand fonts and colours
 **Changing the logo:** a Super Admin can upload a new logo in **Settings > Brand**, no code change or deploy needed. There are three: the main logo (sidebar and loading screen), the sign-in page logo and the **favicon** (the browser tab's icon, also shown in place of the logo when the sidebar is folded to icons; a square image works best). PNG, JPG or WebP under 2 MB; **Use original** goes back to the built-in one. Each change is in the activity log.
 
@@ -217,7 +222,7 @@ Passwords are hashed with PBKDF2, sessions are HTTP-only cookies kept for 30 day
 | 1 Foundations: design system, navigation, database, sign-in, profiles, permissions, settings, search | Built |
 | 2 Daily operating system: Overview, Planner (day/week/month/agenda), tasks, projects, Google Calendar, notifications, quick capture | Built |
 | 3 Brand & Products: library, content calendar, Instagram grid, ideas, campaigns, products, manufacturers, compliance, costing, launches | Built on the same foundations |
-| 4 Commerce & Finance: Shopify sales (with live orders), product performance, inventory, expenses, budgets, profitability | Built; Shopify panels need the connection to show numbers |
+| 4 Commerce & Finance: Shopify sales (with live orders), product performance, inventory, expenses with receipts, profitability | Built; Shopify panels need the connection to show numbers |
 | 5 Klaviyo reporting | Built; needs the Klaviyo key |
 
 **Notifications** (the bell): grouped by day (Upcoming, Today, Yesterday, then the date). Opening one marks only that one read; **Read all** marks them all read and **Clear all** empties the list for you (an alert that's been cleared comes back only if it changes, for example a task that becomes overdue). Nothing is deleted.

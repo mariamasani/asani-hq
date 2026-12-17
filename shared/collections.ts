@@ -29,7 +29,7 @@ export interface Field {
   wide?: boolean;
   system?: boolean;           // set by the server (automations), hidden from forms
   list?: ListKey;             // for type 'list': which editable list the choices come from
-  accept?: string;            // for type 'media': which files can be uploaded (images and video by default)
+  accept?: string;            // for type 'media' and 'file': which files can be uploaded (images and video by default)
   hidden?: boolean;           // kept and saved, but edited on its own page rather than in the generic form
 }
 
@@ -128,6 +128,9 @@ export function optionLabel(v: string | null | undefined): string {
   const words = String(v).split(/(\s+|\+|\/|-)/);
   return words.map((w, i) => PROPER[w.toLowerCase()] ?? (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w)).join('');
 }
+
+// receipts and invoices stored on an expense
+export const RECEIPT_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
 
 export const COLLECTIONS: Collection[] = [
   // ── Brand & Marketing ───────────────────────────────────────────
@@ -444,11 +447,12 @@ export const COLLECTIONS: Collection[] = [
       { key: 'supplier', label: 'Supplier', type: 'text' },
       { key: 'recurring', label: 'Recurring', type: 'select', options: ['one-off', 'monthly', 'yearly'] },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
-      { key: 'launch', label: 'Product launch', type: 'relation', relation: 'launches' },
-      { key: 'receipt', label: 'Receipt / invoice link', type: 'url' },
+      { key: 'launch', label: 'Product launch', type: 'relation', relation: 'launches', hidden: true },
+      { key: 'attachment', label: 'Receipt or invoice', type: 'file', accept: RECEIPT_TYPES.join(','), help: 'PDF, JPG or PNG, stored with the expense.' },
+      { key: 'receipt', label: 'Or a link to it', type: 'url' },
       { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
     ],
-    listFields: ['date', 'name', 'category', 'amount', 'recurring'],
+    listFields: ['date', 'name', 'category', 'supplier', 'amount', 'attachment'],
   },
   {
     key: 'budgets', section: 'finance', label: 'Budgets', singular: 'budget', titleField: 'name',
