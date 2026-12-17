@@ -1,6 +1,6 @@
 // Content Studio's shared logic: the calendar, the list and the Instagram feed preview all read the same
 // posts through these, so a change in one shows in the others.
-import { COLLECTION_MAP, optionLabel } from '../shared/collections';
+import { COLLECTION_MAP, duplicateData, optionLabel } from '../shared/collections';
 import { mediaKind } from './ui';
 import type { CalItem, View } from './calendar';
 import type { Rec } from './records';
@@ -61,16 +61,8 @@ export function sortPosts(rows: Rec[], key: SortKey, dir: 1 | -1) {
   return [...rows].sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * dir || String(a.title).localeCompare(String(b.title)); });
 }
 
-// a copy to start from: same plan, no date of going live, and not published
-const NOT_COPIED = ['published_at', 'permalink', 'idea', 'pinned'];
-export function duplicateOf(r: Rec) {
-  const keys = COLLECTION_MAP.posts.fields.filter(f => !f.system && !NOT_COPIED.includes(f.key)).map(f => f.key);
-  const out: Record<string, any> = {};
-  for (const k of keys) if (r[k] != null && r[k] !== '') out[k] = r[k];
-  out.title = `${r.title || 'Untitled'} (copy)`;
-  if (out.status === 'published') out.status = 'planned';
-  return out;
-}
+// a copy to start from: the same content as a new post, waiting in Unscheduled Posts (same rule as the server's)
+export const duplicateOf = (r: Rec) => duplicateData('posts', r);
 
 // The feed preview: newest at the top left, as on Instagram. Planned and scheduled posts sit above
 // what's already live. Instagram posts that aren't in the planner are added, read-only, so the grid

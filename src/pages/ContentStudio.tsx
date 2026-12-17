@@ -10,7 +10,7 @@ import Reporting from './Reporting';
 import StudioOverview from './StudioOverview';
 import { CalNav, Calendar, movedValue, rangeFor, type CalItem } from '../calendar';
 import { useRecords, type Rec } from '../records';
-import { Empty, I, Media, PageHead, Seg, Status, Tabs } from '../ui';
+import { Empty, I, Media, MoreMenu, PageHead, Seg, Status, Tabs } from '../ui';
 import {
   DATE_RANGES, STATE_LABEL, STUDIO_TABS, calView, duplicateOf, feedTiles, filterPosts, periodBounds, pillarColour, postItems,
   postThumb, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf, unscheduledPosts, formatName, postBlurb, type DateRange, type Filters, type SortKey, type StudioTab, type Tile,
@@ -66,10 +66,12 @@ export default function ContentStudio() {
   return <div className="studio">
     <PageHead title="Content Studio"><IgChip ig={ig} /></PageHead>
     <Tabs value={tab} onChange={setTab} items={STUDIO_TABS} />
+    <div key={tab} className="page-fade">
     {tab === 'overview' && <StudioOverview posts={posts.rows} ig={ig} goto={setTab} openPost={id => open('posts', id)} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
     {tab === 'calendar' && (posts.rows ? <Planner rows={posts.rows} setRows={posts.setRows} reload={posts.reload} ig={ig} goIdeas={() => setTab('ideas')} /> : <p className="small muted">Loading…</p>)}
     {tab === 'ideas' && <IdeasLibrary posts={posts.rows || []} onPlanned={() => posts.reload()} />}
     {tab === 'reporting' && <Reporting ig={ig} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
+    </div>
   </div>;
 }
 
@@ -156,7 +158,10 @@ function Planner({ rows, setRows, reload, ig, goIdeas }: { rows: Rec[]; setRows:
     await patchDates([{ id, date: null, status: 'unscheduled' }]);
   };
   const slot = (day: string, hour?: number) => { if (!can('marketing', 'create')) return; const d = new Date(day + 'T00:00:00'); d.setHours(hour ?? 18, 0, 0, 0); create('posts', { status: 'planned', platform: ['instagram'], date: d.toISOString() }); };
-  const duplicate = async (r: Rec) => { const res = await api('/records/posts', { body: duplicateOf(r) }); toast('Duplicated'); await reload(); open('posts', res.id); };
+  const duplicate = async (r: Rec) => {
+    try { const res = await api<Rec>(`/records/posts/${r.id}/duplicate`, { body: {} }); setRows(rs => [res, ...(rs || [])]); toast(res.date ? 'Duplicated' : 'Duplicated. The copy is in Unscheduled Posts'); }
+    catch (e: any) { toast(e.message); }
+  };
   const remove = async (r: Rec) => {
     if (!confirm(`Delete “${r.title || 'this post'}”? It can be restored from the activity log.`)) return;
     await api(`/records/posts/${r.id}`, { method: 'DELETE' }); setRows(rs => (rs || []).filter(x => x.id !== r.id)); toast('Deleted');
@@ -196,8 +201,7 @@ function Planner({ rows, setRows, reload, ig, goIdeas }: { rows: Rec[]; setRows:
         onOpen={id => open('posts', id)} onDuplicate={can('marketing', 'create') ? duplicate : undefined}
         onDelete={can('marketing', 'delete') ? remove : undefined} onPublished={can('marketing', 'edit') ? markPublished : undefined} />}
     </section>
-    <FeedPanel rows={rows} ig={ig} open={feedOpen} setOpen={setFeedOpen} onOpen={id => open('posts', id)}
-      onSwap={can('marketing', 'edit') ? (a, b) => { const s = swapDates(rows, a, b); if (s) patchDates(s); else toast('Only planned posts with dates can swap places.'); } : undefined} />
+    <FeedFrame rows={rows} open={feedOpen} setOpen={setFeedOpen} onOpen={id => open('posts', id)} onChanged={() => { reload(); }} />
   </div>;
 }
 
@@ -237,11 +241,11 @@ function UnscheduledPosts({ rows, pillars, onOpen, onDrop, onDuplicate, onDelete
             <span className="un-meta">{formatName(r.format) || 'No format yet'}{r.pillar && <> · <span className="swatch" style={{ background: pillarColour(pillars, r.pillar) || 'var(--line)' }} />{r.pillar}</>}</span>
             {blurb && <span className="un-blurb">{blurb}</span>}
           </span>
-          <span className="un-actions" onClick={e => e.stopPropagation()}>
-            <button className="icon-btn" title="Edit" aria-label={`Edit “${r.title || 'Untitled'}”`} onClick={() => onOpen(r.id)}>{I.edit}</button>
-            {onDuplicate && <button className="icon-btn" title="Duplicate" aria-label={`Duplicate “${r.title || 'Untitled'}”`} onClick={() => onDuplicate(r)}>{I.copy}</button>}
-            {onDelete && <button className="icon-btn" title="Delete" aria-label={`Delete “${r.title || 'Untitled'}”`} onClick={() => onDelete(r)}>{I.trash}</button>}
-          </span>
+          <span className="un-actions"><MoreMenu label={`More options for “${r.title || 'Untitled'}”`} items={[
+            { label: 'Edit', onClick: () => onOpen(r.id) },
+            ...(onDuplicate ? [{ label: 'Duplicate', onClick: () => onDuplicate(r) }] : []),
+            ...(onDelete ? [{ label: 'Delete', onClick: () => onDelete(r), danger: true }] : []),
+          ]} /></span>
         </article>; })}</div>}
     </>}
   </section>;
@@ -274,45 +278,40 @@ function PostList({ rows, pillars, igByPost, sort, setSort, onOpen, onDuplicate,
   </table></div>;
 }
 
-function FeedPanel({ rows, ig, open, setOpen, onOpen, onSwap }: {
-  rows: Rec[]; ig: Ig; open: boolean; setOpen: (v: boolean) => void; onOpen: (id: string) => void; onSwap?: (a: string, b: string) => void;
-}) {
-  const [count, setCount] = useState(9);
-  const [drag, setDrag] = useState<string | null>(null), [over, setOver] = useState<string | null>(null);
-  const tiles = useMemo(() => feedTiles(rows, ig.media), [rows, ig.media]);
-  const s = ig.status, a = s?.account;
+// The Instagram feed preview: the original widget (feed/app.html, served at /feed/) with its bio, profile picture,
+// highlights, grid, post viewer with video and carousels, content/preview toggle, plan grid, Post button, three-dot
+// menu and settings. It reads the same posts as the calendar: this page tells it when they change, and it tells
+// this page when the plan grid saves, a post is duplicated, or "Open post" is pressed.
+function FeedFrame({ rows, open, setOpen, onOpen, onChanged }: { rows: Rec[]; open: boolean; setOpen: (v: boolean) => void; onOpen: (id: string) => void; onChanged: () => void }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const sig = useMemo(() => rows.map(r => `${r.id}:${r.date || ''}:${r.status || ''}:${r._updated_at || ''}`).join('|'), [rows]);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    const t = setTimeout(() => ref.current?.contentWindow?.postMessage({ type: 'asani:refresh' }, location.origin), 200);
+    return () => clearTimeout(t);
+  }, [sig]);
+  const handlers = useRef({ onOpen, onChanged }); handlers.current = { onOpen, onChanged };
+  useEffect(() => {
+    const on = (e: MessageEvent) => {
+      if (e.origin !== location.origin || e.source !== ref.current?.contentWindow) return;
+      if (e.data?.type === 'asani:changed') handlers.current.onChanged();
+      if (e.data?.type === 'asani:open' && typeof e.data.id === 'string') handlers.current.onOpen(e.data.id);
+    };
+    window.addEventListener('message', on); return () => window.removeEventListener('message', on);
+  }, []);
   if (!open) return <aside className="feed-panel closed card"><button className="fp-open" onClick={() => setOpen(true)} aria-label="Show the Instagram feed preview">{I.insta}<span>Feed preview</span></button></aside>;
-  const click = (t: Tile) => t.post ? onOpen(t.post.id) : t.ig?.permalink && window.open(t.ig.permalink, '_blank', 'noopener');
-  return <aside className="feed-panel card" aria-label="Instagram feed preview">
-    <div className="fp-head">
-      <span className="fp-avatar">{a?.picture ? <img src={a.picture} alt="" referrerPolicy="no-referrer" /> : <img src={logoSrc('main')} alt="" />}</span>
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <div className="strong ellipsis">{a ? '@' + a.username : 'Instagram'}</div>
-        <div className="tiny muted ellipsis">{!s ? 'Loading…' : s.connected ? <><span className="dot good" /> Connected{s.last_sync ? ` · synced ${ago(s.last_sync)}` : ''}</> : <><span className="dot" /> Not connected · showing the plan only</>}</div>
-      </div>
-      <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Hide the feed preview" title="Hide">{I.right}</button>
-    </div>
-    {a && <div className="fp-counts"><span><b>{int(a.media_count)}</b> posts</span><span><b>{int(a.followers)}</b> followers</span><span><b>{int(a.follows)}</b> following</span></div>}
-    {!tiles.length ? <p className="small muted" style={{ padding: '8px 2px' }}>Posts with a date show here in feed order.</p> :
-      <div className="fp-grid">{tiles.slice(0, count).map(t => <button key={t.key} type="button" data-key={t.key} data-state={t.state}
-        className={'fp-tile' + (t.movable && onSwap ? ' movable' : '') + (over === t.key ? ' over' : '') + (drag === t.key ? ' dragging' : '')}
-        title={`${t.title} · ${STATE_LABEL[t.state]} · ${fmtDate(t.when)}`} onClick={() => click(t)}
-        draggable={!!(t.movable && onSwap)} onDragStart={e => { setDrag(t.key); e.dataTransfer.setData('text/tile', t.key); }} onDragEnd={() => { setDrag(null); setOver(null); }}
-        onDragOver={e => { if (t.movable && drag && drag !== t.key) { e.preventDefault(); setOver(t.key); } }} onDragLeave={() => setOver(null)}
-        onDrop={e => { e.preventDefault(); const k = e.dataTransfer.getData('text/tile') || drag; setOver(null); setDrag(null); if (k && k !== t.key && onSwap) onSwap(k, t.key); }}>
-        {t.image ? <Media src={t.image} alt="" fallback={<span className="fp-ph">{t.title}</span>} /> : <span className="fp-ph">{t.title}</span>}
-        {(t.format === 'reel' || t.format === 'video' || t.format === 'carousel') && <span className="fp-kind">{t.format === 'carousel' ? I.stack : I.play}</span>}
-        <span className={'fp-mark ' + t.state} aria-label={STATE_LABEL[t.state]}>{t.state === 'published' ? I.check : t.state === 'scheduled' ? I.clock : null}</span>
-      </button>)}</div>}
-    {tiles.length > count && <button className="btn ghost sm fp-more" onClick={() => setCount(c => c + 9)}>Show more · {tiles.length - count}</button>}
-    <div className="fp-legend tiny"><span><i className="fp-mark published">{I.check}</i>Published</span><span><i className="fp-mark scheduled">{I.clock}</i>Scheduled</span><span><i className="fp-mark planned" />Planned</span></div>
-    <p className="tiny muted" style={{ margin: '6px 0 0' }}>{onSwap ? 'Drag a planned post onto another to swap their dates and see the grid change. ' : ''}<a href="/feed/" target="_blank" rel="noreferrer">Open the full preview {I.ext}</a></p>
+  return <aside className="feed-frame card flush" aria-label="Instagram feed preview">
+    <div className="ff-head"><span className="ff-title">{I.insta} Feed preview</span><span className="spacer" />
+      <a className="btn link small" href="/feed/" target="_blank" rel="noreferrer">Full screen {I.ext}</a>
+      <button className="icon-btn" onClick={() => setOpen(false)} aria-label="Hide the feed preview" title="Hide">{I.right}</button></div>
+    <iframe ref={ref} src="/feed/" title="Instagram feed preview" />
   </aside>;
 }
 
 // ═════════════════════════════════ Ideas ═════════════════════════════════
 function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => void }) {
-  const { can, me, refresh } = useSession();
+  const { can, me, refresh, toast } = useSession();
   const { open, create, version } = useActions();
   const ideas = useRecords('ideas');
   const [mode, setMode] = useStored<'cards' | 'list'>('asani.ideas.mode', 'cards');
@@ -326,6 +325,19 @@ function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => voi
   const postFor = (id: string) => posts.find(p => p.idea === id);
   const plan = (r: Rec) => { const p = postFor(r.id); if (p) open('posts', p.id); else setPlanning(r); };
   const canPlan = can('marketing', 'create');
+  const duplicateIdea = async (r: Rec) => {
+    try { const res = await api<Rec>(`/records/ideas/${r.id}/duplicate`, { body: {} }); ideas.setRows(rs => [res, ...(rs || [])]); toast('Idea duplicated'); }
+    catch (e: any) { toast(e.message); }
+  };
+  const deleteIdea = async (r: Rec) => {
+    if (!confirm(`Delete the idea “${r.title}”? It can be restored from the activity log.`)) return;
+    try { await api(`/records/ideas/${r.id}`, { method: 'DELETE' }); ideas.setRows(rs => (rs || []).filter(x => x.id !== r.id)); toast('Idea deleted'); } catch (e: any) { toast(e.message); }
+  };
+  const ideaMenu = (r: Rec) => <MoreMenu label={`More options for “${r.title}”`} items={[
+    { label: 'Edit', onClick: () => open('ideas', r.id) },
+    ...(canPlan ? [{ label: 'Duplicate', onClick: () => duplicateIdea(r) }] : []),
+    ...(can('marketing', 'delete', r._created_by) ? [{ label: 'Delete', onClick: () => deleteIdea(r), danger: true }] : []),
+  ]} />;
   return <div className="stack" style={{ gap: 14 }}>
     <div className="row ideas-bar">
       <input className="input search-input" placeholder="Search ideas" value={q} onChange={e => setQ(e.target.value)} aria-label="Search ideas" />
@@ -349,6 +361,7 @@ function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => voi
           <div className="row nowrap it-foot" onClick={e => e.stopPropagation()}>
             {r.reference && <a className="tiny" href={r.reference} target="_blank" rel="noreferrer">Reference {I.ext}</a>}
             <span className="spacer" />
+            {ideaMenu(r)}
             {postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Make a post</button>}
           </div>
         </div>
@@ -358,7 +371,7 @@ function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => voi
         <tbody>{list.map(r => <tr key={r.id} className="click" data-id={r.id} onClick={() => open('ideas', r.id)}>
           <td><Thumb src={thumbUrl(r.image)} format={r.format} /></td><td><b>{r.title}</b></td><td className="small soft">{r.hook || '–'}</td>
           <td><PillarDot name={r.pillar} pillars={pillars} /></td><td>{r.format ? optionLabel(r.format) : '–'}</td><td><Status v={postFor(r.id) ? 'planned' : r.status} /></td>
-          <td className="r" onClick={e => e.stopPropagation()}>{postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Make a post</button>}</td>
+          <td className="r nowrap" onClick={e => e.stopPropagation()}>{postFor(r.id) ? <button className="btn ghost sm" onClick={() => plan(r)}>Open post</button> : canPlan && <button className="btn sm" onClick={() => plan(r)}>Make a post</button>} {ideaMenu(r)}</td>
         </tr>)}</tbody></table></div></div>}
     {planning && <PlanIdea idea={planning} onClose={() => setPlanning(null)} onDone={id => { setPlanning(null); ideas.reload(); onPlanned(); open('posts', id); }} />}
     {editPillars && <PillarEditor onClose={() => setEditPillars(false)} onSaved={() => { refresh(); onPlanned(); }} />}

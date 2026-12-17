@@ -11,11 +11,11 @@ import {
 import { afterCreate, afterUpdate } from '../_lib/automations';
 import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentials, validDomain, withCredentials, writeCredentials } from '../_lib/credentials';
 import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } from '../_lib/brand';
-import { THEME_COLOURS, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
+import { THEME_COLOURS, THEME_SETTING, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import * as ig from '../_lib/instagram';
 import * as camp from '../_lib/campaigns';
 import { campaignSales } from '../_lib/integrations';
-import { LISTS, POST_FORMATS, campaignStage, placePostStatus } from '../../shared/collections';
+import { LISTS, POST_FORMATS, campaignStage, duplicateData, placePostStatus } from '../../shared/collections';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -164,7 +164,7 @@ app.get('/auth/google/callback', async c => {
 // The colours: public, so the sign-in page is in the brand colours too.
 app.get('/brand/theme', async c => {
   c.header('cache-control', 'no-cache');
-  return c.json(cleanTheme(await getSetting(c.env, 'theme', DEFAULT_THEME)));
+  return c.json(cleanTheme(await getSetting(c.env, THEME_SETTING, DEFAULT_THEME)));
 });
 // Brand logo: public, because the sign-in page shows it before anyone is signed in.
 // Serves the super admin's upload if there is one, otherwise the logo that ships with the code.
@@ -456,9 +456,9 @@ app.put('/admin/brand/theme', async c => {
   const body = await c.req.json<any>().catch(() => ({}));
   const bad = THEME_COLOURS.filter(t => body?.[t.key] != null && !isHex(body[t.key]));
   if (bad.length) return c.json({ error: `${bad.map(t => t.label).join(', ')} must be a colour like #C6A266.` }, 400);
-  const before = cleanTheme(await getSetting(c.env, 'theme', DEFAULT_THEME));
+  const before = cleanTheme(await getSetting(c.env, THEME_SETTING, DEFAULT_THEME));
   const next = cleanTheme(body);
-  await setSetting(c.env, 'theme', next);
+  await setSetting(c.env, THEME_SETTING, next);
   const changes = Object.fromEntries(THEME_COLOURS.filter(t => before[t.key] !== next[t.key]).map(t => [t.label, { from: before[t.key], to: next[t.key] }]));
   if (Object.keys(changes).length) await audit(c.env, actor.id, 'config', 'setting', 'theme', `Changed the colours: ${Object.keys(changes).join(', ').toLowerCase()}`, changes, ip(c));
   return c.json(next);
@@ -891,6 +891,22 @@ app.post('/records/:collection/:id/restore', async c => {
   await c.env.DB.prepare('UPDATE records SET archived = 0, updated_by = ?, updated_at = ? WHERE id = ? AND collection = ?').bind(u.id, now(), c.req.param('id'), def.key).run();
   await audit(c.env, u.id, 'restore', def.key, c.req.param('id'), `Restored a ${def.singular}`, null, ip(c));
   return c.json({ ok: true });
+});
+
+// a copy of a post or idea as its own record; the original isn't touched
+app.post('/records/:collection/:id/duplicate', async c => {
+  const u = c.get('user');
+  const def = COLLECTION_MAP[c.req.param('collection')];
+  if (!def || !['posts', 'ideas'].includes(def.key)) return c.json({ error: 'This can’t be duplicated.' }, 400);
+  if (!may(c, def.section, 'create')) return forbid(c);
+  const row = await c.env.DB.prepare('SELECT * FROM records WHERE id = ? AND collection = ? AND archived = 0').bind(c.req.param('id'), def.key).first<any>();
+  if (!row) return c.json({ error: 'Not found' }, 404);
+  const data = placePost(def.key, duplicateData(def.key, JSON.parse(row.data)));
+  const id = newId(def.key.slice(0, 4));
+  await c.env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(id, def.key, JSON.stringify(data), u.id, u.id).run();
+  await audit(c.env, u.id, 'create', def.key, id, `Duplicated ${def.singular} “${titleOf(def.key, JSON.parse(row.data))}”`, data, ip(c));
+  const out = await c.env.DB.prepare('SELECT * FROM records WHERE id = ?').bind(id).first();
+  return c.json(rowOut(out));
 });
 
 // turn an idea into a planned post, without retyping it

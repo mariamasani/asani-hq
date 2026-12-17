@@ -127,7 +127,6 @@ export const COLLECTIONS: Collection[] = [
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
       { key: 'image', label: 'Cover for the grid', type: 'media', help: 'Upload the image or video, or paste a Drive link. Shown in the Instagram feed preview.' },
       { key: 'asset', label: 'Creative asset', type: 'media', help: 'Upload the final image or video, or paste a Drive link.' },
-      { key: 'owner', label: 'Owner', type: 'user' },
       { key: 'caption', label: 'Caption', type: 'longtext', wide: true },
       { key: 'pinned', label: 'Pinned to the top of the grid', type: 'checkbox' },
       { key: 'permalink', label: 'Instagram link', type: 'url', help: 'Optional. Paste the post’s Instagram link so its insights are matched to it; otherwise a single Instagram post on the same day is matched automatically.' },
@@ -430,3 +429,17 @@ export const DEFAULT_PERMISSIONS: PermissionMatrix = {
   admin: grid(() => all),
   super_admin: grid(() => all),
 };
+
+// A copy of a post or idea as a new record: same content, media, caption, pillar and details; the original is untouched.
+// A copied post has no date (it waits in Unscheduled Posts) and isn't published or linked to Instagram.
+const NOT_COPIED: Record<string, string[]> = { posts: ['date', 'published_at', 'permalink', 'pinned'], ideas: [] };
+export function duplicateData(collection: string, data: Record<string, any>) {
+  const def = COLLECTION_MAP[collection];
+  const skip = NOT_COPIED[collection] || [];
+  const out: Record<string, any> = {};
+  for (const f of def.fields) if (!f.system && !skip.includes(f.key) && data[f.key] != null && data[f.key] !== '') out[f.key] = Array.isArray(data[f.key]) ? [...data[f.key]] : data[f.key];
+  out[def.titleField] = `${data[def.titleField] || def.singular} (copy)`;
+  if (collection === 'posts') out.status = ['published', 'scheduled', 'planned', 'idea'].includes(out.status) || !out.status ? 'unscheduled' : out.status;
+  if (collection === 'ideas' && out.status === 'scheduled') out.status = 'new';   // the copy hasn't been made into a post yet
+  return out;
+}

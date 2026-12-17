@@ -43,7 +43,7 @@ async function logoPng(): Promise<{ data: string; w: number; h: number } | null>
 export async function reportPdf(r: any) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 44;
-  const ink = cssColour('ink', '#2B3245'), gold = cssColour('gold', '#C6A266'), cream = cssColour('cream', '#FBF5EA'), blush = cssColour('blush-100', '#F9E6EA');
+  const ink = cssColour('ink', '#4A362B'), gold = cssColour('gold', '#8D6851'), cream = cssColour('cream', '#FBF5EA'), blush = cssColour('blush-100', '#F9E6EA');
   const soft: [number, number, number] = [120, 124, 138];
   let y = M;
   const na = (k: string) => r.unsupported?.includes(k);

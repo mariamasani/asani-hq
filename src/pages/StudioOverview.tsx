@@ -3,7 +3,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { optionLabel } from '../../shared/collections';
 import { fmtDate, int, useApi, useSession } from '../lib';
-import { I, Status } from '../ui';
+import { CountUp, I, Status } from '../ui';
 import { Sparkline } from '../charts';
 import { ACTIVITY, METRICS, activityWeek, contentInsights, metricOf, periodChange, postTitle, topPosts } from '../report';
 import { change, periodBounds, pillarColour, postThumb, thumbUrl, type StudioTab } from '../studio';
@@ -49,7 +49,7 @@ export default function StudioOverview({ posts, ig, goto, openPost, connectCard,
       <div className="pm-foot">{foot}{spark && <Sparkline values={spark} colour={accent} />}</div>
     </div>;
   const insightValue = (k: 'shares' | 'saves') => !connected ? <span className="muted">–</span> : !d ? <span className="muted">…</span>
-    : d.unsupported?.includes(k) ? <span className="na" title={why}>Not available</span> : d.totals?.[k] == null ? <span className="muted" title="Not synced yet">–</span> : int(d.totals[k]);
+    : d.unsupported?.includes(k) ? <span className="na" title={why}>Not available</span> : d.totals?.[k] == null ? <span className="muted" title="Not synced yet">–</span> : <CountUp value={d.totals[k]} format={int} />;
 
   return <div className="studio-ov">
     {ig.status && !connected && connectCard}
@@ -59,15 +59,15 @@ export default function StudioOverview({ posts, ig, goto, openPost, connectCard,
       <div className="rsec-head"><h2>Last 30 days</h2><span className="small muted">{fmtDate(b.from)} – {fmtDate(b.to)}</span>
         <span className="spacer" /><button className="btn link small" onClick={() => goto('reporting')}>Full reporting {I.right}</button></div>
       <div className="primary-grid">
-        <Card k="followers" label="Followers" tint="#FBEFF2" accent="#C2507A" spark={(d?.daily || []).map((x: any) => x.followers)}
-          value={!connected ? <span className="muted">–</span> : followers == null ? <span className="muted">–</span> : int(followers)}
+        <Card k="followers" label="Followers" tint="#F9E6EA" accent="#C2507A" spark={(d?.daily || []).map((x: any) => x.followers)}
+          value={!connected ? <span className="muted">–</span> : followers == null ? <span className="muted">–</span> : <CountUp value={followers} format={int} />}
           foot={fchange != null ? <span className={'chg ' + (fchange > 0 ? 'up' : fchange < 0 ? 'down' : 'flat')}><span aria-hidden="true">{fchange > 0 ? '↑' : fchange < 0 ? '↓' : '→'}</span> {fchange >= 0 ? '+' : '−'}{int(Math.abs(fchange))}<span className="chg-vs"> in 30 days</span></span>
             : <span className="chg none">{connected ? 'Growth shows after two days of history' : 'Connect Instagram'}</span>} />
         {(['shares', 'saves'] as const).map(k => { const m = metricOf(k); const v = d?.totals?.[k];
           return <Card key={k} k={k} label={m.label} tint={m.tint} accent={m.colour} value={insightValue(k)} spark={series(k)}
             foot={v == null || d?.unsupported?.includes(k) ? <span className="chg none">{!connected ? 'Connect Instagram' : d?.unsupported?.includes(k) ? why : 'Waiting for a sync'}</span>
               : <Trend c={periodChange(v, d.previous?.[k], !!d.comparable)} label="No earlier data to compare" />} />; })}
-        <Card k="published" label="Posts published" tint="#F3EFE6" accent="#2B3245" value={posts ? int(pubNow) : <span className="muted">…</span>}
+        <Card k="published" label="Posts published" tint="#FBF5EA" accent="#8D6851" value={posts ? <CountUp value={pubNow} format={int} /> : <span className="muted">…</span>}
           foot={<Trend c={change(pubNow, pubBefore)} label={pubBefore ? '' : 'Marked Published in the planner'} />} />
       </div>
     </section>

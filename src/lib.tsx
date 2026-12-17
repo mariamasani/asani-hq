@@ -103,7 +103,7 @@ export const isoDay = (d: Date) => dayKey(d);
 // ── brand logo ──
 // Served by the API so a Super Admin can replace it in Settings > Brand without a code change.
 // The brand colours a Super Admin sets in Settings > Brand. Kept in this browser too, so pages open in the right colours.
-const THEME_KEY = 'asani:theme';
+const THEME_KEY = 'asani:theme:v2';
 export function applyTheme(t: Record<string, string>, el: HTMLElement = document.documentElement) {
   for (const c of THEME_COLOURS) if (isHex(t[c.key])) el.style.setProperty('--' + c.key, t[c.key]);
 }

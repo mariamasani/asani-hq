@@ -74,7 +74,7 @@ describe('section pages and addresses', () => {
 describe('Overview header spacing', () => {
   const px = (sel: string, prop: string) => Number(css.match(new RegExp(sel.replace(/\./g, '\\.') + ' \\{[^}]*' + prop + ':\\s*(?:0 0 )?(\\d+)px'))?.[1]);
   it('leaves clear space between the date, the greeting and the summary', () => {
-    expect(src('src/pages/Overview.tsx')).toContain('className="page-head hero"');
+    expect(src('src/pages/Overview.tsx')).toContain('className="page-head hero home-hero"');
     expect(px('.page-head.hero .eyebrow', 'margin-bottom')).toBeGreaterThanOrEqual(16);
     expect(px('.page-head.hero h1', 'margin')).toBeGreaterThanOrEqual(12);
   });
@@ -107,16 +107,23 @@ describe('option names', () => {
 describe('brand colours', () => {
   const v = (name: string) => css.match(new RegExp(`--${name}: ([^;]+);`))?.[1].trim();
   it('uses the six brand hex codes', () => {
-    expect(v('cream')).toBe('#FBF5EA');
-    expect(v('blush-100')).toBe('#F9E6EA');
-    expect(v('blush')).toBe('#F3C6D0');
-    expect(v('gold')).toBe('#C6A266');
-    expect(v('powder-100')).toBe('#E5EFFA');
-    expect(v('powder')).toBe('#9BBFE2');
+    expect(v('powder')).toBe('#97C2CC');      // soft blue
+    expect(v('powder-100')).toBe('#E9F7FC');  // pale blue
+    expect(v('blush')).toBe('#F3C6D0');       // soft pink
+    expect(v('blush-100')).toBe('#F9E6EA');   // pale pink
+    expect(v('cream')).toBe('#FBF5EA');       // warm cream
+    expect(v('gold')).toBe('#8D6851');        // brown
   });
-  it('the page sits on the cream, and the brand colours show around the app', () => {
-    expect(v('bg')).toBe('var(--cream)');
+  it('the page is an almost-white warm neutral, text is brown, and the pastels highlight', () => {
+    expect(v('bg')).toBe('color-mix(in srgb, var(--cream) 30%, #fff)');
+    expect(v('ink')).toBe('#4A362B');                          // a deep shade of the brown
+    expect(css).toContain('--ink-3: color-mix(in srgb, var(--ink) 8%, var(--gold));');
     expect(css).toContain('.nav a.active { background: var(--blush-100);');
     expect(css).not.toMatch(/gradient\(/);
+  });
+  it('no frosted glass: solid white surfaces', () => {
+    expect(v('blur')).toBe('none');
+    expect(v('glass')).toBe('#FFFFFF');
+    expect(css).not.toMatch(/backdrop-filter:\s*blur/);
   });
 });

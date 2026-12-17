@@ -139,6 +139,13 @@ html.dark .cap .tag{color:#e0f1ff}
 .ovbar{width:100%;max-width:420px;display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex:none}
 .ovbar.rw{max-width:none;width:min(100%, calc((100vh - 110px) * 4 / 5))}
 .ovbar.rw.reel{width:min(100%, calc((100vh - 110px) * 9 / 16))}
+.ovr{display:flex;align-items:center;gap:6px;position:relative}
+.pmore{width:34px;height:34px;border-radius:50%;background:rgba(38,38,38,.9);color:#fff;display:flex;align-items:center;justify-content:center}
+.pmore svg{width:18px;height:18px}
+.pmenu{position:absolute;right:0;top:40px;z-index:60;background:var(--modal);color:var(--fg);border-radius:12px;box-shadow:var(--shadow);padding:6px;min-width:180px;display:none}
+.pmenu.open{display:block}
+.pmenu button{display:block;width:100%;text-align:left;padding:9px 10px;border-radius:8px;font-size:13.5px}
+.pmenu button:hover{background:var(--chip)}
 .vbtn{background:rgba(38,38,38,.9);color:#fff;font-size:12.5px;font-weight:600;padding:7px 14px;border-radius:20px}
 .ovx{color:#fff;width:36px;height:36px;display:flex;align-items:center;justify-content:center}
 .ovx svg{width:24px;height:24px}
@@ -513,7 +520,7 @@ function bind(){
   }
 }
 var lastDrag = 0;
-document.addEventListener("click", function(){ ["menu","mlist"].forEach(function(id){ var m=document.getElementById(id); if(m) m.classList.remove("open"); }); });
+document.addEventListener("click", function(){ ["menu","mlist","pmenu"].forEach(function(id){ var m=document.getElementById(id); if(m) m.classList.remove("open"); }); });
 
 function reorder(){
   var ids = Array.prototype.map.call(document.querySelectorAll("#grid .drag"), function(t){ return t.getAttribute("data-id"); });
@@ -588,8 +595,10 @@ function drawPost(){
   if(x.url && CONFIG.mode==="edit") l3.push('<a class="nlink" href="' + esc(x.url) + '" target="_top">Open post</a>');
   var infoHtml = '<div><b>' + esc(x.title||"untitled") + '</b></div><div>' + l2.join(' &nbsp;·&nbsp; ') + '</div>' + (l3.length ? '<div>' + l3.join(' &nbsp;·&nbsp; ') + '</div>' : '');
 
+  var more = (CONFIG.mode==="edit" && canEdit) ? '<button class="pmore" id="pmore" aria-label="More options" title="More">' + I.dots + '</button>' +
+    '<div class="pmenu" id="pmenu"><button id="pdup">Duplicate post</button>' + (x.url ? '<button id="popen">Open post</button>' : '') + '</div>' : '';
   var h = '<div class="ovbar' + (cur.raw ? ' rw' + (reel?' reel':'') : '') + '"><button class="vbtn" id="vbtn">' + (cur.raw ? 'View preview' : 'View content') + '</button>' +
-          '<button class="ovx" id="close" aria-label="Close">' + I.x + '</button></div>';
+          '<span class="ovr">' + more + '<button class="ovx" id="close" aria-label="Close">' + I.x + '</button></span></div>';
   if(cur.raw){
     var crop = (reel && S.cropOn) ? '<div class="crop"><div class="sh top"></div><div class="sh bot"></div><span class="lbl">grid crop (3:4)</span></div>' : '';
     var cbtn = reel ? '<button class="cropbtn" id="cropbtn">' + (S.cropOn ? 'Hide crop guide' : 'Show crop guide') + '</button>' : '';
@@ -605,7 +614,7 @@ function drawPost(){
   } else {
     h += '<div class="post" role="dialog">' +
       '<div class="ph-h"><span class="av" style="background-image:url(\'' + esc(src(p.image,120)) + '\')"></span><b>' + esc(p.handle||"") + '</b>' +
-      '<span style="margin-left:auto;width:20px;color:var(--fg)">' + I.dots + '</span></div>' +
+      '<span class="pdots" style="margin-left:auto;width:20px;color:var(--fg);cursor:pointer">' + I.dots + '</span></div>' +
       '<div class="media' + (reel?' reel':'') + '">' + med + '</div>' +
       (items.length>1 ? '<div class="dots">' + items.map(function(_,i){ return '<i' + (i===0?' class="on"':'') + '></i>'; }).join("") + '</div>' : '') +
       '<div class="acts">' + I.heart + I.comment + I.share + '<span class="sv">' + I.save + '</span></div>' +
@@ -618,6 +627,17 @@ function drawPost(){
 
   document.getElementById("close").onclick = closePost;
   document.getElementById("vbtn").onclick = function(e){ e.stopPropagation(); cur.raw = !cur.raw; drawPost(); };
+  // three-dot menu: duplicate the post, or open it in the editor
+  var pm = document.getElementById("pmenu");
+  if(pm){
+    var toggle = function(e){ e.stopPropagation(); pm.classList.toggle("open"); };
+    document.getElementById("pmore").onclick = toggle;
+    ov.querySelectorAll(".pdots").forEach(function(d){ d.onclick = toggle; });
+    document.getElementById("pdup").onclick = function(e){ e.stopPropagation(); pm.classList.remove("open"); duplicatePost(x); };
+    var po = document.getElementById("popen"); if(po) po.onclick = function(e){ e.stopPropagation(); openInEditor(x); };
+  }
+  // inside Content Studio, "Open post" opens the editor in place
+  ov.querySelectorAll(".nlink").forEach(function(a){ a.onclick = function(e){ if(!inFrame) return; e.preventDefault(); openInEditor(x); }; });
   var rc = document.getElementById("rcap");
   if(rc) rc.onclick = function(e){ e.stopPropagation(); rc.classList.toggle("open"); };
   var cb = document.getElementById("cropbtn");
@@ -758,6 +778,16 @@ function download(files){
   });
 }
 
+function openInEditor(x){
+  if(inFrame){ try{ parent.postMessage({type:"asani:open", id:x.id}, location.origin); }catch(_){} closePost(); }
+  else if(x.url) location.href = x.url;
+}
+function duplicatePost(x){
+  fetch("/api/records/posts/" + encodeURIComponent(x.id) + "/duplicate", {method:"POST", credentials:"same-origin", headers:{"content-type":"application/json", "x-asani":"1"}, body:"{}"})
+    .then(function(r){ return r.json().then(function(j){ if(!r.ok) throw new Error(j.error||"Couldn't duplicate"); return j; }); })
+    .then(function(){ toast("Duplicated. The copy is in Unscheduled Posts"); try{ if(inFrame) parent.postMessage({type:"asani:changed"}, location.origin); }catch(_){} closePost(); loading=false; fetchData(false); })
+    .catch(function(e){ toast(e.message || "Couldn't duplicate"); });
+}
 function closePost(){ var ov=document.getElementById("ov"); ov.classList.remove("open"); ov.innerHTML=""; cur=null; }
 document.addEventListener("keydown", function(e){
   if(!cur) return;

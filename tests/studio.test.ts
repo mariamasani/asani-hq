@@ -59,10 +59,10 @@ describe('one set of posts for the calendar, list and feed', () => {
     expect(sortPosts(rows, 'title', -1).map(r => r.id)[0]).toBe('e');
     expect(sortPosts(rows, 'status', 1).map(r => r.status)).toEqual(['idea', 'planned', 'planned', 'scheduled', 'published']);
   });
-  it('duplicating keeps the plan but not the publication', () => {
-    const copy = duplicateOf({ ...rows[1], permalink: 'https://instagram.com/p/x', idea: 'idea_1', pinned: true, _created_by: 'u', id: 'b' });
-    expect(copy).toMatchObject({ title: 'Behind (copy)', status: 'planned', format: 'static', pillar: 'Education' });
-    for (const k of ['id', 'published_at', 'permalink', 'idea', 'pinned', '_created_by']) expect(copy).not.toHaveProperty(k);
+  it('duplicating keeps the content but not the date or publication: the copy waits in Unscheduled Posts', () => {
+    const copy = duplicateOf({ ...rows[1], caption: 'Hello', image: DRIVE, permalink: 'https://instagram.com/p/x', idea: 'idea_1', pinned: true, _created_by: 'u', id: 'b' });
+    expect(copy).toMatchObject({ title: 'Behind (copy)', status: 'unscheduled', format: 'static', pillar: 'Education', caption: 'Hello', image: DRIVE });
+    for (const k of ['id', 'date', 'published_at', 'permalink', 'idea', 'pinned', '_created_by']) expect(copy).not.toHaveProperty(k);
   });
   it('the feed: newest first, Instagram posts only, no stories, and real posts not in the plan are added', () => {
     const media = [
@@ -139,9 +139,16 @@ describe('Content Studio pages', () => {
     expect(studioTab('reporting')).toBe('reporting');
     expect(readFileSync('src/studio.ts', 'utf8')).toMatch(/\{ key: 'overview', label: 'Overview' \}, \{ key: 'calendar', label: 'Calendar' \}, \{ key: 'ideas', label: 'Ideas' \}, \{ key: 'reporting', label: 'Reporting' \}/);
   });
-  it('the feed preview is part of the calendar page, beside the planner', () => {
-    expect(page).toMatch(/<div className=\{'studio-split'[\s\S]*<section className="card planner">[\s\S]*<FeedPanel/);
-    expect(page).not.toContain('<iframe');
+  it('the feed preview beside the planner is the original widget, not a simplified copy', () => {
+    expect(page).toMatch(/<div className=\{'studio-split'[\s\S]*<section className="card planner">[\s\S]*<FeedFrame/);
+    expect(page).toContain('<iframe ref={ref} src="/feed/"');
+    expect(page).not.toContain('function FeedPanel');
+    const app = readFileSync('feed/app.html', 'utf8');
+    for (const part of ['id="bPlan"', 'bReadyOut', 'id="bMenu"', '/feed/settings', 'function openPost', 'carousel', '<video', 'View preview', 'showHighlights', 'Duplicate post'])
+      expect(app, part).toContain(part);
+  });
+  it('the post editor has no Owner field', () => {
+    expect(COLLECTION_MAP.posts.fields.map(f => f.key)).not.toContain('owner');
   });
   it('never offers publishing or scheduling to Instagram', () => {
     const all = page + readFileSync('functions/_lib/instagram.ts', 'utf8') + readFileSync('src/studio.ts', 'utf8');
@@ -240,6 +247,21 @@ describe('ideas and posts: new fields, publication dates, ideas into posts', () 
     await json(`/records/posts/${wip.body.id}`, 'PATCH', { date: when });
     expect((await stored(wip.body.id)).status).toBe('in progress');
     expect(await count()).toBe(n0 + 2);
+  });
+  it('duplicating a post or an idea makes a separate record and leaves the original alone', async () => {
+    const p = await json('/records/posts', 'POST', { title: 'Glow reel', date: '2026-12-28T18:00:00.000Z', status: 'scheduled', caption: 'Hi #asani', pillar: 'Product', format: 'reel', image: '/api/files/f1/a.png', asset: 'https://drive.google.com/file/d/abc/view', permalink: 'https://instagram.com/p/z', pinned: true });
+    const before = await stored(p.body.id);
+    const d = await json(`/records/posts/${p.body.id}/duplicate`, 'POST', {});
+    expect(d.status).toBe(200);
+    expect(d.body.id).not.toBe(p.body.id);
+    expect(await stored(d.body.id)).toMatchObject({ title: 'Glow reel (copy)', caption: 'Hi #asani', pillar: 'Product', format: 'reel', image: '/api/files/f1/a.png', asset: 'https://drive.google.com/file/d/abc/view', status: 'unscheduled' });
+    for (const k of ['date', 'permalink', 'pinned', 'published_at']) expect(await stored(d.body.id)).not.toHaveProperty(k);
+    expect(await stored(p.body.id)).toEqual(before);
+    const idea = await json('/records/ideas', 'POST', { title: 'Texture', hook: 'Look closer', pillar: 'Product', status: 'scheduled', image: '/api/files/f2/b.png' });
+    const di = await json(`/records/ideas/${idea.body.id}/duplicate`, 'POST', {});
+    expect(await stored(di.body.id)).toMatchObject({ title: 'Texture (copy)', hook: 'Look closer', pillar: 'Product', image: '/api/files/f2/b.png', status: 'new' });
+    expect((await json(`/records/tasks/${p.body.id}/duplicate`, 'POST', {})).status).toBe(400);
+    expect((await json('/records/posts/nope/duplicate', 'POST', {})).status).toBe(404);
   });
   it('deleting a post from the list archives it rather than erasing it', async () => {
     const r = await json('/records/posts', 'POST', { title: 'To bin' });

@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import { optionLabel } from '../../shared/collections';
 import { ago, fmtDate, int, pct, useApi, useSession, useStored } from '../lib';
-import { I, Seg } from '../ui';
+import { CountUp, I, Seg } from '../ui';
 import { Sparkline, TrendChart, type Point } from '../charts';
 import { GROWTH, METRICS, formatColour, metricOf, periodChange, postTitle, sortByMetric, highlights, type MetricKey } from '../report';
 import { periodBounds, pillarColour, thumbUrl } from '../studio';
@@ -79,7 +79,7 @@ function Report({ d, pillarOf }: { d: any; pillarOf: (n: string) => string }) {
         const c = periodChange(v, d.previous?.[m.key], !!d.comparable);
         return <div key={m.key} className="pmetric" style={{ ['--tint' as any]: m.tint, ['--accent' as any]: m.colour }} data-metric={m.key}>
           <div className="pm-label"><span className="pm-dot" />{m.label}</div>
-          <div className="pm-value">{na(m.key) ? <NA why={why} /> : v == null ? <span className="muted" title="No synced days in this period yet">–</span> : int(v)}</div>
+          <div className="pm-value">{na(m.key) ? <NA why={why} /> : v == null ? <span className="muted" title="No synced days in this period yet">–</span> : <CountUp value={v} format={int} />}</div>
           <div className="pm-foot">{!na(m.key) && v != null ? <ChangePill c={c} label={compareLabel} /> : <span className="chg none">{na(m.key) ? why : 'Waiting for a sync'}</span>}
             <Sparkline values={(d.daily || []).map((x: any) => x[m.key])} colour={m.colour} /></div>
         </div>;
@@ -119,7 +119,7 @@ function Growth({ d, na, why, compareLabel }: { d: any; na: (k: string) => boole
     const v = d.totals?.[k];
     const c = periodChange(v, d.previous?.[k], !!d.comparable);
     return <div className="gstat" key={k}><span className="gstat-label">{label}</span>
-      <b className="num">{na(k) ? <NA why={why} /> : v == null ? <span className="muted">–</span> : int(v)}</b>
+      <b className="num">{na(k) ? <NA why={why} /> : v == null ? <span className="muted">–</span> : <CountUp value={v} format={int} />}</b>
       {!na(k) && v != null && c != null && <span className={'chg mini ' + (c >= 0 ? 'up' : 'down')} title={compareLabel}>{c >= 0 ? '↑' : '↓'} {Math.abs(c * 100).toFixed(0)}%</span>}</div>;
   };
   const f = d.followers || {};
@@ -199,7 +199,7 @@ function Compare({ title, rows, empty, note }: { title: string; rows: any[]; emp
 }
 
 // ── audience ──
-const AUD_TONES = ['#3E7CC4', '#C2507A', '#B8862F'];
+const AUD_TONES = ['#1E8AB0', '#C2507A', '#B8862F'];
 function Audience({ a, why }: { a: any; why: string | null }) {
   const head = <div className="rsec-head"><h2>Audience</h2>{a?.available && <span className="small muted">Your followers, from Instagram · updated {ago(a.at)}</span>}</div>;
   if (!a?.available) return <section className="rsec">{head}<div className="rcard unavailable">

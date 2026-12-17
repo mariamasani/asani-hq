@@ -150,7 +150,7 @@ function Shell({ children }: { children: ReactNode }) {
         <span className="spacer" />
         <NewMenu /><Bell /><ProfileMenu />
       </header>
-      <div className="content">{children}</div>
+      <div className="content"><div key={loc.pathname.split('/').slice(0, 4).join('/')} className="page-fade">{children}</div></div>
     </div>
     {search && <Search onClose={() => setSearch(false)} />}
   </div>;

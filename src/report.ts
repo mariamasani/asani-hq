@@ -5,22 +5,22 @@ import { change } from './studio';
 export type MetricKey = 'shares' | 'saves' | 'comments' | 'likes';
 // shares, saves, comments, likes: the four that matter most, in this order. Colours checked for colour-blind separation.
 export const METRICS: { key: MetricKey; label: string; colour: string; tint: string; verb: string }[] = [
-  { key: 'shares', label: 'Shares', colour: '#3E7CC4', tint: '#E8F0FA', verb: 'shared' },
-  { key: 'saves', label: 'Saves', colour: '#B8862F', tint: '#F8EFDD', verb: 'saved' },
-  { key: 'comments', label: 'Comments', colour: '#C2507A', tint: '#FBE8EF', verb: 'commented on' },
-  { key: 'likes', label: 'Likes', colour: '#7A5CC8', tint: '#EFEAF9', verb: 'liked' },
+  { key: 'shares', label: 'Shares', colour: '#1E8AB0', tint: '#E9F7FC', verb: 'shared' },
+  { key: 'saves', label: 'Saves', colour: '#B8862F', tint: '#FBF5EA', verb: 'saved' },
+  { key: 'comments', label: 'Comments', colour: '#C2507A', tint: '#F9E6EA', verb: 'commented on' },
+  { key: 'likes', label: 'Likes', colour: '#7A5CC8', tint: '#F1ECFA', verb: 'liked' },
 ];
 export const metricOf = (k: MetricKey) => METRICS.find(m => m.key === k)!;
 
 // growth and visibility charts each get their own tone
 export const GROWTH = {
-  followers: { colour: '#2B3245', fill: '#E3BAC5', tint: '#FBEFF2' },
-  reach: { colour: '#3E7CC4', fill: '#9BBFE2', tint: '#EEF4FB' },
-  views: { colour: '#B8862F', fill: '#E2C893', tint: '#FBF5EA' },
+  followers: { colour: '#8D6851', fill: '#F3C6D0', tint: '#FDF3F5' },
+  reach: { colour: '#1E8AB0', fill: '#97C2CC', tint: '#F2FAFD' },
+  views: { colour: '#B8862F', fill: '#E2C893', tint: '#FDF9F1' },
 };
 
-const FORMAT_COLOUR: Record<string, string> = { reel: '#3E7CC4', carousel: '#C2507A', static: '#B8862F', video: '#7A5CC8', story: '#7A5CC8' };
-export const formatColour = (f?: string | null) => FORMAT_COLOUR[String(f || '')] || '#8A90A0';
+const FORMAT_COLOUR: Record<string, string> = { reel: '#1E8AB0', carousel: '#C2507A', static: '#B8862F', video: '#7A5CC8', story: '#7A5CC8' };
+export const formatColour = (f?: string | null) => FORMAT_COLOUR[String(f || '')] || '#8D6851';
 
 // % change vs the previous period, only when that period has as much synced history as this one
 export const periodChange = (now: number | null | undefined, before: number | null | undefined, comparable: boolean) => (comparable ? change(now, before) : null);
@@ -47,7 +47,7 @@ export const postTitle = (p: { title?: string | null; caption?: string | null })
 
 export type Highlight = { key: string; label: string; text: string; tone: string };
 // short answers to "what's working?", built only from figures that exist
-export function highlights(d: any, pillarColour: (name: string) => string = () => '#8A90A0'): Highlight[] {
+export function highlights(d: any, pillarColour: (name: string) => string = () => '#8D6851'): Highlight[] {
   const out: Highlight[] = [];
   const posts: any[] = d?.post_list || [];
   for (const k of ['shares', 'saves'] as MetricKey[]) {
@@ -76,7 +76,7 @@ export function topPosts<T extends { metrics: Record<MetricKey, number | null> }
 
 export type Insight = { key: string; title: string; detail: string; tone: string };
 // at most three observations, each backed by real figures; none when the data is too thin to say anything honest
-export function contentInsights(d: any, pillarColour: (name: string) => string = () => '#8A90A0'): Insight[] {
+export function contentInsights(d: any, pillarColour: (name: string) => string = () => '#8D6851'): Insight[] {
   if (!d) return [];
   const out: Insight[] = [];
   const avg = (g: any, k: MetricKey) => g?.metrics?.[k]?.avg ?? null;
@@ -111,7 +111,7 @@ const label = (f: string) => ({ reel: 'Reel', carousel: 'Carousel', static: 'Sta
 // the next seven days of the content plan, counted from the shared posts store
 export const ACTIVITY = [
   { key: 'planned', label: 'Planned', colour: '#B8862F' },
-  { key: 'scheduled', label: 'Scheduled', colour: '#3E7CC4' },
+  { key: 'scheduled', label: 'Scheduled', colour: '#1E8AB0' },
   { key: 'published', label: 'Published', colour: '#C2507A' },
 ] as const;
 export function activityWeek(posts: { status?: string; date?: string | null; published_at?: string | null }[], today = new Date()) {

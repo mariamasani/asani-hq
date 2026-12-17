@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { optionLabel } from '../shared/collections';
 import { Link } from 'react-router-dom';
 import { initials, useSession } from './lib';
@@ -39,6 +40,7 @@ export const I = {
   play: ic(<path d="M8 5.5v13l10.5-6.5z" />, 12),
   stack: ic(<><rect x="7" y="7" width="12" height="12" rx="2" /><path d="M4 15V6a2 2 0 0 1 2-2h9" /></>, 12),
   download: ic(<path d="M12 4v11M7 10l5 5 5-5M5 20h14" />, 15),
+  dots: ic(<><circle cx="5" cy="12" r="1.4" fill="currentColor" /><circle cx="12" cy="12" r="1.4" fill="currentColor" /><circle cx="19" cy="12" r="1.4" fill="currentColor" /></>, 16),
   spark: ic(<path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.5 6.5l2.5 2.5M15 15l2.5 2.5M6.5 17.5L9 15M15 9l2.5-2.5" />, 15),
 };
 
@@ -136,11 +138,11 @@ export function LineChart({ labels, series, previous, height = 220, fmt, zero = 
   return <div ref={ref} style={{ position: 'relative' }}>
     <svg width="100%" height={height} onMouseLeave={() => setHover(null)} role="img" aria-label={label}
       onMouseMove={e => { const r = (e.currentTarget as SVGElement).getBoundingClientRect(); const i = Math.round(((e.clientX - r.left - pad.l) / (w - pad.l - pad.r)) * (series.length - 1)); setHover(Math.max(0, Math.min(series.length - 1, i))); }}>
-      {[0, .5, 1].map(f => { const v = zero ? top * f : lo0 + (top - lo0) * f; return <g key={f}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} stroke="#F0ECE5" /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" fontSize="10" fill="#8A90A0">{fmt(v)}</text></g>; })}
-      {labels.map((l, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 6} textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'} fontSize="10" fill="#8A90A0">{l}</text>)}
-      {previous && <path d={path(previous)} fill="none" stroke="#E3BAC5" strokeWidth="1.5" strokeDasharray="3 4" />}
-      <path d={path(series)} fill="none" stroke="#2B3245" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} stroke="#C6A266" strokeDasharray="2 3" /><circle cx={x(hover)} cy={y(series[hover])} r="3.5" fill="#2B3245" /></g>}
+      {[0, .5, 1].map(f => { const v = zero ? top * f : lo0 + (top - lo0) * f; return <g key={f}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} style={{ stroke: 'var(--line-2)' }} /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" fontSize="10" style={{ fill: 'var(--ink-3)' }}>{fmt(v)}</text></g>; })}
+      {labels.map((l, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 6} textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'} fontSize="10" style={{ fill: 'var(--ink-3)' }}>{l}</text>)}
+      {previous && <path d={path(previous)} fill="none" style={{ stroke: 'var(--blush)' }} strokeWidth="1.75" strokeDasharray="3 4" />}
+      <path key={series.join(',')} className="trend-line" pathLength={1} d={path(series)} fill="none" style={{ stroke: 'var(--gold)' }} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} style={{ stroke: 'var(--line)' }} strokeDasharray="2 3" /><circle cx={x(hover)} cy={y(series[hover])} r="4" style={{ fill: 'var(--gold)', stroke: '#fff' }} strokeWidth="2" /></g>}
     </svg>
     {hover != null && <div className="pop small" style={{ top: 0, left: Math.min(Math.max(0, x(hover) - 80), w - 170), padding: '6px 10px', pointerEvents: 'none' }}>
       <b>{labels[hover]}</b> · {fmt(series[hover])}{previous && <span className="muted"> · before {fmt(previous[hover] || 0)}</span>}
@@ -151,7 +153,7 @@ export function LineChart({ labels, series, previous, height = 220, fmt, zero = 
 export function Spark({ values, w = 90, h = 26 }: { values: number[]; w?: number; h?: number }) {
   const max = Math.max(1, ...values);
   const d = values.map((v, i) => `${i ? 'L' : 'M'}${(i / Math.max(1, values.length - 1)) * w},${h - (v / max) * (h - 2) - 1}`).join('');
-  return <svg width={w} height={h}><path d={d} fill="none" stroke="#9BBFE2" strokeWidth="1.5" /></svg>;
+  return <svg width={w} height={h}><path d={d} fill="none" style={{ stroke: 'var(--powder)' }} strokeWidth="1.5" /></svg>;
 }
 
 export function BarList({ rows, fmt }: { rows: { label: ReactNode; value: number; sub?: ReactNode; max?: number; over?: boolean }[]; fmt: (n: number) => string }) {
@@ -227,4 +229,55 @@ export function MediaPreview({ src }: { src?: string | null }) {
 export function Embed({ url }: { url: string }) {
   const src = embedUrl(url);
   return src ? <iframe className="embed" src={src} title="Preview" allow="clipboard-write" loading="lazy" /> : null;
+}
+
+// a three-dot menu for a card or row: Edit, Duplicate, Delete and the like.
+// It floats above the page (rendered at the top level), so cards that clip, scroll or lift can't trap it.
+export function MoreMenu({ label, items }: { label: string; items: { label: string; onClick: () => void; danger?: boolean }[] }) {
+  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  const ref = useRef<HTMLSpanElement>(null), pop = useRef<HTMLDivElement>(null);
+  // where the menu goes: under its button, or above it near the bottom of the screen
+  const place = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return null;
+    const below = window.innerHeight - r.bottom > 44 * items.length + 24;
+    return { top: below ? r.bottom + 4 : Math.max(8, r.top - 4 - (44 * items.length + 12)), right: Math.max(8, window.innerWidth - r.right) };
+  };
+  const open = !!at;
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => { if (!ref.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setAt(null); };
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setAt(null);
+    const follow = () => setAt(place());   // stays with its button when the page or a row scrolls
+    document.addEventListener('mousedown', close); document.addEventListener('keydown', key);
+    window.addEventListener('scroll', follow, true); window.addEventListener('resize', follow);
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', key); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); };
+  }, [open]);
+  if (!items.length) return null;
+  const toggle = () => setAt(at ? null : place());
+  return <span ref={ref} className={'more-menu' + (at ? ' open' : '')} onClick={e => e.stopPropagation()} draggable={false} onDragStart={e => e.preventDefault()}>
+    <button type="button" className="icon-btn more-btn" aria-label={label} aria-haspopup="menu" aria-expanded={!!at} onClick={toggle}>{I.dots}</button>
+    {at && createPortal(<div ref={pop} className="pop menu more-pop" role="menu" style={{ position: 'fixed', top: at.top, right: at.right, left: 'auto', zIndex: 95 }} onClick={e => e.stopPropagation()}>
+      {items.map(i => <button key={i.label} type="button" role="menuitem" className={i.danger ? 'danger' : ''} onClick={() => { setAt(null); i.onClick(); }}>{i.label}</button>)}</div>, document.body)}
+  </span>;
+}
+
+// a number that counts up to its value when it first appears or changes; still and exact for reduced motion
+const motionOff = () => typeof window === 'undefined' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || (navigator as any).webdriver;
+export function CountUp({ value, format = (n: number) => String(Math.round(n)), ms = 700 }: { value: number; format?: (n: number) => string; ms?: number }) {
+  const [shown, setShown] = useState(() => motionOff() ? value : 0);
+  const from = useRef(shown);
+  useEffect(() => {
+    if (motionOff() || !isFinite(value)) { setShown(value); return; }
+    const start = performance.now(), a = from.current, b = value;
+    let raf = 0;
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / ms), e = 1 - Math.pow(1 - p, 3);
+      const v = a + (b - a) * e; setShown(v); from.current = v;
+      if (p < 1) raf = requestAnimationFrame(tick); else { setShown(b); from.current = b; }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <span className="count-up" data-value={value}>{format(Number.isInteger(value) ? Math.round(shown) : shown)}</span>;
 }

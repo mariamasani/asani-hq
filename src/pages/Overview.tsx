@@ -4,7 +4,8 @@ import { api, fmtDate, money, useApi, useSession, dayKey } from '../lib';
 import { useActions } from '../actions';
 import { Agenda, itemDay, useCalendar, type CalItem } from '../calendar';
 import { QuickCapture } from '../capture';
-import { Empty, I, LineChart, NotConnected, Person, Status } from '../ui';
+import { CountUp, Empty, I, LineChart, NotConnected, Person, Status } from '../ui';
+import { Sparkline } from '../charts';
 
 type W = { id: string; on: boolean };
 const WIDGETS: { id: string; label: string; span?: number; section?: string }[] = [
@@ -59,11 +60,11 @@ export default function Overview() {
 
   const body: Record<string, () => ReactNode> = {
     sales: () => !d ? null : d.sales.month?.connected === false ? <NotConnected what="Shopify" /> : d.sales.month?.error ? <div className="error">{d.sales.month.error}</div> :
-      <div className="grid g4" style={{ gap: 12 }}>
-        <Metric label="Revenue today" s={d.sales.today} k="totalSales" />
-        <Metric label="Revenue this week" s={d.sales.week} k="totalSales" />
-        <Metric label="Revenue this month" s={d.sales.month} k="totalSales" />
-        <Metric label="Orders this month" s={d.sales.month} k="orders" count sub={`${money(d.sales.month.current.aov, 2)} average order`} />
+      <div className="primary-grid revenue-grid">
+        <Metric label="Revenue today" s={d.sales.today} k="totalSales" tint="var(--powder-100)" accent="#1E8AB0" />
+        <Metric label="Revenue this week" s={d.sales.week} k="totalSales" tint="var(--blush-100)" accent="#C2507A" />
+        <Metric label="Revenue this month" s={d.sales.month} k="totalSales" tint="var(--cream)" accent="#B8862F" spark={d.sales.month.series} />
+        <Metric label="Orders this month" s={d.sales.month} k="orders" count tint="#F1ECFA" accent="#7A5CC8" sub={`${money(d.sales.month.current.aov, 2)} average order`} />
       </div>,
     priorities: () => <>
       <QuickCapture onDone={o.reload} />
@@ -100,17 +101,19 @@ export default function Overview() {
   const shopifyOff = d?.sales?.month?.connected === false;
   // one "connect Shopify" note is enough; the other sales widgets wait until it's connected
   const visible = layout.filter(w => w.on).map(w => WIDGETS.find(x => x.id === w.id)!).filter(w => w && allowedW(w) && !(shopifyOff && ['chart', 'bestsellers', 'stock'].includes(w.id)));
-  return <>
-    <div className="page-head hero">
-      <div><div className="eyebrow">{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
-        <h1 className="title-xl">{greeting()}{me.user.name ? `, ${me.user.name.split(' ')[0]}` : ''}</h1>
-        {d && <p>{summary(d)}</p>}</div>
+  return <div className="home">
+    <div className="page-head hero home-hero">
+      <div>
+        <div className="eyebrow home-date"><span className="home-dot" />{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
+        <h1 className="title-xl">{greeting()}{me.user.name ? <>, <span className="home-name">{me.user.name.split(' ')[0]}</span></> : ''}</h1>
+        {d && <div className="home-summary">{facts(d).map(f => <span key={f.text} className={'fact ' + f.tone}>{f.text}</span>)}</div>}
+      </div>
       <button className="btn ghost sm" onClick={() => editing ? saveLayout() : setEditing(true)}>{editing ? 'Save dashboard' : 'Customise'}</button>
     </div>
 
-    {quick.length > 0 && !editing && <div className="row desk-only" style={{ marginBottom: 20, gap: 8 }}>
-      <span className="small muted" style={{ marginRight: 4 }}>Quick add</span>
-      {quick.map(q => <button key={q.label} className="btn ghost sm" onClick={q.go}>{I.plus} {q.label}</button>)}
+    {quick.length > 0 && !editing && <div className="quick-row desk-only" aria-label="Quick add">
+      <span className="quick-label">Quick add</span>
+      {quick.map((q, i) => <button key={q.label} className={'quick-pill q' + (i % 4)} onClick={q.go}>{I.plus}<span>{q.label}</span></button>)}
     </div>}
 
     {editing ? <div className="card" style={{ maxWidth: 560 }}>
@@ -123,21 +126,32 @@ export default function Overview() {
       <div className="row" style={{ marginTop: 14 }}><button className="btn" onClick={saveLayout}>Save</button><button className="btn ghost" onClick={() => setLayout(DEFAULT)}>Reset</button><button className="btn link" onClick={() => setEditing(false)}>Cancel</button></div>
     </div> : <div className="grid g3 top">
       {o.error && <div className="error spanall">{o.error}</div>}
-      {visible.map(w => <section key={w.id} className={'card' + (w.span === 3 ? ' spanall' : w.span === 2 ? ' span2' : '')} style={w.id === 'sales' ? { background: 'transparent', border: 0, boxShadow: 'none', padding: 0 } : undefined}>
-        {w.id !== 'sales' && <div className="card-head"><h2>{w.label}</h2></div>}
+      {visible.map(w => <section key={w.id} data-widget={w.id} className={'card ow ow-' + (TONE[w.id] || 'plain') + (w.span === 3 ? ' spanall' : w.span === 2 ? ' span2' : '')} style={w.id === 'sales' ? { background: 'transparent', border: 0, boxShadow: 'none', padding: 0 } : undefined}>
+        {w.id !== 'sales' && <div className="card-head ow-head"><span className="ow-ic" aria-hidden="true">{ICONS[w.id] || I.spark}</span><h2>{w.label}</h2></div>}
         {!d && w.id !== 'meetings' && w.id !== 'alerts' ? <p className="small muted">Loading…</p> : body[w.id]()}
       </section>)}
       {!visible.length && <div className="card spanall"><Empty title="An empty dashboard">Use Customise to choose what shows here.</Empty></div>}
     </div>}
-  </>;
+  </div>;
 }
 
-function Metric({ label, s, k, count, sub }: { label: string; s: any; k: string; count?: boolean; sub?: string }) {
-  if (!s || s.error) return <div className="card kpi"><div className="label">{label}</div><div className="value muted">–</div></div>;
+// each widget gets a small icon and a pastel accent, so different kinds of information are easy to tell apart
+const TONE: Record<string, string> = { priorities: 'pink', meetings: 'blue', alerts: 'cream', deadlines: 'pink', reminders: 'cream', content: 'blue', campaigns: 'pink', chart: 'cream', bestsellers: 'blue', stock: 'cream', launches: 'blue', development: 'pink' };
+const ICONS: Record<string, ReactNode> = { priorities: I.check, meetings: I.clock, alerts: I.bell, deadlines: I.planner, reminders: I.bell, content: I.insta, campaigns: I.marketing,
+  chart: I.finance, bestsellers: I.commerce, stock: I.products, launches: I.spark, development: I.products };
+
+function Metric({ label, s, k, count, sub, tint, accent, spark }: { label: string; s: any; k: string; count?: boolean; sub?: string; tint: string; accent: string; spark?: number[] }) {
+  const style = { ['--tint' as any]: tint, ['--accent' as any]: accent };
+  if (!s || s.error) return <div className="pmetric kpi" style={style}><div className="pm-label"><span className="pm-dot" />{label}</div><div className="pm-value muted">–</div></div>;
   const now = s.current[k], before = s.prior[k];
   const delta = before ? (now - before) / before : null;
-  return <div className="card kpi"><div className="label">{label}</div><div className="value">{count ? now : money(now)}</div>
-    <div className={'sub ' + (delta == null ? '' : delta >= 0 ? 'up' : 'down')}>{delta == null ? sub || 'No sales in the previous period' : `${delta >= 0 ? '↑' : '↓'} ${Math.abs(delta * 100).toFixed(0)}% vs previous${sub ? ' · ' + sub : ''}`}</div></div>;
+  return <div className="pmetric kpi" style={style}>
+    <div className="pm-label"><span className="pm-dot" />{label}</div>
+    <div className="pm-value"><CountUp value={now} format={count ? (n => String(Math.round(n))) : (n => money(n))} /></div>
+    <div className="pm-foot">{delta == null ? <span className="chg none">{sub || 'No sales in the previous period'}</span>
+      : <span className={'chg ' + (delta >= 0 ? 'up' : 'down')}>{delta >= 0 ? '↑' : '↓'} {Math.abs(delta * 100).toFixed(0)}%<span className="chg-vs"> vs previous{sub ? ' · ' + sub : ''}</span></span>}
+      {spark && <Sparkline values={spark} colour={accent} />}</div>
+  </div>;
 }
 
 function List({ items, empty, render, onOpen }: { items: any[]; empty: string; render: (x: any) => any[]; onOpen: (x: any) => void }) {
@@ -157,11 +171,12 @@ function Alerts() {
     <span className="swatch" style={{ marginTop: 6, background: i.kind === 'integration' ? 'var(--bad)' : 'var(--gold)' }} /><span style={{ flex: 1 }}>{i.title}</span></div>)}</>;
 }
 
-function summary(d: any) {
-  const bits: string[] = [];
+// today in a few small coloured notes
+function facts(d: any): { text: string; tone: string }[] {
+  const out: { text: string; tone: string }[] = [];
   const due = d.tasks.today.length, late = d.tasks.overdue.length;
-  if (due) bits.push(`${due} task${due > 1 ? 's' : ''} due today`);
-  if (late) bits.push(`${late} overdue`);
-  if (d.posts.filter((p: any) => p.date.slice(0, 10) === new Date().toISOString().slice(0, 10)).length) bits.push('content going out today');
-  return bits.length ? bits.join(', ') + '.' : 'Nothing urgent today.';
+  if (due) out.push({ text: `${due} task${due > 1 ? 's' : ''} due today`, tone: 'pink' });
+  if (late) out.push({ text: `${late} overdue`, tone: 'bad' });
+  if (d.posts.filter((p: any) => p.date.slice(0, 10) === new Date().toISOString().slice(0, 10)).length) out.push({ text: 'Content going out today', tone: 'blue' });
+  return out.length ? out : [{ text: 'Nothing urgent today', tone: 'cream' }];
 }
