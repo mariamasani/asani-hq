@@ -91,7 +91,7 @@ describe('Home with Shopify', () => {
     const d = await (await call(env, '/overview', { cookie: admin.cookie })).json() as any;
     expect(d.sales.today.current.orders).toBe(3);   // the order without an address still counts; the test order doesn't
     expect(d.sales.today.current.totalSales).toBe(87);
-    expect(d.sales).not.toHaveProperty('week');
+    for (const k of ['today', 'yesterday', 'week', 'month']) expect(d.sales).toHaveProperty(k);
     expect(d.projectDates.map((x: any) => x.title)).toEqual(['Logo signed off · Rebrand', 'Rebrand deadline']);
     expect(d.productLaunches).toEqual([expect.objectContaining({ name: 'Night balm', date: day(30) })]);
   });

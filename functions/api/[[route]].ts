@@ -1478,9 +1478,9 @@ app.get('/home/globe', async c => {
 app.get('/overview', async c => {
   const u = c.get('user');
   const safe = async (p: () => Promise<any>) => { try { return await p(); } catch (e: any) { return { connected: true, error: e.message }; } };
-  const [today, month, stock] = may(c, 'commerce')
-    ? await Promise.all([safe(() => salesSummary(c.env, 'today')), safe(() => salesSummary(c.env, 'this_month')), safe(() => inventory(c.env))])
-    : [null, null, null];
+  const [today, yesterday, week, month, stock] = may(c, 'commerce')
+    ? await Promise.all([safe(() => salesSummary(c.env, 'today')), safe(() => salesSummary(c.env, 'yesterday')), safe(() => salesSummary(c.env, 'this_week')), safe(() => salesSummary(c.env, 'this_month')), safe(() => inventory(c.env))])
+    : [null, null, null, null, null];
   const strip = (s: any) => s && (s.connected === false || s.error ? s : { connected: true, current: s.current, prior: s.prior, labels: s.labels, series: s.series, previous: s.previous, currency: s.currency, products: s.products.slice(0, 5) });
   const records = async (col: string) => may(c, COLLECTION_MAP[col].section)
     ? (await c.env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = 0').bind(col).all<any>()).results.map(rowOut) : [];
@@ -1488,7 +1488,7 @@ app.get('/overview', async c => {
   const todayKey = new Date().toISOString().slice(0, 10), in14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
   const mine = tasks.filter((t: any) => t.status !== 'completed' && (!t.assignee || t.assignee === u.id));
   return c.json({
-    sales: { today: strip(today), month: strip(month) },
+    sales: { today: strip(today), yesterday: strip(yesterday), week: strip(week), month: strip(month) },
     stock: stock && (stock.connected === false || stock.error ? stock : { connected: true, needsAction: stock.needsAction, products: stock.products.slice(0, 8) }),
     tasks: {
       today: mine.filter((t: any) => t.due && t.due.slice(0, 10) === todayKey).sort((a: any, b: any) => a.due.localeCompare(b.due)),

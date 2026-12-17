@@ -20,7 +20,9 @@ const reduced = () => typeof window !== 'undefined' && window.matchMedia?.('(pre
 
 const THEME = {
   day: { bg: ['#FFFDFC', '#FBF3F4'], sphere: ['#FFFFFF', '#F8EBEE', '#EBCBD5', '#D9A9B9'], land: [150, 92, 112], landLo: 0.14, landHi: 0.62, rim: 'rgba(255,255,255,0.85)', halo: 'rgba(232, 178, 196, 0.28)', haloOut: 'rgba(232, 178, 196, 0)', ping: [201, 63, 104] },
-  night: { bg: ['#0E1530', '#18224A'], sphere: ['#2A3A6E', '#1A2652', '#111A3D', '#0A1130'], land: [255, 222, 206], landLo: 0.26, landHi: 0.95, rim: 'rgba(150, 170, 255, 0.35)', halo: 'rgba(110, 130, 230, 0.22)', haloOut: 'rgba(110, 130, 230, 0)', ping: [255, 140, 176] },
+  // dusk rather than black: plum and rose, so the pink stays at night
+  night: { bg: ['#4A2C4E', '#6B3F62'], sphere: ['#D79AB5', '#A86A8E', '#7A4A6E', '#56324F'], land: [255, 214, 226], landLo: 0.3, landHi: 0.95, rim: 'rgba(255, 200, 220, 0.45)', halo: 'rgba(240, 150, 190, 0.30)', haloOut: 'rgba(240, 150, 190, 0)', ping: [255, 150, 186] },
+
 };
 
 export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; label: string; mode: GlobeMode; onHover?: (p: GlobePlace | null, x: number, y: number) => void }) {
@@ -51,7 +53,7 @@ export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; 
       ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
       if (theme.current === 'night') for (const s of stars) {
         const a = 0.25 + 0.35 * (still ? 0.5 : 0.5 + 0.5 * Math.sin(t / 1400 + s.tw));
-        ctx.fillStyle = `rgba(235, 238, 255, ${a})`; ctx.fillRect(s.x * w, s.y * h * 0.75, s.size, s.size);
+        ctx.fillStyle = `rgba(255, 236, 244, ${a})`; ctx.fillRect(s.x * w, s.y * h * 0.75, s.size, s.size);
       }
       const R = Math.min(w, h) * 0.3, cx = w / 2, cy = h * 0.4;
 
@@ -82,7 +84,7 @@ export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; 
       }
       // a soft shadow on the far side, and a fine rim of light
       const shade = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.3, R * 0.6, cx, cy, R);
-      shade.addColorStop(0, night ? 'rgba(4, 8, 24, 0)' : 'rgba(120, 60, 80, 0)'); shade.addColorStop(1, night ? 'rgba(4, 8, 24, 0.45)' : 'rgba(120, 60, 80, 0.10)');
+      shade.addColorStop(0, night ? 'rgba(30, 12, 34, 0)' : 'rgba(120, 60, 80, 0)'); shade.addColorStop(1, night ? 'rgba(30, 12, 34, 0.40)' : 'rgba(120, 60, 80, 0.10)');
       ctx.fillStyle = shade; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = T.rim; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, R - 0.5, 0, Math.PI * 2); ctx.stroke();
 

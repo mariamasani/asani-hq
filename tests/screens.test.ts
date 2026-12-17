@@ -1283,16 +1283,27 @@ describe('Commerce with Shopify connected', () => {
     await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
-  it('Home: a third-width globe of real orders with hover details, today’s calendar and tasks, and compact cards', async () => {
+  it('Home: a masthead with the quote, the globe beside business performance, a Today section and Business at a glance', async () => {
     for (const o of state.orders) if (!o.ship) o.ship = { lat: 51.5, lng: -0.1, country: 'GB' };
     state.orders.push({ id: 'gid://shopify/Order/2010', name: '#2010', createdAt: new Date(Date.now() - 60000).toISOString(), total: 52, customer: 'Noa', lines: [{ title: 'Glow body oil', qty: 1, price: 52, productId: P(2) }], ship: { country: 'US' } });
     await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
     await visit('/', '.hero-globe .hg-value');
-    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['quote', 'orders', 'calendar', 'tasks', 'month', 'deadlines', 'upcoming', 'stock']);
-    const hero = await page.locator('.hero-globe').boundingBox(), main = await page.locator('.home-main').boundingBox();
+    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['quote', 'orders', 'performance', 'today', 'calendar', 'tasks', 'upcoming', 'deadlines', 'stock']);
+    const hero = await page.locator('.hero-globe').boundingBox(), band = await page.locator('.home-band').boundingBox(), perf = await page.locator('.home-perf').boundingBox();
     expect(Math.abs(hero!.width - hero!.height)).toBeLessThan(2);                     // square
-    expect(hero!.width / main!.width).toBeGreaterThan(0.28); expect(hero!.width / main!.width).toBeLessThan(0.36);   // a third of the width
-    for (const l of ['Revenue today', 'Orders today', 'This month']) expect(await page.textContent('.hero-globe .hg-figs')).toContain(l);
+    expect(Math.abs(perf!.height - hero!.height)).toBeLessThan(2);                    // performance sits beside it, the same height
+    expect(hero!.width / band!.width).toBeGreaterThan(0.25); expect(hero!.width / band!.width).toBeLessThan(0.4);
+    // the quote sits directly under the greeting
+    const h1 = await page.locator('.home-head h1').boundingBox(), q = await page.locator('.home-quote').boundingBox();
+    expect(q!.y).toBeGreaterThan(h1!.y); expect(q!.y).toBeLessThan(hero!.y);
+    const figs = await page.textContent('.hero-globe .hg-figs');
+    for (const l of ['Revenue today', 'Orders today']) expect(figs).toContain(l);
+    expect(figs).not.toContain('This month');                                          // no duplicate of the performance card
+    for (const m of ['yesterday', 'week', 'month']) expect(await page.textContent(`.hp-fig[data-metric=${m}] .hp-value`)).toMatch(/£[\d,.]+/);
+    // Today: a mini calendar beside the schedule and tasks, on one row
+    const cal = await page.locator('.ht-cal').boundingBox(), tk = await page.locator('.ht-tasks').boundingBox();
+    expect(Math.abs(cal!.y - tk!.y)).toBeLessThan(2);
+    expect(await page.locator('.ht-cal button').count()).toBeGreaterThan(27);
     expect(['day', 'night']).toContain(await page.getAttribute('.hero-globe', 'data-mode'));
     await page.waitForSelector('.hg-live');
     // hover a marker: the country, its orders and revenue
@@ -1316,12 +1327,13 @@ describe('Commerce with Shopify connected', () => {
     await page.emulateMedia({ reducedMotion: null });
     const { quoteOfTheDay } = await import('../shared/quotes');
     expect(await page.textContent('.home-quote blockquote')).toContain(quoteOfTheDay().text);
-    expect(await page.textContent('[data-widget=month]')).toMatch(/vs the same days last month|No sales in the same days last month/);
-    expect(await page.textContent('[data-widget=calendar] h2')).toBe('Today');
-    expect(await page.textContent('[data-widget=tasks] h2')).toBe('Today’s tasks');
+    expect(await page.textContent('[data-widget=performance]')).toMatch(/the same days last month/);
+    expect(await page.textContent('#home-today')).toBe('Today');
+    expect(await page.textContent('[data-widget=tasks] h3')).toBe('Today’s tasks');
+    expect(await page.textContent('#home-glance')).toBe('Business at a glance');
     expect(await page.$('.quick-row')).toBeNull();
     await page.screenshot({ path: `${shots}/home-globe.png` });
-    // and at night: midnight blue, in a second tab with the clock set to 10pm
+    // and at night: plum dusk, in a second tab with the clock set to 10pm
     const night = await page.context().newPage();
     const ten = new Date(); ten.setHours(22, 0, 0, 0);
     await night.clock.setFixedTime(ten);

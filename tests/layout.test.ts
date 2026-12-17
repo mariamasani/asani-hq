@@ -101,7 +101,7 @@ describe('section pages and addresses', () => {
 describe('Overview header spacing', () => {
   const px = (sel: string, prop: string) => Number(css.match(new RegExp(sel.replace(/\./g, '\\.') + ' \\{[^}]*' + prop + ':\\s*(?:0 0 )?(\\d+)px'))?.[1]);
   it('leaves clear space between the date, the greeting and the summary', () => {
-    expect(src('src/pages/Overview.tsx')).toContain('className="page-head hero home-hero"');
+    expect(src('src/pages/Overview.tsx')).toContain('className="page-head hero home-hero home-head"');
     expect(px('.page-head.hero .eyebrow', 'margin-bottom')).toBeGreaterThanOrEqual(16);
     expect(px('.page-head.hero h1', 'margin')).toBeGreaterThanOrEqual(12);
   });

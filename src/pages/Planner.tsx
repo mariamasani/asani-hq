@@ -39,7 +39,8 @@ function CalendarHub() {
   const { me, can, toast } = useSession();
   const { openItem, newEvent, create, version, openEventId } = useActions();
   const [view, setView] = useStored<View>('asani.planner.view', (me.user.settings?.plannerView as View) || 'week');
-  const [anchor, setAnchor] = useState(() => new Date());
+  // ?date=YYYY-MM-DD (from Home's mini calendar) opens on that day
+  const [anchor, setAnchor] = useState(() => { const q = new URLSearchParams(location.search).get('date'); const d = q && /^\d{4}-\d{2}-\d{2}$/.test(q) ? new Date(q + 'T12:00:00') : null; return d && !isNaN(+d) ? d : new Date(); });
   const [q, setQ] = useState('');
   const [searching, setSearching] = useState(false);
   const [hidden, setHidden] = useStored<string[]>('asani.planner.layers', []);
@@ -200,7 +201,7 @@ function Shimmer({ rows = 3 }: { rows?: number }) {
   return <div className="pl-shimmer" aria-label="Loading">{Array.from({ length: rows }, (_, n) => <span key={n} style={{ width: `${92 - (n % 3) * 18}%` }} />)}</div>;
 }
 
-function MiniMonth({ anchor, onPick, marks }: { anchor: Date; onPick: (d: Date) => void; marks: Set<string> }) {
+export function MiniMonth({ anchor, onPick, marks }: { anchor: Date; onPick: (d: Date) => void; marks: Set<string> }) {
   const [month, setMonth] = useState(() => new Date(anchor.getFullYear(), anchor.getMonth(), 1));
   useEffect(() => { setMonth(new Date(anchor.getFullYear(), anchor.getMonth(), 1)); }, [anchor.getFullYear(), anchor.getMonth()]);
   const start = addDays(month, -((month.getDay() + 6) % 7));
