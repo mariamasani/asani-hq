@@ -199,7 +199,7 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
   const save = async () => {
     setBusy(true); setErr(null);
     try {
-      const payload = Object.fromEntries(cd.fields.filter(f => !f.system).map(f => [f.key, form[f.key] ?? null]));
+      const payload = Object.fromEntries(cd.fields.filter(f => !f.system && !f.hidden).map(f => [f.key, form[f.key] ?? null]));
       const r = rec ? await api(`/records/${current.collection}/${rec.id}`, { method: 'PATCH', body: payload }) : await api(`/records/${current.collection}`, { body: payload });
       bust(current.collection);
       toast(r._automation || (rec ? 'Saved' : `${cd.singular[0].toUpperCase() + cd.singular.slice(1)} added`));
@@ -223,7 +223,7 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
   };
   // media fields show their own preview, so only plain link fields get the one at the bottom
   const link = ['link', 'drive', 'asset', 'docs'].filter(k => cd.fields.find(f => f.key === k)?.type === 'url').map(k => form[k]).find(Boolean);
-  const fields = cd.fields.filter(f => !f.system);
+  const fields = cd.fields.filter(f => !f.system && !f.hidden);
   return <Drawer title={rec ? titleOf(current.collection, rec) : `New ${cd.singular}`} onClose={onClose}
     footer={canEdit ? <>
       <button className="btn" onClick={save} disabled={busy}>{busy ? 'Saving…' : rec ? 'Save changes' : `Add ${cd.singular}`}</button>
@@ -280,7 +280,7 @@ export function RecordTable({ collection, rows, onOpen, filter }: { collection: 
     .filter(r => !q || JSON.stringify(r).toLowerCase().includes(q.toLowerCase()))
     .sort((a, b) => String(a[sort.k] ?? '￿').localeCompare(String(b[sort.k] ?? '￿'), undefined, { numeric: true }) * sort.dir), [rows, q, status, sort, filter]);
   const cols = def.listFields.map(k => def.fields.find(f => f.key === k)!);
-  const exportCsv = () => download(`asani-${def.key}.csv`, toCsv([def.fields.filter(f => !f.system).map(f => f.label), ...list.map(r => def.fields.filter(f => !f.system).map(f => plain(f, r[f.key], dir)))]));
+  const exportCsv = () => download(`asani-${def.key}.csv`, toCsv([def.fields.filter(f => !f.system && !f.hidden).map(f => f.label), ...list.map(r => def.fields.filter(f => !f.system && !f.hidden).map(f => plain(f, r[f.key], dir)))]));
   return <div className="card flush">
     <div className="row" style={{ padding: '12px 14px', borderBottom: '1px solid var(--line-2)' }}>
       <input className="input" style={{ maxWidth: 240 }} placeholder={`Filter ${def.label.toLowerCase()}`} value={q} onChange={e => setQ(e.target.value)} />

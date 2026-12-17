@@ -1070,7 +1070,7 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     await page.selectOption('.folder-dialog select', 'Guidelines');
     await page.click('.folder-dialog button[type=submit]');
     await page.waitForSelector('.lib-row:has-text("Brand guidelines 2026")', { state: 'detached' });
-    expect(await page.textContent('.lib-folder[data-folder="Guidelines"]')).toContain('1 file');
+    await page.waitForSelector('.lib-folder[data-folder="Guidelines"]:has-text("1 file")');
     await page.click('.lib-cat:has-text("Branding")');
     await page.click('.icon-seg button:has-text("Cards")');
     await page.waitForSelector('.lib-card');
@@ -1514,5 +1514,207 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     await page.waitForSelector('.drawer header:has-text("Approve label copy")');
     expect(await page.locator('.drawer .checklist .cl-row:not(.add)').count()).toBe(2);
     await page.keyboard.press('Escape');
+  });
+});
+
+describe('Products', () => {
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
+  const data = async (id: string) => JSON.parse((await env.DB.prepare('SELECT data FROM records WHERE id = ?').bind(id).first<{ data: string }>())!.data);
+  const post = async (col: string, body: any) => (await (await call(env, `/records/${col}`, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()) as any;
+  const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+  const drag = async (from: string, to: string) => {
+    const dt = await page.evaluateHandle(() => new DataTransfer());
+    await page.dispatchEvent(from, 'dragstart', { dataTransfer: dt });
+    await page.dispatchEvent(to, 'dragover', { dataTransfer: dt });
+    await page.dispatchEvent(to, 'drop', { dataTransfer: dt });
+  };
+  let lab = '', balm = '';
+  beforeAll(async () => {
+    lab = (await post('manufacturers', { name: 'Lumi Labs', kind: 'manufacturer', contact: 'Ines', moq: '1,000 units', lead: '8 weeks' })).id;
+    await post('products', { name: 'Good Gloss', category: 'Lips', status: 'ready to launch', rrp: 18, manufacturer: lab, size: '8ml' });
+    await post('products', { name: 'Body Oil', category: 'Body', status: 'live', rrp: 34 });
+    // a product saved before the redesign, with an old status
+    await env.DB.prepare("INSERT INTO records (id, collection, data, created_by, updated_by) VALUES ('prod_balm', 'products', ?, ?, ?)")
+      .bind(JSON.stringify({ name: 'Cloud Balm', category: 'Lips', status: 'samples received', rrp: 16 }), adminId, adminId).run();
+    balm = 'prod_balm';
+  });
+
+  it('opens on visual product cards with a quiet status, price and manufacturer, and filters by status', async () => {
+    await visit('/products/products', '.pc-card');
+    expect(await page.$$eval('.pc-card .pc-name', n => n.map(x => x.textContent))).toEqual(['Cloud Balm', 'Good Gloss', 'Body Oil']);
+    const gloss = page.locator('.pc-card', { hasText: 'Good Gloss' });
+    expect(await gloss.locator('.pd-status').textContent()).toBe('Ready to launch');
+    expect(await gloss.locator('.pc-price').textContent()).toBe('£18.00');
+    expect(await gloss.locator('.pc-maker').textContent()).toBe('Lumi Labs');
+    expect(await page.locator('.pc-card', { hasText: 'Cloud Balm' }).locator('.pd-status').textContent()).toBe('Sampling');
+    expect(await page.$('.pc-card .badge')).toBeNull();   // no colourful badges
+    await page.screenshot({ path: `${shots}/products-cards.png`, fullPage: true });
+    await page.click('.chips .chip:has-text("Live")');
+    expect(await page.$$eval('.pc-card .pc-name', n => n.map(x => x.textContent))).toEqual(['Body Oil']);
+    await page.click('.chips .chip:has-text("All")');
+    await gloss.click();
+    await page.waitForSelector('.pd-head h1');
+    expect(new URL(page.url()).pathname).toMatch(/^\/products\/products\/prod_/);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent!.replace(/ \d+\/\d+$/, '')))).toEqual(['Overview', 'Development', 'Packaging', 'Compliance', 'Launch']);
+    expect(errors).toEqual([]);
+  });
+
+  it('a new product needs only a name, then its own page opens', async () => {
+    await visit('/products/products', '.pc-card');
+    await page.click('.pd-toolbar button:has-text("New product")');
+    expect(await page.$$eval('.pd-modal label.field', l => l.map(x => x.childNodes[0].textContent))).toEqual(['Product name', 'Category', 'Status', 'Product image']);
+    await page.fill('.pd-modal label.field:has-text("Product name") input', 'Lash Serum');
+    await page.click('.pd-modal button:has-text("Add")');
+    await page.waitForSelector('.pd-head h1:has-text("Lash Serum")');
+    expect(await page.textContent('.pd-head .stage-select select option:checked')).toBe('Concept');
+    expect(errors).toEqual([]);
+  });
+
+  it('the product page: overview, development stage and log, packaging, compliance and launch, all saved on the product', async () => {
+    await visit(`/products/products/${balm}`, '.pd-head h1');
+    // overview: details read as text and open into a short form
+    await page.click('.pd-block:has(h2:text-is("About")) button:has-text("Add")');
+    await page.fill('.pd-block:has(h2:text-is("About")) textarea', 'A cloud-soft overnight lip balm.');
+    await page.click('.pd-block:has(h2:text-is("About")) button:has-text("Save")');
+    await expect.poll(async () => (await data(balm)).description).toBe('A cloud-soft overnight lip balm.');
+    expect(await page.textContent('.pd-glance:has-text("Development")')).toContain('Reviewing samples');
+    await page.click('.pd-more summary');
+    expect(await page.isVisible('.pd-more .pd-facts')).toBe(true);
+    await page.screenshot({ path: `${shots}/products-overview.png`, fullPage: true });
+
+    // development: move to Approved and log sample feedback
+    await page.click('.tabs button:has-text("Development")');
+    await page.waitForSelector('.pd-steps');
+    expect(await page.textContent('.pd-steps li.on')).toBe('Reviewing samples');
+    await page.click('.pd-steps button:has-text("Approved")');
+    await expect.poll(async () => (await data(balm)).dev_stage).toBe('approved');
+    expect((await data(balm)).status).toBe('sampling');
+    await page.click('.pd-block-head button:has-text("Sample feedback")');
+    await page.fill('.pd-logform textarea', 'Shade 2 is perfect, a touch less wax');
+    await page.fill('.pd-logform input[placeholder="https://"]', 'drive.google.com/file/d/abc');
+    await page.click('.pd-logform button:has-text("Add to log")');
+    await page.waitForSelector('.pd-log li');
+    expect(await page.textContent('.pd-log .pd-log-kind')).toBe('Sample feedback');
+    await expect.poll(async () => (await data(balm)).dev_log?.length).toBe(1);
+    const log = (await data(balm)).dev_log;
+    expect(log).toEqual([expect.objectContaining({ kind: 'sample feedback', text: 'Shade 2 is perfect, a touch less wax', link: 'https://drive.google.com/file/d/abc' })]);
+    await page.screenshot({ path: `${shots}/products-development.png`, fullPage: true });
+
+    // packaging
+    await page.click('.tabs button:has-text("Packaging")');
+    await page.click('.pd-block:has(h2:text-is("Specification")) button:has-text("Add")');
+    await page.fill('.pd-block:has(h2:text-is("Specification")) label.field:has-text("Materials") input', 'Recycled PP jar, aluminium lid');
+    await page.click('.pd-block:has(h2:text-is("Specification")) button:has-text("Save")');
+    await expect.poll(async () => (await data(balm)).pack_materials).toBe('Recycled PP jar, aluminium lid');
+    expect((await data(balm)).dev_log).toHaveLength(1);   // saving one part never wipes another
+
+    // compliance: the six core documents, with the disclaimer
+    await page.click('.tabs button:has-text("Compliance")');
+    await page.waitForSelector('.pd-cm li');
+    expect(await page.textContent('.notice')).toContain('doesn’t judge whether a product is legally compliant');
+    expect(await page.$$eval('.pd-cm-name', n => n.map(x => x.textContent))).toEqual(['CPSR', 'PIF', 'Product label approval', 'INCI list', 'Stability testing', 'Compatibility testing']);
+    await page.selectOption('select[aria-label="CPSR status"]', 'complete');
+    await page.waitForSelector('.pd-cm-summary:has-text("1 of 6")');
+    const doc = await env.DB.prepare("SELECT data FROM records WHERE collection = 'compliance' AND json_extract(data, '$.product') = ?").bind(balm).first<{ data: string }>();
+    expect(JSON.parse(doc!.data)).toMatchObject({ type: 'CPSR', status: 'complete' });
+    await page.screenshot({ path: `${shots}/products-compliance-tab.png`, fullPage: true });
+
+    // launch: plan it, and the Planner tasks appear
+    await page.click('.tabs button:has-text("Launch")');
+    await page.fill('.pd-plan input[type=date]', day(100));
+    await page.click('.pd-plan button:has-text("Plan the launch")');
+    await page.waitForSelector('.pd-tasks li');
+    expect(await page.$$eval('.pd-tasks .pd-task-title', t => t.map(x => x.textContent))).toEqual(['Finalise formulation', 'Approve packaging', 'Product photography',
+      'Website product listing', 'Gifting and PR', 'Email campaign', 'SMS campaign', 'Social media content', 'Launch day']);
+    expect(await page.textContent('.pd-launch-date')).toContain('100 days to go');
+    await page.click('.pd-tasks li:first-child .tp-check');
+    await page.waitForSelector('.pd-launch-prog:has-text("1 of 9 tasks done")');
+    await page.screenshot({ path: `${shots}/products-launch.png`, fullPage: true });
+    expect(errors).toEqual([]);
+  });
+
+  it('Development is a five-stage pipeline you drag products along', async () => {
+    await visit('/products/development', '.dp-board');
+    expect(await page.$$eval('.dp-col h2', h => h.map(x => x.childNodes[0].textContent!.trim()))).toEqual(['In development', 'Awaiting samples', 'Reviewing samples', 'Approved', 'Complete']);
+    expect(await page.textContent('.dp-col[aria-label="Approved"]')).toContain('Cloud Balm');
+    expect(await page.textContent('.dp-col[aria-label="Approved"] .dp-card')).toContain('Shade 2 is perfect');
+    expect(await page.textContent('.dp-board')).not.toContain('Body Oil');   // live products have left the pipeline
+    await page.screenshot({ path: `${shots}/products-pipeline.png`, fullPage: true });
+    await drag('.dp-col[aria-label="Approved"] .dp-card', '.dp-col[aria-label="Complete"]');
+    await expect.poll(async () => (await data(balm)).dev_stage).toBe('complete');
+    expect((await data(balm)).status).toBe('ready to launch');
+    await page.waitForSelector('.dp-col[aria-label="Complete"] .dp-card:has-text("Cloud Balm")');
+    expect(errors).toEqual([]);
+  });
+
+  it('Compliance and Launches give an overview across products', async () => {
+    await visit('/products/compliance', '.cm-rows li');
+    expect(await page.textContent('.notice')).toContain('Responsible Person');
+    const row = page.locator('.cm-rows li', { hasText: 'Cloud Balm' });
+    expect(await row.textContent()).toContain('1 of 6 complete');
+    expect(await row.locator('.cm-dot.done').count()).toBe(1);
+    await page.screenshot({ path: `${shots}/products-compliance.png`, fullPage: true });
+    await row.locator('button').click();
+    await page.waitForSelector('.pd-cm');
+    expect(new URL(page.url()).pathname).toBe(`/products/products/${balm}/compliance`);
+
+    await visit('/products/launches', '.ln-rows li');
+    expect(await page.textContent('.ln-rows li')).toContain('Cloud Balm');
+    expect(await page.textContent('.ln-rows li')).toContain('next: Approve packaging');
+    await page.screenshot({ path: `${shots}/products-launches.png`, fullPage: true });
+    expect(errors).toEqual([]);
+  });
+
+  it('Costing keeps the calculator, saves scenarios per product, applies one, and shows which is in use', async () => {
+    await visit('/products/costing', '.card-head h2:has-text("Costs per unit")');
+    const set = (label: string, v: string) => page.fill(`label.field:has-text("${label}") input`, v);
+    await set('Manufacturing cost', '3'); await set('Packaging', '1'); await set('Retail price (inc VAT)', '16');
+    expect(await page.textContent('.list-item:has-text("Landed cost per unit") b')).toBe('£4.00');
+    expect(await page.textContent('.list-item:has-text("Gross margin") b')).toBe('70%');
+    await page.fill('label.field:has-text("Scenario name") input', 'Balm at £16');
+    await page.selectOption('label.field:has-text("Product") select', balm);
+    await page.click('button:has-text("Use these prices on the product")');
+    await expect.poll(async () => (await data(balm)).unit_cost).toBe(4);
+    const p = await data(balm);
+    expect(p).toMatchObject({ rrp: 16 });
+    expect(p.costing).toMatch(/^cost/);
+    await page.waitForSelector('.cs-save .cs-inuse');
+    // a second scenario for the same product, compared with the first
+    await set('Manufacturing cost', '2.5');
+    await page.click('button:has-text("Save as new")');
+    await page.waitForSelector('.cs-group:has(h3:text-is("Cloud Balm")) .cs-row >> nth=1');
+    expect(await page.textContent('.cs-group:has(h3:text-is("Cloud Balm"))')).toContain('in use');
+    await page.check('input[aria-label="Compare Balm at £16"] >> nth=0');
+    await page.check('input[aria-label="Compare Balm at £16"] >> nth=1');
+    expect(await page.$$eval('.cs-compare tbody td.soft', t => t.map(x => x.textContent))).toEqual(['Manufacturing', 'Packaging', 'Freight + duties', 'Landed cost', 'Retail (inc VAT)',
+      'Wholesale (ex VAT)', 'Gross margin', 'Contribution / unit', 'Contribution margin', 'Wholesale margin', 'Break-even']);
+    await page.screenshot({ path: `${shots}/products-costing.png`, fullPage: true });
+    // the product page names the scenario in use and links back to it
+    await visit(`/products/products/${balm}`, '.pd-head h1');
+    expect(await page.textContent('.pd-block:has(h2:text-is("Pricing")) .pd-note')).toContain('“Balm at £16”');
+    await page.click('.pd-block:has(h2:text-is("Pricing")) .pd-note a:has-text("Balm at £16")');
+    await page.waitForSelector('.cs-save .cs-inuse');
+    expect(await page.inputValue('label.field:has-text("Manufacturing cost") input')).toBe('3');
+    expect(errors).toEqual([]);
+  });
+
+  it('Manufacturers is a simple directory: type, contact, terms and the products each supplies', async () => {
+    await visit('/products/manufacturers', '.sp-rows li');
+    expect(await page.textContent('.sp-rows li')).toContain('Lumi Labs');
+    expect(await page.textContent('.sp-rows li')).toContain('Manufacturer · Ines');
+    expect(await page.textContent('.sp-rows li')).toContain('1 product');
+    await page.click('.pd-toolbar button:has-text("Add supplier")');
+    expect(await page.$$eval('.pd-modal legend', l => l.map(x => x.textContent))).toEqual(['Company', 'Contact', 'Costs and terms', 'Quotes, documents and notes']);
+    await page.fill('.pd-modal label.field:has-text("Company name") input', 'Jar & Co');
+    await page.selectOption('.pd-modal label.field:has-text("Type") select', 'packaging supplier');
+    await page.click('.pd-modal button:has-text("Add")');
+    await page.waitForSelector('.pd-head h1:has-text("Jar & Co")');
+    await page.selectOption('select[aria-label="Link a product"]', balm);
+    await page.waitForSelector('.sp-linked li:has-text("Cloud Balm")');
+    expect((await data(balm)).suppliers).toHaveLength(1);
+    await page.screenshot({ path: `${shots}/products-supplier.png`, fullPage: true });
+    await page.click('.sp-linked a:has-text("Cloud Balm")');
+    await page.waitForSelector('.pd-head h1:has-text("Cloud Balm")');
+    expect(errors).toEqual([]);
   });
 });

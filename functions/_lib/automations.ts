@@ -5,18 +5,17 @@ import { audit, newId, type Env } from './core';
 
 type Step = { title: string; offset: number; category: string; anchor?: 'start' | 'end' };
 
-const LAUNCH_STEPS: Step[] = [
-  { title: 'Confirm production order and delivery date', offset: -90, category: 'product' },
-  { title: 'Check compliance documents are in place', offset: -75, category: 'product' },
-  { title: 'Book product photography', offset: -60, category: 'content' },
-  { title: 'Build the influencer gifting list', offset: -45, category: 'campaign' },
-  { title: 'Shopify product page ready (copy, images, price)', offset: -30, category: 'admin' },
-  { title: 'Plan launch emails + SMS in Klaviyo', offset: -21, category: 'email' },
-  { title: 'Stock arrives at the warehouse', offset: -21, category: 'product' },
-  { title: 'Send influencer gifting', offset: -14, category: 'campaign' },
-  { title: 'Launch social content scheduled', offset: -7, category: 'content' },
+// launch tasks, dated backwards from launch day (launches planned before kept the tasks they were given)
+export const LAUNCH_STEPS: Step[] = [
+  { title: 'Finalise formulation', offset: -90, category: 'product' },
+  { title: 'Approve packaging', offset: -75, category: 'product' },
+  { title: 'Product photography', offset: -56, category: 'content' },
+  { title: 'Website product listing', offset: -28, category: 'admin' },
+  { title: 'Gifting and PR', offset: -21, category: 'campaign' },
+  { title: 'Email campaign', offset: -10, category: 'email' },
+  { title: 'SMS campaign', offset: -7, category: 'email' },
+  { title: 'Social media content', offset: -7, category: 'content' },
   { title: 'Launch day', offset: 0, category: 'launch' },
-  { title: 'Launch results review', offset: 7, category: 'admin' },
 ];
 
 const CAMPAIGN_STEPS: Step[] = [

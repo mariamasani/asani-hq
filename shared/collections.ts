@@ -1,6 +1,8 @@
 // Aṣani HQ data model. Every planner/database is a "collection": add one here and it gets
 // a form, table, board, search, CSV export, permissions, links and an audit trail.
 import { RECURRENCE } from './planner';
+import { COMPLIANCE_STATUS, COMPLIANCE_TYPES, DEV_PIPELINE, PRODUCT_STATUS, SUPPLIER_KINDS } from './products';
+export { COMPLIANCE_TYPES } from './products';
 
 export type FieldType =
   | 'text' | 'longtext' | 'number' | 'money' | 'date' | 'datetime'
@@ -10,7 +12,8 @@ export type FieldType =
   | 'pillar'                   // a content pillar, from the list edited in Brand & Marketing › Content Studio › Ideas
   | 'list'                     // a value from an editable list (campaign types, campaign channels): see LISTS
   | 'checklist'                // a task's subtasks: [{ id, text, done }]
-  | 'milestones';              // a project's milestones: [{ id, title, date, done }] (they show on the calendar)
+  | 'milestones'               // a project's milestones: [{ id, title, date, done }] (they show on the calendar)
+  | 'log';                     // a product's development log: [{ id, kind, date, text, link }]
 
 export interface Field {
   key: string;
@@ -25,6 +28,7 @@ export interface Field {
   system?: boolean;           // set by the server (automations), hidden from forms
   list?: ListKey;             // for type 'list': which editable list the choices come from
   accept?: string;            // for type 'media': which files can be uploaded (images and video by default)
+  hidden?: boolean;           // kept and saved, but edited on its own page rather than in the generic form
 }
 
 export interface Collection {
@@ -104,8 +108,6 @@ export function placePostStatus(post: { status?: string | null; date?: string | 
 export const POST_FORMATS = ['reel', 'carousel', 'static', 'story', 'video', 'pin', 'live'];
 export const DEV_STAGES = ['concept', 'manufacturer discussions', 'samples requested', 'samples received', 'feedback + revisions',
   'sample approved', 'packaging approved', 'production', 'quality control', 'delivered', 'live', 'discontinued'];
-export const COMPLIANCE_TYPES = ['CPSR', 'PIF', 'SCPN record', 'INCI list', 'Fragrance allergen declaration', 'Product specification',
-  'Stability testing', 'Microbiological testing', 'Packaging documentation', 'Claims substantiation', 'Batch documentation', 'Adverse event record'];
 export const PLATFORMS = ['instagram', 'tiktok', 'pinterest', 'youtube', 'stories'];
 export const EXPENSE_CATEGORIES = ['manufacturing', 'packaging', 'compliance', 'marketing', 'advertising', 'influencer + pr', 'photography',
   'software', 'shipping + fulfilment', 'samples', 'professional fees', 'other'];
@@ -290,28 +292,39 @@ export const COLLECTIONS: Collection[] = [
     fields: [
       { key: 'name', label: 'Product name', type: 'text', required: true },
       { key: 'category', label: 'Category', type: 'select', options: ['body cream', 'body oil', 'body butter', 'body wash', 'mist', 'set', 'lifestyle'] },
-      { key: 'status', label: 'Status', type: 'select', options: DEV_STAGES },
-      { key: 'sku', label: 'SKU (match Shopify)', type: 'text' },
+      { key: 'status', label: 'Status', type: 'select', options: PRODUCT_STATUS },
+      { key: 'image', label: 'Product image', type: 'image' },
+      { key: 'description', label: 'Description', type: 'longtext', wide: true },
       { key: 'size', label: 'Size / volume', type: 'text' },
+      { key: 'sku', label: 'SKU (match Shopify)', type: 'text' },
       { key: 'rrp', label: 'Retail price (inc VAT)', type: 'money' },
       { key: 'wholesale', label: 'Wholesale price (ex VAT)', type: 'money' },
-      { key: 'manufacturer', label: 'Manufacturer', type: 'relation', relation: 'manufacturers' },
       { key: 'unit_cost', label: 'Landed unit cost', type: 'money', help: 'Used for profitability in Finance.' },
-      { key: 'reorder_point', label: 'Reorder when stock falls to', type: 'number' },
+      { key: 'manufacturer', label: 'Manufacturer', type: 'relation', relation: 'manufacturers' },
       { key: 'launch_date', label: 'Launch date', type: 'date' },
-      { key: 'image', label: 'Product image', type: 'image' },
+      { key: 'reorder_point', label: 'Reorder when stock falls to', type: 'number' },
       { key: 'shopify', label: 'Shopify link', type: 'url' },
       { key: 'docs', label: 'Drive folder', type: 'url' },
-      { key: 'packaging', label: 'Packaging information', type: 'longtext' },
-      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+      // development
+      { key: 'dev_stage', label: 'Development stage', type: 'select', options: DEV_PIPELINE, hidden: true },
+      { key: 'formulation', label: 'Formulation notes', type: 'longtext', hidden: true },
+      { key: 'dev_log', label: 'Development log', type: 'log', hidden: true },
+      // packaging
+      { key: 'packaging', label: 'Packaging specification', type: 'longtext', hidden: true },
+      { key: 'pack_materials', label: 'Materials', type: 'text', hidden: true },
+      { key: 'pack_dimensions', label: 'Dimensions', type: 'text', hidden: true },
+      { key: 'suppliers', label: 'Packaging and other suppliers', type: 'relations', relation: 'manufacturers', hidden: true },
+      { key: 'pack_drive', label: 'Packaging files (Drive link)', type: 'url', hidden: true },
+      // costing
+      { key: 'costing', label: 'Costing scenario in use', type: 'relation', relation: 'costings', hidden: true },
     ],
     listFields: ['name', 'category', 'rrp', 'unit_cost', 'status'],
   },
   {
-    key: 'manufacturers', section: 'products', label: 'Manufacturers', singular: 'manufacturer', titleField: 'name',
+    key: 'manufacturers', section: 'products', label: 'Manufacturers & suppliers', singular: 'supplier', titleField: 'name',
     fields: [
       { key: 'name', label: 'Company name', type: 'text', required: true },
-      { key: 'kind', label: 'Type', type: 'select', options: ['formulator', 'manufacturer', 'packaging', 'printing', '3PL', 'compliance', 'other'] },
+      { key: 'kind', label: 'Type', type: 'select', options: SUPPLIER_KINDS },
       { key: 'contact', label: 'Contact name', type: 'text' },
       { key: 'email', label: 'Email', type: 'text' },
       { key: 'phone', label: 'Phone', type: 'text' },
@@ -330,8 +343,9 @@ export const COLLECTIONS: Collection[] = [
     statusField: 'status', dateField: 'review', calendarCategory: 'product',
     fields: [
       { key: 'type', label: 'Document', type: 'select', options: COMPLIANCE_TYPES, required: true },
+      { key: 'name', label: 'Name (for other documents)', type: 'text' },
       { key: 'product', label: 'Product', type: 'relation', relation: 'products', required: true },
-      { key: 'status', label: 'Status', type: 'select', options: ['missing', 'requested', 'in review', 'in place', 'expired', 'not applicable'] },
+      { key: 'status', label: 'Status', type: 'select', options: COMPLIANCE_STATUS },
       { key: 'issued', label: 'Issued', type: 'date' },
       { key: 'review', label: 'Review / expiry date', type: 'date' },
       { key: 'drive', label: 'Google Drive link', type: 'url' },
@@ -348,7 +362,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'product', label: 'Product', type: 'relation', relation: 'products' },
       { key: 'target', label: 'Target launch date', type: 'date', required: true, help: 'Launch tasks are created in the Planner from this date. Move it and they move with it.' },
       { key: 'status', label: 'Status', type: 'select', options: ['planning', 'in production', 'ready', 'launched'] },
-      { key: 'production', label: 'Production status', type: 'select', options: DEV_STAGES },
+      { key: 'production', label: 'Production status', type: 'select', options: DEV_STAGES, hidden: true },
       { key: 'stock_arrival', label: 'Stock arrival', type: 'date' },
       { key: 'campaign', label: 'Launch campaign', type: 'relation', relation: 'campaigns' },
       { key: 'budget', label: 'Launch budget', type: 'money' },

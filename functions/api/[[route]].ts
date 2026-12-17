@@ -19,6 +19,8 @@ import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
 import { LISTS, POST_FORMATS, campaignStage, cleanFolder, duplicateData, libraryCategory, libraryItem, placePostStatus } from '../../shared/collections';
 import { cleanChecklist, cleanMilestones, nextDue } from '../../shared/planner';
+import { DEV_PIPELINE, cleanLog, complianceStatus, normaliseCompliance, normaliseProduct, normaliseSupplier, productStatus, supplierKind } from '../../shared/products';
+import * as prod from '../_lib/products';
 import { deleteCalendarEvent, getCalendarEvent, updateCalendarEvent } from '../_lib/gcal';
 import { checkFolder, createFolder, libraryFolders, removeFolder, renameFolder } from '../_lib/library';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
@@ -792,6 +794,11 @@ function cleanData(collection: string, input: Record<string, any>) {
     if (f.type === 'checkbox') v = !!v;
     if (v !== null && f.type === 'list') v = String(v).replace(/\s+/g, ' ').trim().slice(0, 60) || null;
     if (v !== null && collection === 'campaigns' && f.key === 'status') v = campaignStage(String(v));
+    if (v !== null && collection === 'products' && f.key === 'status') v = productStatus(String(v));
+    if (v !== null && collection === 'products' && f.key === 'dev_stage' && !DEV_PIPELINE.includes(String(v))) v = null;
+    if (v !== null && collection === 'compliance' && f.key === 'status') v = complianceStatus(String(v));
+    if (v !== null && collection === 'manufacturers' && f.key === 'kind') v = supplierKind(String(v));
+    if (f.type === 'log') v = cleanLog(v);
     if (v !== null && collection === 'library' && f.key === 'type') v = libraryCategory(String(v));
     if (v !== null && collection === 'library' && f.key === 'folder') v = cleanFolder(v);
     if (f.type === 'checklist') v = cleanChecklist(v);
@@ -816,7 +823,8 @@ export function stampPublished(collection: string, before: any, after: any) {
   const planned = after.date ? new Date(after.date) : null;
   return { ...after, published_at: planned && !isNaN(+planned) && planned.getTime() <= Date.now() ? planned.toISOString() : new Date().toISOString() };
 }
-const normaliseRow = (col: string, d: any) => col === 'campaigns' ? camp.normaliseCampaign(d) : col === 'library' ? libraryItem(d) : d;
+const normaliseRow = (col: string, d: any) => col === 'campaigns' ? camp.normaliseCampaign(d) : col === 'library' ? libraryItem(d)
+  : col === 'products' ? normaliseProduct(d) : col === 'compliance' ? normaliseCompliance(d) : col === 'manufacturers' ? normaliseSupplier(d) : d;
 const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...normaliseRow(r.collection, JSON.parse(r.data)), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
 const titleOf = (col: string, d: any) => d[COLLECTION_MAP[col].titleField] || COLLECTION_MAP[col].singular;
 
@@ -1025,6 +1033,17 @@ app.post('/records/ideas/:id/convert', async c => {
   await c.env.DB.prepare('UPDATE records SET data = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify({ ...idea, status: 'scheduled' }), now(), row.id).run();
   await audit(c.env, u.id, 'create', 'posts', id, `Turned idea “${idea.title}” into a post`, post, ip(c));
   return c.json({ ok: true, id });
+});
+
+// ═════════════════════════ products ═════════════════════════
+app.get('/products/pipeline', async c => (may(c, 'products') ? c.json(await prod.pipeline(c.env)) : forbid(c)));
+app.get('/products/compliance', async c => (may(c, 'products') ? c.json(await prod.complianceOverview(c.env)) : forbid(c)));
+app.get('/products/launches', async c => (may(c, 'products') ? c.json(await prod.launches(c.env, may(c, 'planner'))) : forbid(c)));
+app.get('/products/suppliers', async c => (may(c, 'products') ? c.json(await prod.suppliers(c.env)) : forbid(c)));
+app.get('/products/:id/workspace', async c => {
+  if (!may(c, 'products')) return forbid(c);
+  const w = await prod.workspace(c.env, c.req.param('id'), may(c, 'planner'));
+  return w ? c.json(w) : c.json({ error: 'Not found' }, 404);
 });
 
 // ═════════════════════════ campaigns ═════════════════════════
@@ -1344,8 +1363,8 @@ async function collectNotes(c: Context<{ Bindings: Env; Variables: Vars }>): Pro
     const soon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'compliance' AND archived = 0").all<any>();
     for (const r of results) { const d = JSON.parse(r.data);
-      if (d.review && d.review <= soon && d.status !== 'not applicable') items.push({ key: 'c' + r.id + ':' + d.review + (d.review < today ? ':o' : ''), kind: 'compliance', title: `${d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
-      if (d.status === 'missing') items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.type} is missing`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
+      if (d.review && d.review <= soon && complianceStatus(d.status) !== 'not applicable') items.push({ key: 'c' + r.id + ':' + d.review + (d.review < today ? ':o' : ''), kind: 'compliance', title: `${d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
+      if (complianceStatus(d.status) === 'not started' && d.status) items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.type === 'Other' && d.name ? d.name : d.type} isn’t started yet`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
   }
   if (prefs.stock && may(c, 'commerce') && shopifyConfigured(c.env)) {
     try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id + ':' + p.state, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce/inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
