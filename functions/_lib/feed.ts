@@ -5,13 +5,25 @@ import type { Env } from './core';
 import { getSetting, setSetting, newId, now } from './core';
 
 // ── content pillars: one ordered list, shared by posts, ideas, the calendar and the feed ──
-export interface Pillar { id: string; name: string; colour: string }
+export interface Pillar { id: string; name: string; colour: string; details?: PillarDetails }
+// what a pillar is for, written up in its own page in Content Studio > Pillars
+export const PILLAR_DETAIL_KEYS = ['description', 'goal', 'guidelines', 'examples', 'hashtags', 'notes'] as const;
+export type PillarDetails = Partial<Record<typeof PILLAR_DETAIL_KEYS[number], string>>;
+export function cleanPillarDetails(input: unknown): PillarDetails {
+  const src = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const out: PillarDetails = {};
+  for (const k of PILLAR_DETAIL_KEYS) {
+    const v = typeof src[k] === 'string' ? (src[k] as string).replace(/\r\n/g, '\n').trim().slice(0, 8000) : '';
+    if (v) out[k] = v;
+  }
+  return out;
+}
 export const DEFAULT_PILLARS: Pillar[] = [
-  { id: 'pil_product', name: 'Product', colour: '#c98b6b' },
-  { id: 'pil_education', name: 'Education', colour: '#8a9a7b' },
-  { id: 'pil_bts', name: 'Behind the scenes', colour: '#b9a48f' },
-  { id: 'pil_community', name: 'Community', colour: '#d4a5a5' },
-  { id: 'pil_lifestyle', name: 'Lifestyle', colour: '#7d6b5d' },
+  { id: 'pil_product', name: 'Product', colour: '#e8a5b5' },
+  { id: 'pil_education', name: 'Education', colour: '#97c2cc' },
+  { id: 'pil_bts', name: 'Behind the scenes', colour: '#a9c8ad' },
+  { id: 'pil_community', name: 'Community', colour: '#f3c6d0' },
+  { id: 'pil_lifestyle', name: 'Lifestyle', colour: '#c6b8e2' },
   { id: 'pil_launch', name: 'Launch', colour: '#9bbfe2' },
 ];
 export const getPillars = (env: Env) => getSetting<Pillar[]>(env, 'pillars', DEFAULT_PILLARS);
@@ -26,12 +38,14 @@ async function pillarRows(env: Env) {
 }
 
 // Save the pillar list. Renaming moves every post and idea across; removing leaves them without a pillar.
-export async function savePillars(env: Env, actor: string, input: { optionId?: string | null; name: string; colour: string }[]) {
+// Details sent with a pillar replace its old ones; a pillar sent without details keeps the ones it had.
+export async function savePillars(env: Env, actor: string, input: { optionId?: string | null; name: string; colour: string; details?: unknown }[]) {
   const old = await getPillars(env);
   const want = input.slice(0, 30).map(x => ({
     id: x.optionId && old.some(o => o.id === x.optionId) ? x.optionId : null,
     name: String(x.name || '').replace(/\s+/g, ' ').trim().slice(0, 90),
     colour: /^#[0-9a-f]{6}$/i.test(x.colour || '') ? x.colour.toLowerCase() : '#9b9a97',
+    details: x.details !== undefined ? cleanPillarDetails(x.details) : undefined,
   })).filter(x => x.name);
   const seen = new Set<string>();
   for (const x of want) {
@@ -39,7 +53,10 @@ export async function savePillars(env: Env, actor: string, input: { optionId?: s
     if (seen.has(k)) throw new Error(`There are two pillars called "${x.name}". Rename one and save again.`);
     seen.add(k);
   }
-  const next: Pillar[] = want.map(x => ({ id: x.id || newId('pil'), name: x.name, colour: x.colour }));
+  const next: Pillar[] = want.map(x => {
+    const details = x.details ?? old.find(o => o.id === x.id)?.details ?? {};
+    return { id: x.id || newId('pil'), name: x.name, colour: x.colour, ...(Object.keys(details).length ? { details } : {}) };
+  });
   const moveTo = new Map<string, string | null>(); // old name (lower) → new name, or null when removed
   for (const o of old) {
     const n = next.find(p => p.id === o.id);

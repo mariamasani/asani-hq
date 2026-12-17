@@ -3,12 +3,13 @@
 import { change } from './studio';
 
 export type MetricKey = 'shares' | 'saves' | 'comments' | 'likes';
-// shares, saves, comments, likes: the four that matter most, in this order. Colours checked for colour-blind separation.
+// shares, saves, comments, likes: the four that matter most, in this order. Colours (blue, pink, violet, green, in that
+// order) checked for colour-blind separation; pink and green are never next to each other.
 export const METRICS: { key: MetricKey; label: string; colour: string; tint: string; verb: string }[] = [
   { key: 'shares', label: 'Shares', colour: '#1E8AB0', tint: '#E9F7FC', verb: 'shared' },
-  { key: 'saves', label: 'Saves', colour: '#B8862F', tint: '#FDF6DC', verb: 'saved' },
-  { key: 'comments', label: 'Comments', colour: '#C2507A', tint: '#F9E6EA', verb: 'commented on' },
-  { key: 'likes', label: 'Likes', colour: '#7A5CC8', tint: '#F1ECFA', verb: 'liked' },
+  { key: 'saves', label: 'Saves', colour: '#C2507A', tint: '#F9E6EA', verb: 'saved' },
+  { key: 'comments', label: 'Comments', colour: '#7A5CC8', tint: '#F1ECFA', verb: 'commented on' },
+  { key: 'likes', label: 'Likes', colour: '#4E9A5B', tint: '#EEF5EF', verb: 'liked' },
 ];
 export const metricOf = (k: MetricKey) => METRICS.find(m => m.key === k)!;
 
@@ -16,10 +17,10 @@ export const metricOf = (k: MetricKey) => METRICS.find(m => m.key === k)!;
 export const GROWTH = {
   followers: { colour: '#23263A', fill: '#F3C6D0', tint: '#FDF3F5' },
   reach: { colour: '#1E8AB0', fill: '#97C2CC', tint: '#F2FAFD' },
-  views: { colour: '#B8862F', fill: '#F8E6A4', tint: '#FFFBEA' },
+  views: { colour: '#4E9A5B', fill: '#C9DCCB', tint: '#F3F8F4' },
 };
 
-const FORMAT_COLOUR: Record<string, string> = { reel: '#1E8AB0', carousel: '#C2507A', static: '#B8862F', video: '#7A5CC8', story: '#7A5CC8' };
+const FORMAT_COLOUR: Record<string, string> = { reel: '#1E8AB0', carousel: '#C2507A', static: '#7A5CC8', video: '#4E9A5B', story: '#4E9A5B' };
 export const formatColour = (f?: string | null) => FORMAT_COLOUR[String(f || '')] || '#8A8FA3';
 
 // % change vs the previous period, only when that period has as much synced history as this one
@@ -110,9 +111,9 @@ const label = (f: string) => ({ reel: 'Reel', carousel: 'Carousel', static: 'Sta
 
 // the next seven days of the content plan, counted from the shared posts store
 export const ACTIVITY = [
-  { key: 'planned', label: 'Planned', colour: '#B8862F' },
+  { key: 'planned', label: 'Planned', colour: '#C2507A' },
   { key: 'scheduled', label: 'Scheduled', colour: '#1E8AB0' },
-  { key: 'published', label: 'Published', colour: '#C2507A' },
+  { key: 'published', label: 'Published', colour: '#4E9A5B' },
 ] as const;
 export function activityWeek(posts: { status?: string; date?: string | null; published_at?: string | null }[], today = new Date()) {
   const key = (x: Date) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;

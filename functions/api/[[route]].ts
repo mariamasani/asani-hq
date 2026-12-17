@@ -18,6 +18,7 @@ import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
 import { LISTS, POST_FORMATS, campaignStage, duplicateData, libraryCategory, placePostStatus } from '../../shared/collections';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
+import type { Pillar } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
 type Vars = { user: User; access: Access };
@@ -703,8 +704,37 @@ app.post('/feed/save', async c => {
 });
 const pillarView = async (env: Env) => {
   const [pillars, counts] = await Promise.all([getPillars(env), pillarCounts(env)]);
-  return pillars.map(p => ({ optionId: p.id, name: p.name, colour: p.colour, posts: counts[p.name.toLowerCase()] || 0 }));
+  return pillars.map(p => ({ optionId: p.id, name: p.name, colour: p.colour, details: p.details || {}, posts: counts[p.name.toLowerCase()] || 0 }));
 };
+const pillarAudit = async (c: any, before: Pillar[], after: Pillar[], what: string) => {
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  await audit(c.env, c.get('user').id, 'config', 'setting', 'pillars', what, { from: before.map(p => p.name), to: after.map(p => p.name) }, ip(c));
+};
+// one pillar's page: its name, colour and write-up (description, goal, guidelines, examples, hashtags, notes)
+app.get('/pillars', async c => {
+  if (!may(c, 'marketing', 'view')) return forbid(c);
+  return c.json({ pillars: await pillarView(c.env) });
+});
+app.post('/pillars/:id?', async c => {
+  if (!may(c, 'marketing', 'edit')) return forbid(c, 'You need edit access to Brand & Marketing to change content pillars.');
+  const id = c.req.param('id');
+  const body = await c.req.json<any>().catch(() => ({}));
+  const before = await getPillars(c.env);
+  const at = id ? before.findIndex(p => p.id === id) : -1;
+  if (id && at < 0) return c.json({ error: 'That pillar no longer exists. It may have been removed.' }, 404);
+  const mine = at >= 0 ? before[at] : null;
+  const name = typeof body.name === 'string' ? body.name : mine?.name || '';
+  if (!String(name).trim()) return c.json({ error: 'Give the pillar a name.' }, 400);
+  const one = { optionId: mine?.id || null, name, colour: typeof body.colour === 'string' ? body.colour : mine?.colour || '#97c2cc',
+    details: body.details !== undefined ? body.details : mine?.details };
+  const list = before.map(p => ({ optionId: p.id, name: p.name, colour: p.colour }));
+  if (at >= 0) list[at] = one; else list.push(one);
+  let result;
+  try { result = await savePillars(c.env, c.get('user').id, list); } catch (e: any) { return c.json({ error: e.message }, 400); }
+  const saved = at >= 0 ? result.pillars[at] : result.pillars[result.pillars.length - 1];
+  await pillarAudit(c, before, result.pillars, mine ? `Updated the ${saved.name} pillar` + (result.moved ? ` (${result.moved} posts and ideas moved across)` : '') : `Added the ${saved.name} pillar`);
+  return c.json({ ok: true, pillar: { optionId: saved.id, name: saved.name, colour: saved.colour, details: saved.details || {} } });
+});
 app.get('/feed/settings', async c => {
   if (!may(c, 'marketing', 'edit')) return forbid(c, 'You need edit access to Brand & Marketing to change feed settings.');
   const s = await getFeedSettings(c.env);

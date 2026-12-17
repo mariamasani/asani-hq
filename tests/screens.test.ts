@@ -170,27 +170,32 @@ describe('layout', () => {
     expect(card.bg).toBe('rgba(255, 255, 255, 0.72)');
     expect(await page.$eval('html', e => getComputedStyle(e).backgroundColor)).toBe('rgb(255, 255, 255)');
     expect(await page.$eval('body', e => getComputedStyle(e).color)).toBe('rgb(35, 38, 58)');
+    // the page and its titles stay white; the sidebar carries the one soft pink gradient
+    expect(await page.evaluate(() => getComputedStyle(document.body, '::before').backgroundImage)).toBe('none');
+    expect(await page.$eval('.page-head', e => getComputedStyle(e, '::before').backgroundImage)).toBe('none');
+    expect(await page.$eval('.side', e => getComputedStyle(e).backgroundImage)).toMatch(/gradient/);
+    expect(await page.$eval('.tabs button.on, .seg button.on', e => getComputedStyle(e).backgroundImage).catch(() => 'none')).toBe('none');
     expect(await page.$eval('h1', e => getComputedStyle(e).fontFamily)).toMatch(/^"?montserrat/i);
   });
   it('a Super Admin can try colours, see examples and a preview, save them, and go back', async () => {
     await visit('/settings?tab=brand', '.theme-row');
-    expect(await page.locator('.theme-row').count()).toBe(9);
-    expect(await page.locator('.theme-example').count()).toBe(9);
+    expect(await page.locator('.theme-row').count()).toBe(7);
+    expect(await page.locator('.theme-example').count()).toBe(7);
     expect(await page.locator('.theme-preview .tp').count()).toBe(1);
-    const gold = page.locator('[data-theme-key="gold"] input.hex');
-    await gold.fill('#AA3366');
+    const sage = page.locator('[data-theme-key="sage"] input.hex');
+    await sage.fill('#AA3366');
     // the editor and its preview change straight away; the rest of the app waits for Save
-    expect(await page.$eval('.theme-scope', e => getComputedStyle(e).getPropertyValue('--gold').trim())).toBe('#AA3366');
-    expect(await page.$eval('html', e => getComputedStyle(e).getPropertyValue('--gold').trim())).toBe('#8D6851');
+    expect(await page.$eval('.theme-scope', e => getComputedStyle(e).getPropertyValue('--sage').trim())).toBe('#AA3366');
+    expect(await page.$eval('html', e => getComputedStyle(e).getPropertyValue('--sage').trim())).toBe('#C9DCCB');
     await page.click('button:has-text("Save colours")');
-    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--gold').trim() === '#AA3366');
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--sage').trim() === '#AA3366');
     await page.goto(base + '/');
     await page.waitForSelector('h1');
-    expect(await page.$eval('html', e => getComputedStyle(e).getPropertyValue('--gold').trim())).toBe('#AA3366');
+    expect(await page.$eval('html', e => getComputedStyle(e).getPropertyValue('--sage').trim())).toBe('#AA3366');
     await visit('/settings?tab=brand', '.theme-row');
     await page.click('button:has-text("Back to brand colours")');
     await page.click('button:has-text("Save colours")');
-    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--gold').trim() === '#8D6851');
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--sage').trim() === '#C9DCCB');
     expect(errors).toEqual([]);
   });
   it('a Super Admin can open the key form for each app in Settings', async () => {
@@ -252,7 +257,7 @@ describe('Content Studio', () => {
     expect(await feed().locator('#menu').textContent()).toContain('Show highlights');
     // calendar cards: pillar colour, status dot, and published posts can't be dragged
     const card = page.locator(`.ev-card[data-id="posts:${ids['Launch teaser']}"]`);
-    expect(await card.evaluate(e => getComputedStyle(e).getPropertyValue('--pc').trim())).toBe('#c98b6b');
+    expect(await card.evaluate(e => getComputedStyle(e).getPropertyValue('--pc').trim())).toBe('#e8a5b5');
     expect(await card.locator('.sdot.pink').count()).toBe(1);
     expect(await page.getAttribute(`.ev-card[data-id="posts:${ids['Founder story']}"]`, 'draggable')).toBe('false');
     expect(await page.textContent('.unscheduled')).toContain('Gift guide idea');   // an undated post waits in Unscheduled Posts
@@ -484,17 +489,42 @@ describe('Content Studio', () => {
     expect(await page.textContent('.unscheduled')).toContain(`${title} (copy)`);
     expect(errors).toEqual([]);
   }, 60_000);
-  it('pillars have their own tab: colours, usage, and renaming moves the posts with it', async () => {
+  it('pillars have their own tab: a quiet list, and each pillar opens its own page that saves', async () => {
     await visit('/marketing/content?tab=ideas', '.ideas-bar');
     await page.click('button:has-text("Content pillars")');            // the Ideas tab points to the Pillars tab
-    await page.waitForSelector('.pillar-grid .pillar-card');
+    await page.waitForSelector('.pillar-list .pillar-row');
     expect(page.url()).toContain('tab=pillars');
-    const card = page.locator('.pillar-card').filter({ has: page.locator('input[value="Community"]') });
-    expect(await card.locator('.pc-stats').textContent()).toMatch(/1\s*posts/);
-    expect(await card.locator('input[type=color]').count()).toBe(1);
-    await card.locator('input[aria-label="Pillar name"]').fill('Our community');
-    await page.click('button:has-text("Save pillars")');
+    const row = page.locator('.pillar-row').filter({ hasText: 'Community' });
+    expect((await row.locator('.num').allTextContents())[0]).toBe('1');   // posts using it
+    // understated: white rows, no coloured card washes
+    expect(await row.evaluate(e => getComputedStyle(e).backgroundImage)).toBe('none');
+    await row.click();
+    await page.waitForSelector('.pillar-page');
+    expect(page.url()).toMatch(/pillar=pil_community/);
+    expect(await page.inputValue('input[aria-label="Pillar name"]')).toBe('Community');
+    expect(await page.locator('.pillar-page input[type=color]').count()).toBe(1);
+    expect(await page.textContent('.pillar-page')).toContain('Founder story');   // the posts that use it
+    await page.locator('label:has-text("Description") textarea').fill('Our people and their routines.');
+    await page.locator('label:has-text("Guidelines") textarea').fill('Real customers, natural light.\nNo stock photos.');
+    await page.locator('input[aria-label="Pillar name"]').fill('Our community');
+    await page.click('button:has-text("Save pillar")');
     await expect.poll(async () => (await data(ids['Founder story'])).pillar).toBe('Our community');
+    // it persists: reload and it's all still there, and the list shows the description
+    await page.reload(); await page.waitForSelector('.pillar-page');
+    expect(await page.inputValue('label:has-text("Description") textarea')).toBe('Our people and their routines.');
+    expect(await page.inputValue('label:has-text("Guidelines") textarea')).toBe('Real customers, natural light.\nNo stock photos.');
+    await page.click('button:has-text("All pillars")');
+    await page.waitForSelector('.pillar-list');
+    expect(await page.textContent('.pillar-row:has-text("Our community")')).toContain('Our people and their routines.');
+    // a new pillar starts on its own page
+    await page.click('button:has-text("Add a pillar")');
+    await page.waitForSelector('.pillar-page');
+    await page.locator('input[aria-label="Pillar name"]').fill('Rituals');
+    await page.locator('label:has-text("Goal") textarea').fill('Show the routine');
+    await page.click('button:has-text("Add pillar")');
+    await page.waitForURL(/pillar=pil_/);
+    await page.click('button:has-text("All pillars")');
+    await page.waitForSelector('.pillar-row:has-text("Rituals")');
     // and pillars aren't part of the feed preview
     await visit('/marketing/content?tab=calendar', '.feed-frame iframe');
     await page.frameLocator('.feed-frame iframe').locator('#bMenu').click();

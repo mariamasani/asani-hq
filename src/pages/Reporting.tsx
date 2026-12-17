@@ -199,7 +199,7 @@ function Compare({ title, rows, empty, note }: { title: string; rows: any[]; emp
 }
 
 // ── audience ──
-const AUD_TONES = ['#1E8AB0', '#C2507A', '#B8862F'];
+const AUD_TONES = ['#1E8AB0', '#C2507A', '#7A5CC8'];
 function Audience({ a, why }: { a: any; why: string | null }) {
   const head = <div className="rsec-head"><h2>Audience</h2>{a?.available && <span className="small muted">Your followers, from Instagram · updated {ago(a.at)}</span>}</div>;
   if (!a?.available) return <section className="rsec">{head}<div className="rcard unavailable">

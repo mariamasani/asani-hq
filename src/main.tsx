@@ -65,7 +65,7 @@ function Bell() {
         {!data.items.length ? <p className="small muted" style={{ padding: '4px 10px 10px' }}>All quiet. Nothing needs you right now.</p> :
           data.items.map(n => <button key={n.key} onClick={() => { setOpen(false); if (n.collection && n.record_id) openRec(n.collection, n.record_id); else if (n.link) nav(n.link); }}
             style={{ alignItems: 'flex-start' }}>
-            <span className="swatch" style={{ marginTop: 6, background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--gold)' : 'var(--powder)' }} />
+            <span className="swatch" style={{ marginTop: 6, background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--accent-pink)' : 'var(--powder)' }} />
             <span style={{ flex: 1 }}><span style={{ display: 'block', fontWeight: n.read ? 500 : 600 }}>{n.title}</span>{n.at && <span className="tiny muted">{n.kind === 'assigned' ? ago(n.at) : ''}</span>}</span>
           </button>)}
       </div></>}

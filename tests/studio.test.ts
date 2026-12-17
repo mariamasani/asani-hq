@@ -176,6 +176,10 @@ describe('Content Studio pages', () => {
       const paleOnly = (g.match(/var\(--[a-z-]+\)/g) || []).every(v => /-(100|50)\)$|--tint\)$/.test(v));
       expect(/#fff|rgba\(255, 255, 255|transparent/.test(g) || paleOnly, g).toBe(true);
     }
+    // the sidebar is where the gradient lives; the only other is a faint wash on Unscheduled Posts
+    const withGradient = [...css.matchAll(/([^{}]+)\{[^{}]*gradient\([^{}]*\}/g)].map(m => m[1].trim());
+    expect(withGradient).toEqual(['.side', '.unscheduled']);
+    expect(css).toMatch(/\.side \{[^}]*var\(--blush/);
     expect(readFileSync('src/ui.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
     expect(readFileSync('src/charts.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
   });

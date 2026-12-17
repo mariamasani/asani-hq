@@ -290,7 +290,7 @@ function Integrations() {
       : 'Ask a Super Admin to connect or change an integration.'}</p>
     <div className="card flush">{(list.data || []).map(i => <div key={i.key} style={{ borderBottom: '1px solid var(--line-2)' }}>
       <div className="list-item" style={{ padding: '16px 18px', alignItems: 'center', borderBottom: 0 }}>
-        <span className="swatch" style={{ width: 10, height: 10, background: i.linkOnly ? 'var(--powder)' : !i.configured ? 'var(--line)' : i.last_error ? 'var(--bad)' : i.last_sync ? 'var(--good)' : 'var(--gold)' }} />
+        <span className="swatch" style={{ width: 10, height: 10, background: i.linkOnly ? 'var(--powder)' : !i.configured ? 'var(--line)' : i.last_error ? 'var(--bad)' : i.last_sync ? 'var(--good)' : 'var(--powder)' }} />
         <div style={{ flex: 1, minWidth: 0 }}><b>{i.name}</b> <span className="small muted">· {i.role}</span>
           <div className="tiny muted">{i.linkOnly ? 'Paste Drive links anywhere in Aṣani HQ; Docs, Sheets, Slides, files and folders preview inline.' : !i.configured ? 'Not connected' : [i.detail, i.last_sync ? `Last sync ${ago(i.last_sync)}` : 'Not synced yet'].filter(Boolean).join(' · ')}</div>
           {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
@@ -460,14 +460,12 @@ function ThemeEditor() {
 function ThemeExample({ k }: { k: string }) {
   const box = (children: React.ReactNode, style: React.CSSProperties = {}) => <div className="theme-example" data-example={k} style={style}>{children}</div>;
   switch (k) {
-    case 'cream': return box(<span className="tiny soft">Warm tint</span>, { background: 'var(--cream)', border: '1px solid var(--line)' });
     case 'sage': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge good">Completed</span><span className="tiny soft">Done, healthy</span></div>, { background: 'rgba(255,255,255,.6)' });
     case 'butter': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge gold">Planning</span><span className="estimate">estimate</span></div>, { background: 'rgba(255,255,255,.6)' });
     case 'blush': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge pink">Idea</span><span className="tiny soft">Labels, sign-in art</span></div>,
       { background: 'rgba(255,255,255,.6)' });
     case 'blush-100': return box(<div style={{ width: '100%' }}><div className="tiny" style={{ padding: '5px 8px', borderRadius: 8, background: 'var(--blush-100)', fontWeight: 600 }}>Selected menu</div>
       <div className="tiny muted" style={{ padding: '4px 8px' }}>Other page</div></div>, { background: 'rgba(255,255,255,.6)' });
-    case 'gold': return box(<div className="row nowrap" style={{ gap: 8 }}><span className="swatch" style={{ width: 14, height: 14, background: 'var(--gold)' }} /><span className="small" style={{ color: 'var(--gold)', fontWeight: 600 }}>A brand detail</span></div>, { background: 'rgba(255,255,255,.6)' });
     case 'powder': return box(<div style={{ width: '100%' }}><div className="bar-track"><div className="bar-fill" style={{ width: '62%' }} /></div>
       <div className="tiny muted" style={{ marginTop: 6 }}>Progress, focus ring</div></div>, { background: 'rgba(255,255,255,.6)' });
     case 'powder-100': return box(<div className="notice tiny" style={{ padding: '6px 8px' }}>A notice</div>, { background: 'rgba(255,255,255,.6)' });
@@ -492,7 +490,7 @@ function ThemePreview() {
       <div className="card">
         <div className="cal" style={{ fontSize: 10 }}>{days.map(d => <div key={d} className="dow" style={{ padding: '4px 6px' }}>{d}</div>)}
           {days.map((d, n) => <div key={d} className={'day' + (n === 2 ? ' today' : '')} style={{ minHeight: 54, padding: 4 }}><div className="n" style={{ width: 18, height: 18, fontSize: 10 }}>{14 + n}</div>
-            {n === 1 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--gold)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--gold) 18%, transparent)' }}><span>Launch</span></span>}
+            {n === 1 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--sage)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--sage) 35%, transparent)' }}><span>Launch</span></span>}
             {n === 4 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--powder)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--powder) 22%, transparent)' }}><span>How to</span></span>}
             {n === 5 && <span className="ev hq" style={{ ['--evc' as any]: 'var(--blush)', ['--evc-bg' as any]: 'color-mix(in srgb, var(--blush) 30%, transparent)' }}><span>Founder</span></span>}</div>)}</div>
       </div>

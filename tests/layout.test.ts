@@ -132,18 +132,27 @@ describe('option names', () => {
 describe('brand colours', () => {
   const v = (name: string) => css.match(new RegExp(`--${name}: ([^;]+);`))?.[1].trim();
   it('uses the six brand hex codes', () => {
-    expect(v('powder')).toBe('#97C2CC');      // soft blue
-    expect(v('powder-100')).toBe('#E9F7FC');  // pale blue
-    expect(v('blush')).toBe('#F3C6D0');       // soft pink
-    expect(v('blush-100')).toBe('#F9E6EA');   // pale pink
-    expect(v('cream')).toBe('#FBF5EA');       // warm cream
-    expect(v('gold')).toBe('#8D6851');        // brown
+    expect(v('powder')).toBe('#97C2CC');      // powder blue
+    expect(v('powder-100')).toBe('#E9F7FC');  // baby blue
+    expect(v('blush')).toBe('#F3C6D0');       // petal pink
+    expect(v('blush-100')).toBe('#F9E6EA');   // blush
+    expect(v('butter')).toBe('#FFF0C9');      // buttercream
+    expect(v('sage')).toBe('#C9DCCB');        // soft sage
+  });
+  it('no gold or brown left anywhere in the app', () => {
+    expect(v('gold')).toBeUndefined();
+    expect(v('cream')).toBeUndefined();
+    const files = ['src/styles.css', 'src/report.ts', 'src/ui.tsx', 'src/main.tsx', 'src/report-pdf.ts', 'src/pages/Overview.tsx', 'src/pages/StudioOverview.tsx',
+      'src/pages/EmailSms.tsx', 'src/pages/Reporting.tsx', 'src/pages/Settings.tsx', 'src/pages/Products.tsx', 'src/pages/Campaigns.tsx', 'functions/_lib/feed.ts'];
+    for (const f of files) {
+      const s = src(f);
+      expect(s, f).not.toMatch(/var\(--(gold|cream|brown)\b/);
+      expect(s, f).not.toMatch(/#(B8862F|8D6851|8A6D14|F8E6A4|FBF5EA|FDF6DC|c98b6b|b9a48f|7d6b5d|E4DFD8)\b/i);
+    }
   });
   it('the page is pure white, text is charcoal navy, and the pastels highlight', () => {
     expect(v('bg')).toBe('#FFFFFF');
     expect(v('ink')).toBe('#23263A');
-    expect(v('sage')).toBe('#CFE2D2');
-    expect(v('butter')).toBe('#F8E6A4');
     expect(css).toContain('--ink-3: color-mix(in srgb, var(--ink) 66%, #fff);');
     expect(css).not.toMatch(/--ink-[23]: color-mix\(in srgb, var\(--ink\) [0-9]+%, var\(--gold\)\)/);   // no brown text
   });

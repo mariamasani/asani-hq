@@ -205,7 +205,7 @@ function ListEditor({ keys, onClose }: { keys: ListKey[]; onClose: () => void })
           <input className="input" aria-label={`${LISTS[k].label} name`} value={x.name} onChange={e => set(k, n, { name: e.target.value })} />
           <button className="icon-btn" aria-label="Remove" onClick={() => setLists(l => ({ ...l, [k]: l[k].filter((_, i) => i !== n) }))}>{I.x}</button>
         </div>)}
-        <button className="btn ghost sm" style={{ alignSelf: 'flex-start' }} onClick={() => setLists(l => ({ ...l, [k]: [...l[k], { name: '', colour: '#E4DFD8', from: null }] }))}>{I.plus} Add</button>
+        <button className="btn ghost sm" style={{ alignSelf: 'flex-start' }} onClick={() => setLists(l => ({ ...l, [k]: [...l[k], { name: '', colour: '#C9DCCB', from: null }] }))}>{I.plus} Add</button>
       </div></div>)}
     <div className="row"><button className="btn" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
   </div></div>;

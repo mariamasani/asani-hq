@@ -10,7 +10,7 @@ import { Sparkline, StackedBars, TrendChart } from '../charts';
 import { periodBounds, change } from '../studio';
 
 const PERIODS = [{ key: '7', label: '7 days' }, { key: '30', label: '30 days' }, { key: '90', label: '90 days' }, { key: 'this_month', label: 'This month' }, { key: 'last_month', label: 'Last month' }, { key: 'custom', label: 'Custom' }] as const;
-const BLUE = '#1E8AB0', PINK = '#C2507A', GOLD = '#B8862F', SAGE = '#4F7F5C';
+const BLUE = '#1E8AB0', PINK = '#C2507A', VIOLET = '#7A5CC8', SAGE = '#4F7F5C';
 const short = (d: string) => new Date(d + (d.length <= 10 ? 'T12:00:00' : '')).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
 export default function EmailSms() {
@@ -72,7 +72,7 @@ function Report({ d }: { d: any }) {
           sub={t.revenue != null ? `${money(t.campaign_revenue ?? 0)} campaigns · ${money(t.flow_revenue ?? 0)} flows` : 'Revenue isn’t available from Klaviyo'} />
         <KCard k="campaign_revenue" label="Campaign revenue" tint="var(--powder-100)" accent={BLUE} value={t.campaign_revenue} fmt={n => money(n)} c={c('campaign_revenue')} cl={label} spark={chart.campaign} />
         <KCard k="flow_revenue" label="Flow revenue" tint="var(--sage-100)" accent={SAGE} value={t.flow_revenue} fmt={n => money(n)} c={c('flow_revenue')} cl={label} spark={chart.flow} />
-        <KCard k="sent" label="Messages sent" tint="var(--butter-100)" accent={GOLD} value={t.sent} fmt={int} c={c('sent')} cl={label} />
+        <KCard k="sent" label="Messages sent" tint="var(--butter-100)" accent={VIOLET} value={t.sent} fmt={int} c={c('sent')} cl={label} />
         <KCard k="open_rate" label="Open rate (email)" tint="var(--powder-100)" accent={BLUE} value={t.open_rate} fmt={n => pct(n)} c={c('open_rate')} cl={label} />
         <KCard k="click_rate" label="Click rate" tint="var(--blush-100)" accent={PINK} value={t.click_rate} fmt={n => pct(n)} c={c('click_rate')} cl={label} />
       </div>

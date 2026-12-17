@@ -104,7 +104,7 @@ export const Loading = ({ what = '' }: { what?: string }) => <div className="mut
 export function NotConnected({ what, children }: { what: string; children?: ReactNode }) {
   const { me } = useSession();
   return <div className="connect">
-    <span style={{ color: 'var(--gold-deep)', marginTop: 2 }}>{I.link}</span>
+    <span style={{ color: 'var(--accent)', marginTop: 2 }}>{I.link}</span>
     <div><div className="strong">{what} isn’t connected</div>
       <div className="small soft">{children || `Nothing here is made up: once ${what} is connected, real numbers appear.`} {me.perms.superAdmin ? <Link to="/settings?tab=integrations">Connect it in Settings</Link> : 'Ask a super admin to connect it.'}</div></div>
   </div>;
@@ -132,8 +132,8 @@ export function LineChart({ labels, series, previous, height = 220, fmt, zero = 
       {[0, .5, 1].map(f => { const v = zero ? top * f : lo0 + (top - lo0) * f; return <g key={f}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} style={{ stroke: 'var(--line-2)' }} /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" fontSize="10" style={{ fill: 'var(--ink-3)' }}>{fmt(v)}</text></g>; })}
       {labels.map((l, i) => i % every === 0 && <text key={i} x={x(i)} y={height - 6} textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'} fontSize="10" style={{ fill: 'var(--ink-3)' }}>{l}</text>)}
       {previous && <path d={path(previous)} fill="none" style={{ stroke: 'var(--blush)' }} strokeWidth="1.75" strokeDasharray="3 4" />}
-      <path key={series.join(',')} className="trend-line" pathLength={1} d={path(series)} fill="none" style={{ stroke: 'var(--gold)' }} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} style={{ stroke: 'var(--line)' }} strokeDasharray="2 3" /><circle cx={x(hover)} cy={y(series[hover])} r="4" style={{ fill: 'var(--gold)', stroke: '#fff' }} strokeWidth="2" /></g>}
+      <path key={series.join(',')} className="trend-line" pathLength={1} d={path(series)} fill="none" style={{ stroke: 'var(--accent)' }} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      {hover != null && <g><line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={height - pad.b} style={{ stroke: 'var(--line)' }} strokeDasharray="2 3" /><circle cx={x(hover)} cy={y(series[hover])} r="4" style={{ fill: 'var(--accent)', stroke: '#fff' }} strokeWidth="2" /></g>}
     </svg>
     {hover != null && <div className="pop small" style={{ top: 0, left: Math.min(Math.max(0, x(hover) - 80), w - 170), padding: '6px 10px', pointerEvents: 'none' }}>
       <b>{labels[hover]}</b> · {fmt(series[hover])}{previous && <span className="muted"> · before {fmt(previous[hover] || 0)}</span>}

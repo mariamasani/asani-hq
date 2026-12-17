@@ -63,7 +63,7 @@ export default function Overview() {
       <div className="primary-grid revenue-grid">
         <Metric label="Revenue today" s={d.sales.today} k="totalSales" tint="var(--powder-100)" accent="#1E8AB0" />
         <Metric label="Revenue this week" s={d.sales.week} k="totalSales" tint="var(--blush-100)" accent="#C2507A" />
-        <Metric label="Revenue this month" s={d.sales.month} k="totalSales" tint="var(--butter-100)" accent="#B8862F" spark={d.sales.month.series} />
+        <Metric label="Revenue this month" s={d.sales.month} k="totalSales" tint="var(--blush-100)" accent="#C2507A" spark={d.sales.month.series} />
         <Metric label="Orders this month" s={d.sales.month} k="orders" count tint="var(--sage-100)" accent="#4F7F5C" sub={`${money(d.sales.month.current.aov, 2)} average order`} />
       </div>,
     priorities: () => <>
@@ -168,7 +168,7 @@ function Alerts() {
   if (!n.data) return <p className="small muted">Loading…</p>;
   if (!items.length) return <p className="small muted" style={{ margin: 0 }}>Nothing needs your attention.</p>;
   return <>{items.map((i: any) => <div key={i.key} className="list-item click" onClick={() => i.collection && open(i.collection, i.record_id)}>
-    <span className="swatch" style={{ marginTop: 6, background: i.kind === 'integration' ? 'var(--bad)' : 'var(--gold)' }} /><span style={{ flex: 1 }}>{i.title}</span></div>)}</>;
+    <span className="swatch" style={{ marginTop: 6, background: i.kind === 'integration' ? 'var(--bad)' : 'var(--accent-pink)' }} /><span style={{ flex: 1 }}>{i.title}</span></div>)}</>;
 }
 
 // today in a few small coloured notes

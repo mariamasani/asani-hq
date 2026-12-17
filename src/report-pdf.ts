@@ -43,7 +43,7 @@ async function logoPng(): Promise<{ data: string; w: number; h: number } | null>
 export async function reportPdf(r: any) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 44;
-  const ink = cssColour('ink', '#23263A'), gold = cssColour('gold', '#8D6851'), cream = cssColour('cream', '#FBF5EA'), blush = cssColour('blush-100', '#F9E6EA');
+  const ink = cssColour('ink', '#23263A'), rule = cssColour('blush', '#F3C6D0'), pale = cssColour('powder-100', '#E9F7FC'), blush = cssColour('blush-100', '#F9E6EA');
   const soft: [number, number, number] = [120, 124, 138];
   let y = M;
   const na = (k: string) => r.unsupported?.includes(k);
@@ -53,10 +53,10 @@ export async function reportPdf(r: any) {
     doc.setFont('helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(o.size || 10); doc.setTextColor(...(o.colour || ink));
     doc.text(pdfText(s), x, yy, { align: o.align || 'left', maxWidth: o.maxWidth });
   };
-  const heading = (s: string) => { ensure(40); y += 8; text(s, M, y, { size: 13, bold: true }); y += 8; doc.setDrawColor(...gold); doc.setLineWidth(1); doc.line(M, y, M + 28, y); y += 16; };
+  const heading = (s: string) => { ensure(40); y += 8; text(s, M, y, { size: 13, bold: true }); y += 8; doc.setDrawColor(...rule); doc.setLineWidth(1); doc.line(M, y, M + 28, y); y += 16; };
 
   // header band
-  doc.setFillColor(...cream); doc.rect(0, 0, W, 112, 'F');
+  doc.setFillColor(...pale); doc.rect(0, 0, W, 112, 'F');
   const logo = await logoPng();
   if (logo) { const h = 34, w = Math.min(160, (logo.w / logo.h) * h); doc.addImage(logo.data, 'PNG', M, 30, w, h); }
   text('Instagram report', W - M, 44, { size: 18, bold: true, align: 'right' });
@@ -79,7 +79,7 @@ export async function reportPdf(r: any) {
   const bw = (W - M * 2 - 3 * 10) / 4, bh = 62;
   stats.forEach(([label, v, sub], i) => {
     const x = M + (i % 4) * (bw + 10), yy = y + Math.floor(i / 4) * (bh + 10);
-    doc.setFillColor(...(i < 4 ? blush : cream)); doc.roundedRect(x, yy, bw, bh, 8, 8, 'F');
+    doc.setFillColor(...(i < 4 ? blush : pale)); doc.roundedRect(x, yy, bw, bh, 8, 8, 'F');
     text(label, x + 10, yy + 16, { size: 8, colour: soft });
     text(v, x + 10, yy + 36, { size: 15, bold: true });
     if (sub) text(sub, x + 10, yy + 51, { size: 7, colour: soft, maxWidth: bw - 16 });
@@ -91,7 +91,7 @@ export async function reportPdf(r: any) {
   const table = (head: string[], rows: string[][], widths: number[]) => {
     const x0 = M; const total = W - M * 2; const ws = widths.map(w => w * total);
     ensure(24 + Math.min(rows.length, 3) * 18);
-    doc.setFillColor(...cream); doc.roundedRect(x0, y - 11, total, 18, 4, 4, 'F');
+    doc.setFillColor(...pale); doc.roundedRect(x0, y - 11, total, 18, 4, 4, 'F');
     let x = x0; head.forEach((h, i) => { text(h, i ? x + ws[i] - 6 : x + 6, y + 1, { size: 8, bold: true, colour: soft, align: i ? 'right' : 'left' }); x += ws[i]; });
     y += 18;
     for (const row of rows) {
@@ -134,7 +134,7 @@ export async function reportPdf(r: any) {
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
     doc.setPage(i);
-    doc.setDrawColor(...gold); doc.setLineWidth(.6); doc.line(M, H - 40, W - M, H - 40);
+    doc.setDrawColor(...rule); doc.setLineWidth(.6); doc.line(M, H - 40, W - M, H - 40);
     text(`Asani HQ · made ${d(new Date().toISOString())} · figures from Instagram's official API; "Not available" means Instagram doesn't provide it`, M, H - 26, { size: 7, colour: soft });
     text(`${i} / ${pages}`, W - M, H - 26, { size: 7, colour: soft, align: 'right' });
   }

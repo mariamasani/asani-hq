@@ -1,6 +1,7 @@
 /* ════════════════════════════════════════════════════════════════
-   Aṣani HQ design system: a pure white page lit by very soft pastel light, glass tiles with delicate borders,
-   charcoal-navy text, pastel blue and pink accents with touches of sage and butter, and subtle pastel-to-white gradients.
+   Aṣani HQ design system: a clean white page, white tiles with delicate borders, charcoal-navy text, and the
+   pastel palette (powder blue, baby blue, petal pink, blush, buttercream, soft sage) for accents, tags, charts and
+   small highlights. The one gradient of note is a soft petal-pink wash in the sidebar, after the Aṣani logo.
    The brand colours can be changed by a Super Admin in Settings > Brand; every lighter or deeper
    shade below is mixed from them, so it all follows along.
    ════════════════════════════════════════════════════════════════ */
@@ -10,34 +11,29 @@
 
 :root {
   /* brand palette (from Mariam). Editable in Settings > Brand */
-  --powder: #97C2CC;      /* blue */
-  --powder-100: #E9F7FC;  /* pale blue */
-  --blush: #F3C6D0;       /* pink */
-  --blush-100: #F9E6EA;   /* pale pink */
-  --cream: #FBF5EA;       /* warm cream */
-  --gold: #8D6851;        /* brown: a brand colour, used sparingly */
-  --sage: #CFE2D2;        /* soft sage green */
-  --butter: #F8E6A4;      /* buttery pastel yellow */
+  --powder: #97C2CC;      /* powder blue */
+  --powder-100: #E9F7FC;  /* baby blue */
+  --blush: #F3C6D0;       /* petal pink */
+  --blush-100: #F9E6EA;   /* blush */
+  --butter: #FFF0C9;      /* buttercream */
+  --sage: #C9DCCB;        /* soft sage */
   --ink: #23263A;         /* deep charcoal navy: headings and important text */
 }
 
 /* shades mixed from the palette. Also declared on .theme-scope so the colour preview in Settings can try colours out */
 :root, .theme-scope {
   --bg: #FFFFFF;                                              /* pure white page */
-  --brown: var(--gold);
-  --gold-deep: color-mix(in srgb, var(--gold) 78%, #000);
-  --gold-50: var(--cream);
   --blush-50: color-mix(in srgb, var(--blush-100) 55%, #fff);
   --powder-50: color-mix(in srgb, var(--powder-100) 60%, #fff);
-  --sage-100: color-mix(in srgb, var(--sage) 38%, #fff);
-  --butter-100: color-mix(in srgb, var(--butter) 30%, #fff);
+  --sage-100: color-mix(in srgb, var(--sage) 45%, #fff);
+  --butter-100: color-mix(in srgb, var(--butter) 70%, #fff);
   --neutral-50: #F5F6F9;
   /* stronger accents for links, active states and small labels (checked for contrast on white) */
   --accent: #2B7489;                                          /* deeper blue */
   --accent-deep: #1F5F72;
   --accent-pink: #B84E72;                                     /* deeper pink */
   --sage-deep: #4F7F5C;
-  --butter-deep: #8A6D14;
+  --butter-deep: #6B5B2E;                                     /* text on buttercream tags: a dark olive, not gold */
   --ink-2: color-mix(in srgb, var(--ink) 84%, #fff);         /* secondary text */
   --ink-3: color-mix(in srgb, var(--ink) 66%, #fff);         /* muted text, still easy to read on white (4.9:1) */
   --white: #FFFFFF;
@@ -54,7 +50,7 @@
 
   /* states */
   --good: #3F8A60;  --good-50: #E6F3EB;
-  --warn: #B07A2A;  --warn-50: #FAF0DF;
+  --warn: #A9553A;  --warn-50: #FBEDE7;
   --bad: #C0485A;   --bad-50: #FBEBEE;
 
   --font-title: "rafaella", "montserrat", "Montserrat", system-ui, sans-serif;
@@ -1087,12 +1083,7 @@ table.t tr.click:hover td { background: color-mix(in srgb, var(--blush-50) 75%, 
    ════════════════════════════════════════════════════════════════ */
 html { background: #FFFFFF; }
 body { background: transparent; }   /* the page is white (on html), with the pastel light layered just above it */
-/* very soft pastel light at the edges of the page, fading to white: it's what the glass tiles pick up */
-body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
-  background:
-    radial-gradient(900px 520px at 12% -8%, color-mix(in srgb, var(--powder-100) 85%, transparent), transparent 70%),
-    radial-gradient(760px 480px at 96% 4%, color-mix(in srgb, var(--blush-100) 80%, transparent), transparent 70%),
-    radial-gradient(700px 520px at 70% 108%, color-mix(in srgb, var(--sage-100) 70%, transparent), transparent 70%); }
+/* the page itself stays white: no washes of colour behind the content */
 #root { position: relative; isolation: isolate; }
 
 /* glass tiles */
@@ -1102,7 +1093,11 @@ body::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-even
 .card.quiet { background: transparent; box-shadow: none; border-color: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .drawer, .modal, .pop { background: var(--glass-strong); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); border: 1px solid var(--glass-edge); box-shadow: var(--shadow-pop), 0 0 0 1px var(--line-2); }
 .drawer-scrim, .modal-scrim { background: color-mix(in srgb, var(--ink) 18%, transparent); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); }
-.side { background: rgba(255, 255, 255, .7); border-right: 1px solid var(--line-2); }
+.side { border-right: 1px solid color-mix(in srgb, var(--blush) 45%, var(--line-2));
+  /* the one gradient of note: a soft petal-pink wash, after the Aṣani logo, fading to white */
+  background:
+    radial-gradient(420px 300px at 0% 0%, color-mix(in srgb, var(--blush) 38%, transparent), transparent 70%),
+    linear-gradient(180deg, var(--blush-100) 0%, color-mix(in srgb, var(--blush-100) 55%, #fff) 45%, #fff 100%); }
 .topbar { background: rgba(255, 255, 255, .72); border-bottom: 1px solid var(--line-2); }
 .tabs { background: rgba(255, 255, 255, .7); border: 1px solid var(--glass-edge); box-shadow: 0 0 0 1px var(--line-2), 0 6px 18px -14px color-mix(in srgb, #3A5A8C 40%, transparent); }
 .feed-frame { background: rgba(255, 255, 255, .8); }
@@ -1116,16 +1111,13 @@ a { text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .side .brand span { color: var(--ink-3); }
 .nav a svg { color: var(--ink-3); }
 .nav a:hover svg, .nav a.active svg { color: var(--accent-pink); }
-.nav a.active { background: linear-gradient(90deg, var(--blush-100), color-mix(in srgb, var(--blush-100) 25%, #fff)); }
-.subnav a.on { background: linear-gradient(90deg, var(--powder-100), color-mix(in srgb, var(--powder-100) 20%, #fff)); }
-.subnav a.on::before { background: var(--powder); }
+.nav a.active { background: rgba(255, 255, 255, .85); box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-pink) 12%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--blush) 55%, transparent); }
+.subnav a.on { background: rgba(255, 255, 255, .8); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blush) 40%, transparent); }
+.subnav a.on::before { background: var(--accent-pink); box-shadow: 0 0 0 3px var(--blush-100); }
 table.t th { color: var(--ink-3); }
 
-/* a soft pastel band behind page headings */
+/* page titles sit straight on white */
 .page-head { position: relative; }
-.page-head::before { content: ''; position: absolute; z-index: -1; left: -24px; right: 40%; top: -18px; bottom: -10px; border-radius: 28px; pointer-events: none;
-  background: linear-gradient(100deg, color-mix(in srgb, var(--powder-100) 85%, transparent), transparent 75%); }
-.page-head.hero::before { background: linear-gradient(100deg, color-mix(in srgb, var(--blush-100) 90%, transparent), transparent 75%); }
 
 /* controls */
 .btn { background: var(--ink); border-color: var(--ink); }
@@ -1139,7 +1131,7 @@ table.t th { color: var(--ink-3); }
 .mini-select { background: rgba(255, 255, 255, .85); color: var(--ink-3); }
 .input, .select, textarea.input { background: rgba(255, 255, 255, .9); }
 .input:focus, .select:focus { border-color: var(--powder); box-shadow: 0 0 0 4px color-mix(in srgb, var(--powder-100) 95%, transparent); }
-.tabs button.on { background: linear-gradient(135deg, var(--blush-100), color-mix(in srgb, var(--blush-100) 40%, #fff)); color: var(--ink); box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-pink) 14%, transparent); }
+.tabs button.on { background: var(--blush-100); color: var(--ink); box-shadow: none; }
 .seg { background: var(--neutral-50); }
 .seg button.on { box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 14%, transparent); }
 .metric-tabs { background: var(--neutral-50); }
@@ -1155,14 +1147,14 @@ table.t th { color: var(--ink-3); }
 .cal .day.today .n { background: var(--accent-pink); }
 .now-line { background: var(--accent-pink); }
 
-/* metric tiles: a pastel wash fading into white */
-.pmetric { background: linear-gradient(145deg, var(--tint) 0%, color-mix(in srgb, var(--tint) 35%, #fff) 55%, #fff 100%); border: 1px solid rgba(255, 255, 255, .9);
+/* metric tiles: white, with the colour kept to the label, the change and the little chart */
+.pmetric { background: #fff; border: 1px solid #fff;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #2B7489) 8%, transparent), var(--shadow); transition: transform .2s var(--ease), box-shadow .2s var(--ease); }
 .pmetric:hover { transform: translateY(-2px); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #2B7489) 14%, transparent), var(--shadow-hover); }
 .kpi .label::before { background: var(--kpi-mark, var(--blush)); }
 .grid > .kpi:nth-child(4n+3), .grid > * > .kpi:nth-child(4n+3) { --kpi-mark: var(--sage); }
 .grid > .kpi:nth-child(4n+4), .grid > * > .kpi:nth-child(4n+4) { --kpi-mark: var(--butter); }
-.chart-card { background: linear-gradient(160deg, var(--tint, #fff), rgba(255, 255, 255, .75) 70%); border: 1px solid var(--glass-edge); box-shadow: var(--shadow), 0 0 0 1px var(--line-2); }
+.chart-card { background: #fff; border: 1px solid #fff; box-shadow: var(--shadow), 0 0 0 1px var(--line-2); }
 
 /* main Overview */
 .home-name { color: var(--accent-pink); }
@@ -1173,24 +1165,40 @@ table.t th { color: var(--ink-3); }
 .ow-cream .ow-ic { background: var(--butter-100); color: var(--butter-deep); }
 .ow-cream::before { background: var(--butter); }
 .insight-empty { background: var(--butter-100); }
-.unscheduled { background: linear-gradient(160deg, var(--powder-50), rgba(255, 255, 255, .6)); }
+.unscheduled { background: linear-gradient(180deg, color-mix(in srgb, var(--powder-100) 45%, #fff), #fff 140px); }
 .cal .day.other { background: var(--neutral-50); }
 
-/* content pillars */
-.pillar-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
-.pillar-card { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--r); background: linear-gradient(160deg, color-mix(in srgb, var(--pc) 22%, #fff), #fff 70%);
-  border: 1px solid rgba(255, 255, 255, .9); box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc) 30%, transparent), var(--shadow); transition: transform .2s var(--ease), box-shadow .2s; }
-.pillar-card:hover { transform: translateY(-2px); }
-.pc-top { display: flex; align-items: center; gap: 10px; }
-.pc-swatch { position: relative; width: 34px; height: 34px; border-radius: 11px; background: var(--pc); flex: none; cursor: pointer; box-shadow: inset 0 0 0 2px rgba(255,255,255,.7); }
-.pc-swatch input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
-.pc-name { font-weight: 600; background: rgba(255, 255, 255, .75); }
-.pc-share { height: 6px; border-radius: 99px; background: rgba(255, 255, 255, .8); box-shadow: inset 0 0 0 1px var(--line-2); overflow: hidden; }
-.pc-bar { display: block; height: 100%; border-radius: 99px; background: var(--pc); transition: width .6s var(--ease); }
-.pc-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; font-size: 11.5px; color: var(--ink-3); }
-.pc-stats b { display: block; font-size: 17px; color: var(--ink); }
-.pillar-add { align-items: center; justify-content: center; min-height: 150px; border: 1.5px dashed var(--line); background: rgba(255, 255, 255, .6); box-shadow: none; color: var(--ink-3); font: inherit; font-weight: 600; cursor: pointer; }
-.pillar-add:hover { color: var(--ink); border-color: var(--powder); }
+/* content pillars: a quiet list, and a page per pillar */
+.pillar-list .pl-row { display: grid; grid-template-columns: minmax(220px, 2.4fr) repeat(4, 76px) minmax(120px, 1fr) 34px; gap: 14px; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--line-2); }
+.pillar-list .pl-row:last-child { border-bottom: 0; }
+.pillar-list .pl-head { padding-top: 12px; padding-bottom: 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); }
+.pillar-list .pillar-row { cursor: pointer; transition: background .15s; }
+.pillar-list .pillar-row:hover, .pillar-list .pillar-row:focus-visible { background: var(--neutral-50); outline: none; }
+.pillar-list .num { text-align: right; }
+.pl-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pl-name > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pl-name b { font-size: 13.5px; }
+.pl-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; box-shadow: 0 0 0 3px #fff, 0 0 0 4px var(--line-2); }
+.pl-share { display: flex; align-items: center; gap: 8px; }
+.pl-share .pc-share { flex: 1; }
+.pc-share { height: 4px; border-radius: 99px; background: var(--neutral-50); overflow: hidden; }
+.pc-bar { display: block; height: 100%; border-radius: 99px; background: var(--powder); transition: width .6s var(--ease); }
+.back-link { padding-left: 0; display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+.pp-head { display: flex; align-items: center; gap: 14px; }
+.pp-swatch { position: relative; width: 22px; height: 22px; border-radius: 50%; flex: none; cursor: pointer; box-shadow: 0 0 0 4px #fff, 0 0 0 5px var(--line); }
+.pp-swatch input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+.pp-name { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 26px; font-weight: 600; color: var(--ink); padding: 4px 0; border-bottom: 1px solid transparent; }
+.pp-name:hover:not(:disabled) { border-bottom-color: var(--line-2); }
+.pp-name:focus { outline: none; border-bottom-color: var(--powder); }
+.pp-stats { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 12px; color: var(--ink-3); }
+.pp-stats b { font-size: 15px; color: var(--ink); margin-right: 3px; }
+.pp-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
+.pp-form textarea { resize: vertical; line-height: 1.5; }
+.pp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; text-align: left; background: none; border: 0; font: inherit; color: inherit; padding: 8px 6px; border-radius: 9px; cursor: pointer; }
+.pp-item:hover { background: var(--neutral-50); }
+.pp-item-t { font-weight: 600; font-size: 13px; }
+@media (max-width: 1000px) { .pp-grid { grid-template-columns: 1fr; } .pillar-list .pl-row { grid-template-columns: minmax(0, 1fr) 60px 60px 34px; } .pillar-list .pl-row > :nth-child(3), .pillar-list .pl-row > :nth-child(4), .pillar-list .pl-row > :nth-child(6) { display: none; } }
 .bars-in { transform-box: fill-box; transform-origin: bottom; animation: grow-up .7s var(--ease) both; }
 .bar-hover { fill: color-mix(in srgb, var(--ink) 5%, transparent); pointer-events: none; }
 .tip-row { display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
@@ -1221,12 +1229,13 @@ table.t th { color: var(--ink-3); }
 .flow-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--r); background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
   border: 1px solid var(--glass-edge); box-shadow: var(--shadow), 0 0 0 1px var(--line-2); transition: transform .2s var(--ease), box-shadow .2s; }
 .flow-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-hover), 0 0 0 1px var(--line-2); }
-.flow-card.top { background: linear-gradient(150deg, var(--sage-100), rgba(255, 255, 255, .85) 65%); }
-.flow-card.attention { background: linear-gradient(150deg, var(--butter-100), rgba(255, 255, 255, .85) 65%); }
+.flow-card { position: relative; overflow: hidden; }
+.flow-card.top::before, .flow-card.attention::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--sage); }
+.flow-card.attention::before { background: var(--accent-pink); opacity: .55; }
 .flow-name { font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-flag { display: flex; flex-direction: column; gap: 1px; font-size: 12px; font-weight: 700; }
 .flow-flag span { font-weight: 500; color: var(--ink-2); }
-.flow-flag.top { color: var(--sage-deep); } .flow-flag.attention { color: var(--butter-deep); }
+.flow-flag.top { color: var(--sage-deep); } .flow-flag.attention { color: var(--accent-pink); }
 .flow-figs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .flow-figs > div { display: flex; flex-direction: column; gap: 2px; }
 .flow-figs b { font-size: 15px; }
@@ -1261,7 +1270,7 @@ table.t th { color: var(--ink-3); }
 .crm-stage.on { box-shadow: 0 0 0 2px var(--ink); }
 .crm-who { display: flex; align-items: center; gap: 10px; min-width: 180px; }
 .crm-avatar { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 700; font-size: 12.5px; color: var(--ink);
-  background: linear-gradient(135deg, var(--blush-100), var(--powder-100)); }
+  background: var(--blush-100); }
 .plat { display: inline-flex; height: 20px; align-items: center; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--neutral-50); color: var(--ink-2); }
 .plat.instagram { background: var(--blush-100); color: var(--accent-pink); } .plat.tiktok { background: var(--powder-100); color: var(--accent-deep); } .plat.youtube { background: var(--bad-50); color: var(--bad); } .plat.press { background: var(--butter-100); color: var(--butter-deep); }
 .steps { display: inline-flex; gap: 4px; }

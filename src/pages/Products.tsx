@@ -35,7 +35,7 @@ function ProductCards() {
         const img = p.image && !embedUrl(p.image) ? p.image : null;
         return <div key={p.id} className="card flush" style={{ cursor: 'pointer' }} onClick={() => open('products', p.id)}>
           <div style={{ aspectRatio: '1', background: img ? `center / cover url("${img}")` : 'var(--powder-50)', display: 'grid', placeItems: 'center', borderBottom: '1px solid var(--line-2)' }}>
-            {!img && <span className="display" style={{ fontSize: 28, fontStyle: 'italic', color: 'var(--gold-deep)' }}>{p.name}</span>}</div>
+            {!img && <span className="display" style={{ fontSize: 28, fontStyle: 'italic', color: 'var(--ink-3)' }}>{p.name}</span>}</div>
           <div style={{ padding: 14 }}>
             <div className="row nowrap" style={{ justifyContent: 'space-between' }}><span className="strong">{p.name}</span><Status v={p.status} /></div>
             <div className="small muted">{[p.category, p.size].filter(Boolean).join(' · ') || '–'}</div>
