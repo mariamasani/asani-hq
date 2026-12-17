@@ -1261,6 +1261,33 @@ describe('Commerce with Shopify connected', () => {
     await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
+  it('Home: the globe places today’s real orders, with today’s figures, the quote, this month and the supporting cards', async () => {
+    for (const o of state.orders) if (!o.ship) o.ship = { lat: 51.5, lng: -0.1, country: 'GB' };
+    state.orders.push({ id: 'gid://shopify/Order/2010', name: '#2010', createdAt: new Date(Date.now() - 60000).toISOString(), total: 52, customer: 'Noa', lines: [{ title: 'Glow body oil', qty: 1, price: 52, productId: P(2) }], ship: { country: 'US' } });
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
+    await visit('/', '.hero-globe .hg-value');
+    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['orders', 'quote', 'month', 'deadlines', 'upcoming', 'stock']);
+    const hero = await page.locator('.hero-globe').boundingBox(), main = await page.locator('.home-main').boundingBox();
+    expect(Math.abs(hero!.width - hero!.height)).toBeLessThan(2);                     // square
+    expect(hero!.width / main!.width).toBeGreaterThan(0.45); expect(hero!.width / main!.width).toBeLessThan(0.55);   // half the width
+    expect(await page.textContent('.hero-globe')).toContain('Revenue today');
+    expect(await page.textContent('.hero-globe')).toContain('Orders today');
+    expect(await page.textContent('.hero-globe')).toContain('This month');
+    await page.waitForSelector('.hg-live');
+    const label = await page.getAttribute('.globe-canvas', 'aria-label');
+    const today = state.orders.filter(o => new Date(o.createdAt).toDateString() === new Date().toDateString() && !o.test && !o.cancelled).length;
+    expect(label).toMatch(new RegExp(`showing ${today} orders? placed today`));
+    // the canvas really draws: pink pixels at the centre
+    const px = await page.$eval('.globe-canvas', (c: any) => { const x = c.getContext('2d').getImageData(c.width * 0.57, c.height * 0.45, 1, 1).data; return [x[0], x[1], x[2], x[3]]; });
+    expect(px[3]).toBeGreaterThan(200); expect(px[0]).toBeGreaterThan(px[2] - 5);
+    const { quoteOfTheDay } = await import('../shared/quotes');
+    expect(await page.textContent('.home-quote blockquote')).toContain(quoteOfTheDay().text);
+    expect(await page.textContent('[data-widget=month]')).toMatch(/vs the same days last month|No sales in the same days last month/);
+    expect(await page.$('.quick-row')).toBeNull();
+    expect(await page.$('button:has-text("Customise")')).toBeNull();
+    await page.screenshot({ path: `${shots}/home-globe.png` });
+    expect(errors).toEqual([]);
+  });
   it('Campaign results: store revenue for the dates, tracked revenue apart from it, and Meta Ads linked from the card', async () => {
     const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
     state.orders.push({ id: 'gid://shopify/Order/2005', name: '#2005', createdAt: ago(30), total: 45, customer: 'Eve', lines: [{ title: 'Glow body oil', qty: 1, price: 45, productId: P(2) }],

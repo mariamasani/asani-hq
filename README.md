@@ -10,6 +10,12 @@ It runs entirely on Cloudflare:
 | The database | D1 | Free tier |
 | CPSRs, PIFs, uploads | R2 | Free up to 10 GB |
 
+**Home.** Minimal on purpose: one visual and a few quiet cards.
+- **Orders around the world**: a square card, half the width, with a slowly turning blush-pink globe. Each of today's Shopify orders pulses softly where it's being sent; orders from earlier in the week rest as small cherry dots; a new order arrives with a brighter burst (the card checks every minute). Revenue today, orders today and revenue this month sit beside it. With no orders, the globe just turns and breathes. Places are real: the order's shipping (or billing) address coordinates, rounded to about 10 km, or the country's centre when Shopify only gives a country. Orders with no address are counted but not placed, and nothing about the customer or the address reaches the browser. If Shopify won't share addresses with the app (protected customer data), the card says so and places nothing. With "reduce motion" on, the globe is still.
+- **Today's quote**: one quote a day from a bank of 40 on entrepreneurship, ambition, wealth and perseverance (only quotes with a well-documented source).
+- **Revenue this month** against the same days last month, **Upcoming deadlines** (tasks and project milestones), **Launches and campaigns**, and **Stock alerts**.
+- The land outline comes from Natural Earth via `scripts/globe-data.mjs`, which writes `shared/globe-data.ts`.
+
 **Getting around.** Home is the one dashboard, with today's date and a live clock (hh:mm:ss) at the top. Page names have no coloured dots after them, and the sidebar shows just the logo (no "Headquarters" under it); folded to icons, it shows the favicon instead. The other sections (Brand & Marketing, Commerce, Products, Planner, Finance) have no page of their own: clicking one in the sidebar opens or closes its menu, one section at a time, and the section you're in stays open with your page highlighted. A bare section address such as `/planner` opens its first page (Planner > Calendar; the old Today address opens the calendar too), so old links and bookmarks still work. With the sidebar folded to icons, clicking a section goes straight to its first page.
 
 Nothing is ever faked. Until Shopify, Klaviyo or Google Calendar are connected, those panels say so and link to Settings > Integrations. Everything else (planner, content, campaigns, products, product documents, costing, expenses) works from day one.

@@ -5,7 +5,7 @@ import {
   userAccess, allowed, permissionMatrix, publicUser, getSetting, setSetting, notify, markSync,
 } from '../_lib/core';
 import {
-  salesSummary, channelSales, latestOrders, inventory, klaviyoSummary, calendarEvents, createCalendarEvent, shopifyOrderSearch, testIntegration,
+  salesSummary, channelSales, latestOrders, orderLocations, inventory, klaviyoSummary, calendarEvents, createCalendarEvent, shopifyOrderSearch, testIntegration,
   shopifyConfigured, klaviyoConfigured, googleConfigured, type Range,
 } from '../_lib/integrations';
 import { afterCreate, afterUpdate } from '../_lib/automations';
@@ -1470,20 +1470,25 @@ app.get('/marketing/klaviyo', async c => {
 });
 
 // ═════════════════════════ overview ═════════════════════════
+// where today's and this week's orders came from, for the Home globe (asked again every minute while Home is open)
+app.get('/home/globe', async c => {
+  if (!may(c, 'commerce')) return forbid(c);
+  try { return c.json(await orderLocations(c.env)); } catch (e) { return fail(c, e); }
+});
 app.get('/overview', async c => {
   const u = c.get('user');
   const safe = async (p: () => Promise<any>) => { try { return await p(); } catch (e: any) { return { connected: true, error: e.message }; } };
-  const [today, week, month, stock] = may(c, 'commerce')
-    ? await Promise.all([safe(() => salesSummary(c.env, 'today')), safe(() => salesSummary(c.env, 'this_week')), safe(() => salesSummary(c.env, 'this_month')), safe(() => inventory(c.env))])
-    : [null, null, null, null];
+  const [today, month, stock] = may(c, 'commerce')
+    ? await Promise.all([safe(() => salesSummary(c.env, 'today')), safe(() => salesSummary(c.env, 'this_month')), safe(() => inventory(c.env))])
+    : [null, null, null];
   const strip = (s: any) => s && (s.connected === false || s.error ? s : { connected: true, current: s.current, prior: s.prior, labels: s.labels, series: s.series, previous: s.previous, currency: s.currency, products: s.products.slice(0, 5) });
   const records = async (col: string) => may(c, COLLECTION_MAP[col].section)
     ? (await c.env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = 0').bind(col).all<any>()).results.map(rowOut) : [];
-  const [tasks, posts, campaigns, launches, products] = await Promise.all(['tasks', 'posts', 'campaigns', 'launches', 'products'].map(records));
+  const [tasks, posts, campaigns, launches, products, projects] = await Promise.all(['tasks', 'posts', 'campaigns', 'launches', 'products', 'projects'].map(records));
   const todayKey = new Date().toISOString().slice(0, 10), in14 = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
   const mine = tasks.filter((t: any) => t.status !== 'completed' && (!t.assignee || t.assignee === u.id));
   return c.json({
-    sales: { today: strip(today), week: strip(week), month: strip(month) },
+    sales: { today: strip(today), month: strip(month) },
     stock: stock && (stock.connected === false || stock.error ? stock : { connected: true, needsAction: stock.needsAction, products: stock.products.slice(0, 8) }),
     tasks: {
       today: mine.filter((t: any) => t.due && t.due.slice(0, 10) === todayKey).sort((a: any, b: any) => a.due.localeCompare(b.due)),
@@ -1495,6 +1500,14 @@ app.get('/overview', async c => {
     posts: posts.filter((p: any) => p.date && p.date.slice(0, 10) >= todayKey && p.status !== 'published').sort((a: any, b: any) => a.date.localeCompare(b.date)).slice(0, 8),
     launches: launches.filter((l: any) => l.status !== 'launched').sort((a: any, b: any) => String(a.target).localeCompare(String(b.target))).slice(0, 5),
     development: products.filter((p: any) => p.status && !['live', 'discontinued'].includes(p.status)).sort((a: any, b: any) => String(b._updated_at).localeCompare(String(a._updated_at))).slice(0, 6),
+    // product launch dates set on the products themselves
+    productLaunches: products.filter((p: any) => p.launch_date && p.launch_date >= todayKey && !['live', 'discontinued'].includes(p.status))
+      .map((p: any) => ({ id: p.id, name: p.name, date: p.launch_date })).sort((a: any, b: any) => a.date.localeCompare(b.date)).slice(0, 6),
+    // project deadlines and milestones in the next 30 days
+    projectDates: projects.filter((p: any) => p.status !== 'completed' && p.status !== 'archived').flatMap((p: any) => [
+      ...(p.deadline ? [{ id: p.id, title: `${p.name} deadline`, date: p.deadline }] : []),
+      ...(Array.isArray(p.milestones) ? p.milestones.filter((m: any) => m.date && !m.done).map((m: any) => ({ id: p.id, title: `${m.title} · ${p.name}`, date: m.date })) : []),
+    ]).filter((x: any) => x.date >= todayKey && x.date <= new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)).sort((a: any, b: any) => a.date.localeCompare(b.date)).slice(0, 8),
   });
 });
 

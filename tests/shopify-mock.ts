@@ -3,10 +3,12 @@ export type MockOrder = { id: string; name: string; createdAt: string; total: nu
   financial?: string; fulfilment?: string; discounts?: number; refunds?: number; sourceName?: string;
   // the visit Shopify recorded before the order: undefined = none (no journey), 'pending' = still processing
   visit?: Record<string, any> | 'pending'; firstVisit?: Record<string, any>;
+  // where it was sent: coordinates and/or a country code (none: no address, e.g. a shop sale)
+  ship?: { lat?: number; lng?: number; country?: string };
   lines: { title: string; sku?: string; qty: number; price: number; productId?: string; image?: string }[] };
 export type MockProduct = { id: string; title: string; image?: string; variants: { title: string; sku: string; stock: number }[] };
 
-export function mockShopify(state: { orders: MockOrder[]; products: MockProduct[]; primaryDomain?: string; journeyError?: string }, domain = 'asani-test.myshopify.com') {
+export function mockShopify(state: { orders: MockOrder[]; products: MockProduct[]; primaryDomain?: string; journeyError?: string; addressError?: string }, domain = 'asani-test.myshopify.com') {
   const real = globalThis.fetch;
   const node = (o: MockOrder) => ({
     id: o.id, name: o.name, createdAt: o.createdAt, cancelledAt: o.cancelled ? o.createdAt : null, test: !!o.test,
@@ -34,6 +36,13 @@ export function mockShopify(state: { orders: MockOrder[]; products: MockProduct[
     if (q.includes('orders(first: 12')) return reply({ orders: { nodes: newest.slice(0, 12).map(node) } });
     if (q.includes('primaryDomain')) return reply({ shop: { primaryDomain: { host: (state as any).primaryDomain || domain } } });
     if (state.journeyError && q.includes('customerJourneySummary')) return new Response(JSON.stringify({ errors: [{ message: state.journeyError }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (q.includes('orders(first: 100')) {
+      if (state.addressError) return new Response(JSON.stringify({ errors: [{ message: state.addressError }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const m = String(body.variables?.q || '').match(/created_at:>='([^']+)'/);
+      const addr = (o: MockOrder) => o.ship ? { latitude: o.ship.lat ?? null, longitude: o.ship.lng ?? null, countryCodeV2: o.ship.country ?? null } : null;
+      return reply({ orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: newest.filter(o => !m || o.createdAt >= m[1])
+        .map(o => ({ id: o.id, createdAt: o.createdAt, cancelledAt: o.cancelled ? o.createdAt : null, test: !!o.test, shippingAddress: addr(o), billingAddress: null })) } });
+    }
     if (/orders\(first: (50|250)/.test(q)) {
       const m = String(body.variables?.q || '').match(/created_at:>='([^']+)' AND created_at:<'([^']+)'/);
       const list = m ? newest.filter(o => o.createdAt >= m[1] && o.createdAt < m[2]) : newest;

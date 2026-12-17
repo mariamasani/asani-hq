@@ -1,4 +1,5 @@
 import { cached, getSetting, markSync, setSetting, type Env } from './core';
+import { COUNTRY_CENTRES } from '../../shared/globe-data';
 import { attributeOrder, campaignBreakdown, channelBreakdown, visitTags } from '../../shared/attribution';
 
 // Nothing here ever invents numbers. If an integration is not connected the API says so
@@ -283,6 +284,43 @@ export async function latestOrders(env: Env, force = false) {
         image: lines.map((l: any) => l.product?.featuredMedia?.preview?.image?.url || l.image?.url).find(Boolean) || null, link: orderLink(env, o.id) };
     });
     return { connected: true, orders, ordersLink: `https://admin.shopify.com/store/${storeHandle(env)}/orders`, checkedAt: new Date().toISOString() };
+  }, force);
+}
+
+// ═══ where orders come from, for the Home globe ═══
+// Real orders only: the shipping (or billing) address Shopify stores on each order from the last 7 days. Coordinates are
+// rounded to about 10 km and nothing else about the address or customer leaves the server. An order with a country but no
+// coordinates is placed at the country's centre; one with no address at all (e.g. a POS sale) is counted but not placed.
+export type OrderPoint = { lat: number; lng: number; at: string; today: boolean; precise: boolean };
+export async function orderLocations(env: Env, force = false) {
+  if (!shopifyConfigured(env)) return notConnected('Shopify');
+  return cached(env, 'shopify:globe', 60, async () => {
+    const n = ukParts(), today = ukMidnight(n.y, n.m, n.d), since = ukMidnight(n.y, n.m, n.d - 6);
+    const addr = 'latitude longitude countryCodeV2';
+    const q = `query($q: String!, $after: String) { orders(first: 100, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
+      pageInfo { hasNextPage endCursor } nodes { id createdAt cancelledAt test shippingAddress { ${addr} } billingAddress { ${addr} } } } }`;
+    const points: OrderPoint[] = [];
+    let unplaced = 0, after: string | null = null, pages = 0;
+    try {
+      do {
+        const d: any = await shopifyGql(env, q, { q: `created_at:>='${since.toISOString()}'`, after });
+        for (const o of d.orders.nodes) {
+          if (o.test || o.cancelledAt) continue;
+          const a = [o.shippingAddress, o.billingAddress].find((x: any) => x && (x.latitude != null || x.countryCodeV2));
+          const precise = a?.latitude != null && a?.longitude != null;
+          const c = !precise && a?.countryCodeV2 ? COUNTRY_CENTRES[String(a.countryCodeV2).toUpperCase()] : null;
+          if (!precise && !c) { unplaced++; continue; }
+          const lat = precise ? +a.latitude : c![0], lng = precise ? +a.longitude : c![1];
+          points.push({ lat: Math.round(lat * 10) / 10, lng: Math.round(lng * 10) / 10, at: o.createdAt, today: new Date(o.createdAt) >= today, precise });
+        }
+        after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
+      } while (after && ++pages < 5);
+    } catch (e: any) {
+      // the token may not be allowed to read addresses (Shopify's protected customer data): say so, and show no places
+      return { connected: true, available: false, points: [], unplaced: 0,
+        note: /access|denied|protected|scope|permission/i.test(e.message) ? 'Shopify didn’t share order addresses with Aṣani HQ, so orders can’t be placed on the globe. Allow the app to read customer addresses (protected customer data) in Shopify.' : 'Order locations couldn’t be loaded: ' + e.message };
+    }
+    return { connected: true, available: true, points, unplaced, checkedAt: new Date().toISOString() };
   }, force);
 }
 

@@ -1,0 +1,93 @@
+// Home: real Shopify order locations for the globe, today's figures, the quote of the day and the supporting cards' data.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Env } from '../functions/_lib/core';
+import { QUOTES, quoteOfTheDay } from '../shared/quotes';
+import { COUNTRY_CENTRES, LAND_DOTS } from '../shared/globe-data';
+import { call, makeUser, startEnv } from './helpers';
+import { mockShopify, type MockOrder } from './shopify-mock';
+
+const j = (body: any) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
+
+describe('quote of the day', () => {
+  it('is the same all day, changes the next day and cycles through the whole bank', () => {
+    expect(QUOTES.length).toBeGreaterThanOrEqual(30);
+    const d = new Date('2026-12-17T08:00:00Z');
+    expect(quoteOfTheDay(d)).toEqual(quoteOfTheDay(new Date('2026-12-17T22:00:00Z')));
+    expect(quoteOfTheDay(d)).not.toEqual(quoteOfTheDay(new Date('2026-12-18T08:00:00Z')));
+    const seen = new Set(Array.from({ length: QUOTES.length }, (_, i) => quoteOfTheDay(new Date(d.getTime() + i * 86400000)).text));
+    expect(seen.size).toBe(QUOTES.length);
+    for (const q of QUOTES) { expect(q.text.length).toBeGreaterThan(10); expect(q.by).toBeTruthy(); }
+  });
+});
+
+describe('globe data', () => {
+  it('has land dots and country centres from Natural Earth', () => {
+    expect(LAND_DOTS.length / 2).toBeGreaterThan(2000);
+    expect(COUNTRY_CENTRES.GB[0]).toBeGreaterThan(50); expect(COUNTRY_CENTRES.GB[0]).toBeLessThan(58);
+    expect(COUNTRY_CENTRES.FR).toEqual([46.6, 2.4]);
+    expect(COUNTRY_CENTRES.NG[0]).toBeGreaterThan(4);
+  });
+});
+
+describe('Home with Shopify', () => {
+  let env: Env, dispose: () => Promise<void>, admin: { id: string; cookie: string }, viewer: { id: string; cookie: string };
+  const state: { orders: MockOrder[]; products: any[]; addressError?: string } = { products: [], orders: [] };
+  let shop: ReturnType<typeof mockShopify>;
+  const line = [{ title: 'Body oil', qty: 1, price: 30 }];
+  beforeAll(async () => {
+    ({ env, dispose } = await startEnv());
+    admin = await makeUser(env, 'super_admin');
+    viewer = await makeUser(env, 'viewer');
+    state.orders = [
+      { id: 'gid://shopify/Order/1', name: '#1', createdAt: ago(0.2), total: 30, lines: line, customer: 'Ada', ship: { lat: 51.50735, lng: -0.12776, country: 'GB' } },
+      { id: 'gid://shopify/Order/2', name: '#2', createdAt: ago(0.1), total: 45, lines: line, ship: { country: 'FR' } },   // country only
+      { id: 'gid://shopify/Order/3', name: '#3', createdAt: ago(0.05), total: 12, lines: line },                              // no address: counted, not placed
+      { id: 'gid://shopify/Order/4', name: '#4', createdAt: ago(0.05), total: 99, lines: line, test: true, ship: { lat: 1, lng: 1 } },   // test orders never show
+      { id: 'gid://shopify/Order/5', name: '#5', createdAt: ago(24 * 4), total: 60, lines: line, ship: { lat: 40.7128, lng: -74.006 } },
+      { id: 'gid://shopify/Order/6', name: '#6', createdAt: ago(24 * 10), total: 60, lines: line, ship: { lat: 35.6, lng: 139.7 } },  // older than a week
+    ];
+    shop = mockShopify(state as any);
+    await call(env, '/admin/integrations/shopify/keys', { method: 'PUT', cookie: admin.cookie, ...j({ values: { SHOPIFY_STORE_DOMAIN: 'asani-test.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_test_123456' } }) });
+  });
+  afterAll(async () => { shop.restore(); await dispose(); });
+
+  it('places this week’s real orders: coordinates rounded, a country’s centre when that’s all there is, nothing invented', async () => {
+    const r = await (await call(env, '/home/globe', { cookie: admin.cookie })).json() as any;
+    expect(r).toMatchObject({ connected: true, available: true, unplaced: 1 });
+    expect(r.points).toHaveLength(3);
+    const byLat = Object.fromEntries(r.points.map((p: any) => [p.lat, p]));
+    expect(byLat[51.5]).toMatchObject({ lng: -0.1, precise: true });
+    expect(byLat[46.6]).toMatchObject({ lng: 2.4, precise: false });
+    expect(byLat[40.7]).toMatchObject({ lng: -74, precise: true });
+    // today's orders are the ones that pulse (the New York order is from four days ago, unless today began less than 15 minutes ago)
+    expect(byLat[40.7].today).toBe(false);
+    // nothing about the customer or address leaves the server
+    expect(JSON.stringify(r)).not.toMatch(/Ada|London|street|address1/i);
+    for (const p of r.points) expect(Object.keys(p).sort()).toEqual(['at', 'lat', 'lng', 'precise', 'today']);
+    // only people who can see Commerce
+    expect((await call(env, '/home/globe', { cookie: viewer.cookie })).status).toBe(403);
+  });
+
+  it('says plainly when Shopify won’t share addresses, and places nothing', async () => {
+    state.addressError = 'Access denied for shippingAddress field. Required access: protected customer data.';
+    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:globe'").run();   // the last answer is kept for a minute
+    const r = await (await call(env, '/home/globe', { cookie: admin.cookie })).json() as any;
+    expect(r).toMatchObject({ connected: true, available: false, points: [] });
+    expect(r.note).toMatch(/protected customer data/);
+    delete state.addressError;
+    await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:globe'").run();
+  });
+
+  it('the overview carries today’s and this month’s figures, stock, launches, campaigns and deadlines; no week figure', async () => {
+    const day = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    await call(env, '/records/projects', { method: 'POST', cookie: admin.cookie, ...j({ name: 'Rebrand', status: 'active', deadline: day(20), milestones: [{ title: 'Logo signed off', date: day(5) }, { title: 'Done already', date: day(3), done: true }] }) });
+    await call(env, '/records/products', { method: 'POST', cookie: admin.cookie, ...j({ name: 'Night balm', status: 'development', launch_date: day(30) }) });
+    const d = await (await call(env, '/overview', { cookie: admin.cookie })).json() as any;
+    expect(d.sales.today.current.orders).toBe(3);   // the order without an address still counts; the test order doesn't
+    expect(d.sales.today.current.totalSales).toBe(87);
+    expect(d.sales).not.toHaveProperty('week');
+    expect(d.projectDates.map((x: any) => x.title)).toEqual(['Logo signed off · Rebrand', 'Rebrand deadline']);
+    expect(d.productLaunches).toEqual([expect.objectContaining({ name: 'Night balm', date: day(30) })]);
+  });
+});
