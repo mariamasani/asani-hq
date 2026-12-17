@@ -1,7 +1,6 @@
 // Influencer & PR, Brand Library and content pillars: the small rules behind the pages.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { COLLECTION_MAP, LIBRARY_CATEGORIES, libraryCategory, libraryItem } from '../shared/collections';
-import { campaignReport } from '../shared/campaigns';
 import { rateTip, sendItems } from '../src/sends';
 import { STEPS, compactNumber, outreach } from '../src/creators';
 import { fileKind } from '../src/library';
@@ -116,10 +115,9 @@ describe('Brand Library', () => {
 });
 
 describe('Email & SMS', () => {
-  it('a send carries its creative (a Figma link or an upload) and its live link', () => {
+  it('a send carries its creative (a Figma link or an upload)', () => {
     const f = COLLECTION_MAP.crm.fields;
     expect(f.find(x => x.key === 'creative')).toMatchObject({ type: 'media', accept: '*/*' });
-    expect(f.find(x => x.key === 'live_link')!.type).toBe('url');
   });
   it('the send plan on the calendar: dated sends only, channel and stage underneath, sent ones stay put', () => {
     const items = sendItems([
@@ -141,31 +139,6 @@ describe('Email & SMS', () => {
     // a count Klaviyo didn't give says so; nothing at all, no hover
     expect(rateTip({ channel: 'email', delivered: 800, clicks: null }, 'click')).toBe('Received by 800 people · Clicks: not available');
     expect(rateTip({ channel: 'email' }, 'open')).toBeNull();
-  });
-});
-
-describe('Campaign reporting', () => {
-  it('gathers every piece: influencer collabs, posts and sends, with live links and only reported figures', () => {
-    const r = campaignReport({
-      creators: [{ id: 'c1', name: 'Ada', handle: '@ada', status: 'posted', gifting: 'Body butter', content_link: 'https://instagram.com/p/ada', cost: 150, results: '2 stories, 1 reel' },
-        { id: 'c2', name: 'Bea', status: 'gifted', cost: '50' }],
-      posts: [{ id: 'p1', title: 'Launch reel', status: 'published', published_at: '2026-12-01T10:00:00Z', format: 'reel' }, { id: 'p2', title: 'Teaser', status: 'planned', date: '2026-12-20T10:00:00Z', permalink: null }],
-      media: [{ id: 'm1', post_id: 'p1', permalink: 'https://instagram.com/p/m1', image: 'https://cdn/x.jpg', likes: 30, comments: 2, insights: { reach: 900, views: 2000, shares: 14, saved: 9 }, interactions: 55 }],
-      sends: [{ id: 's1', name: 'Launch email', channel: 'email', klaviyo_id: 'K1', creative: 'https://www.figma.com/design/abc', live_link: 'https://view.klaviyo.com/x' },
-        { id: 's2', name: 'Launch SMS', channel: 'sms', klaviyo_id: 'K2' }, { id: 's3', name: 'Reminder', channel: 'email' }],
-      klaviyo: [{ id: 'K1', recipients: 1000, delivered: 990, open_rate: 0.5, click_rate: 0.04, conversion_value: 320.5, conversions: 6 }, { id: 'K2', recipients: 400, delivered: 398, open_rate: 0.9, click_rate: 0.1, conversion_value: 0 }],
-      igConnected: true, klaviyoConnected: true,
-    });
-    expect(r.influencers[0]).toMatchObject({ name: 'Ada', gifted: 'Body butter', live: 'https://instagram.com/p/ada', cost: 150, results: '2 stories, 1 reel' });
-    expect(r.influencers[1]).toMatchObject({ live: null, cost: 50 });
-    expect(r.content[0]).toMatchObject({ title: 'Launch reel', live: 'https://instagram.com/p/m1', matched: true, reach: 900, views: 2000, likes: 30, comments: 2, shares: 14, saves: 9, interactions: 55, date: '2026-12-01T10:00:00Z' });
-    expect(r.content[1]).toMatchObject({ live: null, matched: false, reach: null, likes: null });   // not published: nothing made up
-    expect(r.emails[0]).toMatchObject({ creative: 'https://www.figma.com/design/abc', live: 'https://view.klaviyo.com/x', found: true, recipients: 1000, delivered: 990, open_rate: 0.5, revenue: 320.5 });
-    expect(r.emails[1]).toMatchObject({ channel: 'sms', open_rate: null, click_rate: 0.1, revenue: 0 });   // SMS has no opens; zero revenue stays zero
-    expect(r.emails[2]).toMatchObject({ found: false, recipients: null, revenue: null });
-    expect(r.totals).toMatchObject({ pieces: 7, influencers: 2, influencer_live: 1, influencer_cost: 200, posts: 2, posts_live: 1, reach: 900, interactions: 55, emails: 3, recipients: 1400, email_revenue: 320.5 });
-    const empty = campaignReport({ creators: [], posts: [], sends: [], media: [], klaviyo: null, igConnected: false, klaviyoConnected: false });
-    expect(empty.totals).toMatchObject({ pieces: 0, reach: null, recipients: null, email_revenue: null, influencer_cost: null });
   });
 });
 

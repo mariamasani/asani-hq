@@ -112,7 +112,7 @@ export default function Overview() {
   return <div className="home">
     <div className="page-head hero home-hero">
       <div>
-        <div className="eyebrow home-date"><span className="home-dot" />{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}<Clock /></div>
+        <div className="eyebrow home-date">{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}<Clock /></div>
         <h1 className="title-xl">{greeting()}{me.user.name ? <>, <span className="home-name">{me.user.name.split(' ')[0]}</span></> : ''}</h1>
         {d && <div className="home-summary">{facts(d).map(f => <span key={f.text} className={'fact ' + f.tone}>{f.text}</span>)}</div>}
       </div>

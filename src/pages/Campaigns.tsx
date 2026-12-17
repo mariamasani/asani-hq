@@ -4,11 +4,10 @@ import { CAMPAIGN_STAGES, COLLECTION_MAP, LISTS, campaignStage, optionLabel, typ
 import { PHASE_LABEL, channelKind, colourOf, duplicateTouchpoint, phaseOf, roas, stageCounts, touchDone, type Phase } from '../../shared/campaigns';
 import { api, ago, fmtDate, int, money, pct, useApi, useSession, useStored } from '../lib';
 import { useActions } from '../actions';
-import { FieldInput, RecordDrawer, RelationName, type Rec } from '../records';
+import { FieldInput, RecordDrawer, type Rec } from '../records';
 import { Calendar, CalNav, type CalItem } from '../calendar';
-import { Empty, I, Person, RateTip, Status, Tabs } from '../ui';
+import { Empty, I, Person, Status, Tabs } from '../ui';
 import { thumbUrl } from '../studio';
-import { rateTip } from '../sends';
 
 const DEF = COLLECTION_MAP.campaigns;
 const field = (k: string) => DEF.fields.find(f => f.key === k)!;
@@ -213,7 +212,7 @@ function ListEditor({ keys, onClose }: { keys: ListKey[]; onClose: () => void })
 }
 
 // ═════════════════════════════════ Workspace ═════════════════════════════════
-const VIEWS = [{ key: 'overview', label: 'Overview' }, { key: 'touchpoints', label: 'Touchpoints' }, { key: 'timeline', label: 'Timeline' }, { key: 'results', label: 'Results' }, { key: 'reporting', label: 'Reporting' }] as const;
+const VIEWS = [{ key: 'overview', label: 'Overview' }, { key: 'touchpoints', label: 'Touchpoints' }, { key: 'timeline', label: 'Timeline' }, { key: 'results', label: 'Results' }] as const;
 type ViewKey = typeof VIEWS[number]['key'];
 export const workspaceView = (raw?: string): ViewKey => (VIEWS.some(v => v.key === raw) ? raw as ViewKey : 'overview');
 
@@ -263,7 +262,6 @@ export function CampaignWorkspace() {
       {view === 'touchpoints' && <TouchpointsTab {...ctx} />}
       {view === 'timeline' && <TimelineTab {...ctx} />}
       {view === 'results' && <ResultsTab {...ctx} />}
-      {view === 'reporting' && <ReportingTab {...ctx} />}
     </div>
     {editing && <CampaignForm record={c} onClose={() => setEditing(false)} onSaved={reload} />}
     {touch && <RecordDrawer collection="touchpoints" record={touch.rec} defaults={{ campaign: c.id, status: 'planned', ...touch.defaults }} onClose={() => setTouch(null)} onSaved={reload} />}
@@ -563,74 +561,6 @@ function ResultsTab({ d, reload, canEdit }: Ctx) {
     </section>
   </div>;
 }
-// ─────────────── Reporting ───────────────
-// every piece of content in the campaign, its live link and its results, in one place
-function ReportingTab({ d }: Ctx) {
-  const { open } = useActions();
-  const r = useApi<any>(`/campaigns/${d.campaign.id}/reporting`, [d.campaign._updated_at, d.posts.length, d.sends.length, d.creators.length]);
-  const x = r.data;
-  if (!x) return <div className="card muted small">{r.error || 'Loading…'}</div>;
-  const t = x.totals;
-  const na = <span className="muted" title="Not available">—</span>;
-  const n = (v: number | null | undefined) => v == null ? na : int(v);
-  const live = (href?: string | null, label = 'View live') => href ? <a className="crm-link" href={href} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>{label} {I.ext}</a> : <span className="muted">–</span>;
-  return <div className="stack camp-report" style={{ gap: 16 }}>
-    <div className="notice small">Everything that went into this campaign, with its live link and results. Figures are shown only where they’ve been reported: Instagram insights for matched posts, Klaviyo results for sends with a campaign ID, and what’s been noted on each influencer.</div>
-    {x.notes?.length > 0 && <div className="notice small unavail">{x.notes.map((m: string) => <div key={m}>{m}</div>)}</div>}
-    <div className="rep-sum">
-      <div className="fig"><span className="tiny muted">Pieces of content</span><b className="num">{int(t.pieces)}</b></div>
-      <div className="fig"><span className="tiny muted">Influencer posts live</span><b className="num">{int(t.influencer_live)} <span className="tiny muted">of {int(t.influencers)}</span></b></div>
-      <div className="fig"><span className="tiny muted">Instagram reach</span><b className="num">{n(t.reach)}</b></div>
-      <div className="fig"><span className="tiny muted">Interactions</span><b className="num">{n(t.interactions)}</b></div>
-      <div className="fig"><span className="tiny muted">Email & SMS recipients</span><b className="num">{n(t.recipients)}</b></div>
-      <div className="fig"><span className="tiny muted">Email & SMS revenue</span><b className="num">{t.email_revenue == null ? na : money(t.email_revenue, 2)}</b></div>
-    </div>
-
-    <section className="card flush rep-sec" data-sec="influencers">
-      <div className="card-head pad"><h2>Influencer collaborations</h2><span className="tiny muted">{x.influencers.length} contact{x.influencers.length === 1 ? '' : 's'}</span></div>
-      {!x.influencers.length ? <p className="small muted pad">No influencer or PR contacts are linked to this campaign. Set the campaign on a contact in Influencer & PR, or link one from a touchpoint.</p>
-        : <div className="table-wrap"><table className="t"><thead><tr><th>Contact</th><th>Status</th><th>Product gifted</th><th className="r">Audience</th><th className="r">Cost</th><th>Results</th><th>Live link</th></tr></thead>
-        <tbody>{x.influencers.map((i: any) => <tr key={i.id} className="click" data-id={i.id} onClick={() => open('creators', i.id)}>
-          <td><b>{i.name}</b>{i.handle && <div className="tiny muted">{i.handle}{i.platform ? ` · ${optionLabel(i.platform)}` : ''}</div>}</td>
-          <td>{i.status ? <Status v={i.status} /> : <span className="muted">–</span>}</td>
-          <td className="small">{i.products.length ? <RelationName collection="products" id={i.products} /> : i.gifted || <span className="muted">–</span>}</td>
-          <td className="r num">{n(i.audience)}</td>
-          <td className="r num">{i.cost == null ? <span className="muted">–</span> : money(i.cost, 2)}</td>
-          <td className="small rep-notes">{i.results || <span className="muted">–</span>}</td>
-          <td>{live(i.live)}</td>
-        </tr>)}</tbody></table></div>}
-    </section>
-
-    <section className="card flush rep-sec" data-sec="content">
-      <div className="card-head pad"><h2>Social content</h2><span className="tiny muted">{x.content.length} post{x.content.length === 1 ? '' : 's'}{!x.connected.instagram ? ' · Instagram isn’t connected' : ''}</span></div>
-      {!x.content.length ? <p className="small muted pad">No Content Studio posts are linked to this campaign.</p>
-        : <div className="table-wrap"><table className="t"><thead><tr><th>Post</th><th>Date</th><th className="r">Reach</th><th className="r">Views</th><th className="r">Likes</th><th className="r">Comments</th><th className="r">Shares</th><th className="r">Saves</th><th>Live link</th></tr></thead>
-        <tbody>{x.content.map((p: any) => <tr key={p.id} className="click" data-id={p.id} onClick={() => open('posts', p.id)}>
-          <td><b>{p.title}</b><div className="tiny muted">{[p.format ? optionLabel(p.format) : null, p.status ? optionLabel(p.status) : null].filter(Boolean).join(' · ')}{!p.matched && p.status === 'published' ? ' · insights appear once it’s matched' : ''}</div></td>
-          <td className="nowrap small">{p.date ? fmtDate(p.date) : <span className="muted">No date</span>}</td>
-          <td className="r num">{n(p.reach)}</td><td className="r num">{n(p.views)}</td><td className="r num">{n(p.likes)}</td><td className="r num">{n(p.comments)}</td><td className="r num">{n(p.shares)}</td><td className="r num">{n(p.saves)}</td>
-          <td>{live(p.live)}</td>
-        </tr>)}</tbody></table></div>}
-    </section>
-
-    <section className="card flush rep-sec" data-sec="emails">
-      <div className="card-head pad"><h2>Emails & texts</h2><span className="tiny muted">{x.emails.length} send{x.emails.length === 1 ? '' : 's'}{!x.connected.klaviyo ? ' · Klaviyo isn’t connected' : ''}</span></div>
-      {!x.emails.length ? <p className="small muted pad">No email or SMS sends are linked to this campaign.</p>
-        : <div className="table-wrap"><table className="t"><thead><tr><th>Send</th><th>Date</th><th className="r">Recipients</th><th className="r">Open rate</th><th className="r">Click rate</th><th className="r">Revenue</th><th>Creative</th><th>Live link</th></tr></thead>
-        <tbody>{x.emails.map((e: any) => <tr key={e.id} className="click" data-id={e.id} onClick={() => open('crm', e.id)}>
-          <td><b>{e.name}</b><div className="tiny muted"><span className={'chan-tag ' + e.channel}>{e.channel === 'sms' ? 'SMS' : 'Email'}</span>{!e.klaviyo_id ? ' Add its Klaviyo campaign ID for results' : !e.found ? ' No Klaviyo report yet' : ''}</div></td>
-          <td className="nowrap small">{e.send_at ? fmtDate(e.send_at, true) : <span className="muted">No date</span>}</td>
-          <td className="r num">{n(e.recipients)}</td>
-          <td className="r num">{e.channel === 'sms' ? <span className="muted" title="SMS has no opens">n/a</span> : e.open_rate == null ? na : <RateTip tip={rateTip(e, 'open')}>{pct(e.open_rate)}</RateTip>}</td>
-          <td className="r num">{e.click_rate == null ? na : <RateTip tip={rateTip(e, 'click')}>{pct(e.click_rate)}</RateTip>}</td>
-          <td className="r num">{e.revenue == null ? na : money(e.revenue, 2)}</td>
-          <td>{live(e.creative, 'Open')}</td>
-          <td>{live(e.live)}</td>
-        </tr>)}</tbody></table></div>}
-    </section>
-  </div>;
-}
-
 const Fig = ({ k, v }: { k: string; v: ReactNode }) => <div className="fig"><span className="tiny muted">{k}</span><b className="num">{v}</b></div>;
 function Num({ k, form, set, hint }: { k: string; form: any; set: (k: string, v: any) => void; hint?: { label: string; v: number } | null }) {
   const f = field(k);

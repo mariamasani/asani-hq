@@ -17,7 +17,6 @@ import * as camp from '../_lib/campaigns';
 import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
 import { LISTS, POST_FORMATS, campaignStage, cleanFolder, duplicateData, libraryCategory, libraryItem, placePostStatus } from '../../shared/collections';
-import { campaignReport } from '../../shared/campaigns';
 import { checkFolder, createFolder, libraryFolders, removeFolder, renameFolder } from '../_lib/library';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import type { Pillar } from '../_lib/feed';
@@ -1119,24 +1118,6 @@ app.get('/campaigns/:id/results', async c => {
       totals: { reach: sum('reach'), views: sum('views'), interactions: sum('interactions') } };
   });
   return c.json({ period: { from: d.start || null, to: d.end || null }, shopify, klaviyo, instagram });
-});
-
-// Campaign › Reporting: each piece of content in the campaign (influencer collabs, posts, emails and texts), with its live link and results
-app.get('/campaigns/:id/reporting', async c => {
-  if (!may(c, 'marketing')) return forbid(c);
-  const w = await camp.workspace(c.env, c.req.param('id'), s => may(c, s as SectionKey));
-  if (!w) return c.json({ error: 'Not found' }, 404);
-  const notes: string[] = [];
-  let media: any[] = [], igConnected = false;
-  try { igConnected = !!(await ig.status(c.env)).connected; media = await ig.mediaForPosts(c.env, w.posts.map((p: any) => p.id)); }
-  catch (e: any) { notes.push(`Instagram insights couldn’t be loaded: ${e.message}`); }
-  let klaviyo: any[] | null = null;
-  const kConnected = klaviyoConfigured(c.env);
-  if (kConnected && w.sends.some((s: any) => s.klaviyo_id)) {
-    try { const k: any = await klaviyoSummary(c.env); klaviyo = k.campaigns || []; if (k.reportError) notes.push(`Klaviyo: ${k.reportError}`); }
-    catch (e: any) { notes.push(`Klaviyo results couldn’t be loaded: ${e.message}`); }
-  }
-  return c.json({ ...campaignReport({ posts: w.posts, sends: w.sends, creators: w.creators, media, klaviyo, igConnected, klaviyoConnected: kConnected }), notes });
 });
 
 // ═════════════════════════ planner feed ═════════════════════════

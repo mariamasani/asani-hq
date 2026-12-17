@@ -244,7 +244,6 @@ export const COLLECTIONS: Collection[] = [
       { key: 'goal', label: 'Goal', type: 'select', options: ['sales', 'launch hype', 'education', 'retention', 'win back', 'reviews'] },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
       { key: 'creative', label: 'Creative', type: 'media', accept: '*/*', placeholder: 'Paste the Figma link, or upload', help: 'Paste the Figma link to the design, or upload the file (an image, PDF or export).' },
-      { key: 'live_link', label: 'Live link', type: 'url', help: 'Optional. The “view in browser” link once it’s sent, for campaign reporting.' },
       { key: 'klaviyo_id', label: 'Klaviyo campaign ID', type: 'text', help: 'Paste it once the send is built in Klaviyo and its results appear here.' },
       { key: 'message', label: 'Key message + subject line ideas', type: 'longtext', wide: true },
     ],

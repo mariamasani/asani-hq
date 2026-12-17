@@ -168,6 +168,9 @@ describe('layout', () => {
     const t1 = await page.textContent('.home-clock');
     expect(t1).toMatch(/^\d{2}:\d{2}:\d{2}$/);
     await expect.poll(() => page.textContent('.home-clock'), { timeout: 3000 }).not.toBe(t1);   // it ticks
+    // no decorative dots by the greeting: the date line holds only the date and the clock
+    expect(await page.$$eval('.home-hero .eyebrow > *', e => e.map(x => x.className))).toEqual(['home-clock num']);
+    expect(await page.$$eval('.home-hero *', e => e.filter(x => { const c = getComputedStyle(x); return x.textContent === '' && c.borderRadius === '50%' && parseFloat(c.width) <= 10; }).length)).toBe(0);
     await visit('/finance/overview', '.page-head h1');
     expect(await page.$eval('.page-head h1', e => getComputedStyle(e, '::after').content)).toMatch(/^(none|normal)$/);
     expect(errors).toEqual([]);
@@ -678,7 +681,7 @@ describe('Campaigns', () => {
     await page.waitForSelector('.cw-head h1');
     expect(await page.textContent('.cw-head h1')).toBe('Holiday gift sets');
     expect(page.url()).toMatch(/\/marketing\/campaigns\/camp_/);
-    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Touchpoints', 'Timeline', 'Results', 'Reporting']);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Touchpoints', 'Timeline', 'Results']);
     // the New menu and old links open the same form
     await visit('/marketing/campaigns?new=1', '.camp-form');
     expect(errors).toEqual([]);
@@ -756,23 +759,6 @@ describe('Campaigns', () => {
     await page.click('button:has-text("Save results")');
     await expect.poll(async () => (await data(camp)).r_revenue).toBe(2000);
     expect((await data(camp)).r_worked).toBe('Reels with the founder');
-    expect(errors).toEqual([]);
-  });
-
-  it('Reporting gathers each piece of the campaign with its live link', async () => {
-    const mk = (col: string, b: any) => call(env, `/records/${col}`, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
-    const gal = await (await mk('creators', { name: 'Glow Gal', status: 'posted', gifting: 'Body oil', content_link: 'https://instagram.com/p/glowgal', campaign: camp })).json() as any;
-    await mk('crm', { name: 'Spring email', channel: 'email', campaign: camp, creative: 'https://www.figma.com/design/xyz/Spring', live_link: 'https://view.example.com/spring' });
-    await visit(`/marketing/campaigns/${camp}/reporting`, '.camp-report .rep-sum');
-    expect(await page.textContent('.tabs button.on')).toBe('Reporting');
-    const inf = page.locator('.rep-sec[data-sec="influencers"] tr:has-text("Glow Gal")');
-    expect(await inf.textContent()).toContain('Body oil');
-    expect(await inf.locator('a.crm-link').getAttribute('href')).toBe('https://instagram.com/p/glowgal');
-    expect(await page.textContent('.rep-sec[data-sec="content"]')).toContain('Launch reel');
-    const em = page.locator('.rep-sec[data-sec="emails"] tr:has-text("Spring email")');
-    expect(await em.locator('a.crm-link').evaluateAll(a => a.map(x => x.getAttribute('href')))).toEqual(['https://www.figma.com/design/xyz/Spring', 'https://view.example.com/spring']);
-    expect(await em.textContent()).toContain('Add its Klaviyo campaign ID');
-    await call(env, `/records/creators/${gal.id}`, { method: 'DELETE', cookie: adminCookie });   // leaves the Influencer & PR list as the later test expects
     expect(errors).toEqual([]);
   });
 
