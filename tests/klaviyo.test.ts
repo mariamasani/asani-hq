@@ -2,7 +2,7 @@
 // and the period before; refused statistics are dropped and listed, never shown as zeros.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Env } from '../functions/_lib/core';
-import { emailBounds, flagFlows } from '../functions/_lib/klaviyo';
+import { emailBounds, flagFlows, pause } from '../functions/_lib/klaviyo';
 import { weekly } from '../src/pages/EmailSms';
 import { call, makeUser, startEnv } from './helpers';
 
@@ -13,7 +13,14 @@ const at = (n: number) => new Date(Date.now() - n * DAY).toISOString();
 let refuse: string[] = [];
 // 'normal': a sending account; 'new': no Placed Order metric, nothing sent; 'quiet': a store that hasn't sent yet;
 // 'campaignsDown': the campaign report fails
-let mode: 'normal' | 'new' | 'quiet' | 'campaignsDown' = 'normal';
+// 'noValues': the only Placed Order metric is one Klaviyo won't report revenue against
+let mode: 'normal' | 'new' | 'quiet' | 'campaignsDown' | 'noValues' = 'normal';
+// Klaviyo's burst limit on report endpoints (one a second; shortened here), and a one-off 429 with Retry-After
+const BURST_MS = 40;
+const lastReport: Record<string, number> = {};
+let throttleOnce = false;
+const PLACED_API = { id: 'M2', attributes: { name: 'Placed Order', integration: { key: 'api', name: 'API', category: 'API' } } };
+const PLACED_SHOPIFY = { id: 'M1', attributes: { name: 'Placed Order', integration: { key: 'shopify', name: 'Shopify', category: 'eCommerce' } } };
 const seen: { path: string; body: any }[] = [];
 const reply = (body: any, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -24,7 +31,9 @@ async function fakeKlaviyo(input: RequestInfo | URL, init?: RequestInit) {
   seen.push({ path: u.pathname, body });
   const p = u.pathname;
   if (p === '/api/metrics/') return reply({ data: mode === 'new' ? [{ id: 'M9', attributes: { name: 'Subscribed to List' } }]
-    : [{ id: 'M0', attributes: { name: 'Opened Email' } }, { id: 'M1', attributes: { name: 'Placed Order' } }] });
+    : mode === 'noValues' ? [{ id: 'M0', attributes: { name: 'Opened Email' } }, PLACED_API]
+    // the API's Placed Order is listed first: it must not be the one picked
+    : [{ id: 'M0', attributes: { name: 'Opened Email' } }, PLACED_API, PLACED_SHOPIFY] });
   if ((mode === 'new' || mode === 'quiet') && (p === '/api/campaigns/' || p === '/api/flows/')) return reply({ data: [] });
   // the rules Klaviyo's reporting API enforces
   if (p.endsWith('-reports/')) {
@@ -33,6 +42,12 @@ async function fakeKlaviyo(input: RequestInfo | URL, init?: RequestInit) {
     const missing = a.group_by ? need.find(g => !a.group_by.includes(g)) : null;
     if (missing) return reply({ errors: [{ detail: `Grouping by ${missing} is required` }] }, 400);
     if (!a.conversion_metric_id) return reply({ errors: [{ detail: 'conversion_metric_id is required' }] }, 400);
+    const t = Date.now();
+    if (t - (lastReport[p] || 0) < BURST_MS) return reply({ errors: [{ detail: 'Request was throttled.' }] }, 429);
+    lastReport[p] = t;
+    if (throttleOnce) { throttleOnce = false; return new Response(JSON.stringify({ errors: [{ detail: 'Request was throttled.' }] }), { status: 429, headers: { 'retry-after': '0' } }); }
+    const wantsValues = (a.statistics || []).some((x: string) => x.startsWith('conversion'));
+    if (a.conversion_metric_id === 'M2' && wantsValues) return reply({ errors: [{ detail: 'Passed in conversion metric does not support querying for values data' }] }, 400);
     if (a.timeframe?.start && (new Date(a.timeframe.end).getTime() - new Date(a.timeframe.start).getTime()) / DAY > 365) return reply({ errors: [{ detail: 'Timeframe must be 1 year or less' }] }, 400);
     if (mode === 'campaignsDown' && p.includes('campaign')) return reply({ errors: [{ detail: 'Internal error' }] }, 500);
     if (mode === 'new' || mode === 'quiet') return reply({ data: { attributes: { results: [], date_times: [] } } });
@@ -105,6 +120,7 @@ describe('Email & SMS API', () => {
   let env: Env, dispose: () => Promise<void>, admin: { cookie: string };
   const get = async (path: string) => { const r = await call(env, path, { cookie: admin.cookie }); return { status: r.status, body: await r.json() as any }; };
   beforeAll(async () => {
+    pause.ms = 60;
     ({ env, dispose } = await startEnv());
     globalThis.fetch = fakeKlaviyo as any;
     admin = await makeUser(env, 'super_admin');
@@ -160,6 +176,44 @@ describe('Email & SMS API', () => {
     expect(d.unavailable.map((u: any) => u.what)).toEqual(['Campaigns: conversion value', 'Flows: conversion value']);
     expect(d.unavailable[0].reason).toContain('not a valid statistic');
     expect(d.totals.sent).toBeGreaterThan(0);   // everything else still comes through
+  });
+  it('picks the Placed Order metric Klaviyo can report revenue on (Shopify’s), not just the first one', async () => {
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'klaviyo:%'").run();
+    seen.length = 0;
+    const { body: d } = await get(`/marketing/email-sms?from=${day(29)}&to=${day(0)}&refresh=1`);
+    const reports = seen.filter(s => s.path.endsWith('-reports/'));
+    expect(reports.map(r => r.body.data.attributes.conversion_metric_id)).toEqual(['M1', 'M1']);   // no wasted requests
+    expect(d.unavailable).toEqual([]);
+    expect(d.totals.revenue).toBe(2350);
+  });
+  it('when Klaviyo won’t report revenue on the metric: one clear note, everything else shown, no rate-limit errors', async () => {
+    mode = 'noValues'; seen.length = 0;
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'klaviyo:%'").run();
+    await env.DB.prepare("DELETE FROM app_settings WHERE key = 'klaviyo_metric_values'").run();
+    const { body: d } = await get(`/marketing/email-sms?from=${day(29)}&to=${day(0)}&refresh=1`);
+    expect(d.error).toBeUndefined();
+    expect(d.unavailable.map((u: any) => u.what)).toEqual(['Revenue and conversions']);
+    expect(d.unavailable[0].reason).toMatch(/does not support querying for values data/);
+    expect(d.unavailable[0].reason).toMatch(/Shopify/);
+    expect(d.reported).toEqual({ campaigns: true, flows: true, revenue: false });
+    expect(d.totals.revenue).toBeNull();
+    expect(d.totals.sent).toBe(2100 + 690);
+    expect(d.totals.open_rate).toBeGreaterThan(0);
+    // flows didn't try the refused metric again: 2 campaign requests (refused, then counts) and 1 flow request
+    expect(seen.filter(s => s.path.endsWith('-reports/')).map(s => s.path)).toEqual(['/api/campaign-values-reports/', '/api/campaign-values-reports/', '/api/flow-series-reports/']);
+    // and it's remembered: the next look doesn't spend a request asking again
+    seen.length = 0;
+    await get(`/marketing/email-sms?from=${day(6)}&to=${day(0)}&refresh=1`);
+    expect(seen.filter(s => s.path.endsWith('-reports/')).length).toBe(2);
+    mode = 'normal';
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'klaviyo:%'").run();
+  });
+  it('a short “retry after” from Klaviyo is waited out rather than shown as an error', async () => {
+    throttleOnce = true;
+    const { body: d } = await get(`/marketing/email-sms?from=${day(29)}&to=${day(0)}&refresh=1`);
+    expect(throttleOnce).toBe(false);
+    expect(d.unavailable).toEqual([]);
+    expect(d.reported).toMatchObject({ campaigns: true, flows: true });
   });
   it('a brand-new account: no errors, zeros where nothing was sent, revenue explained', async () => {
     mode = 'new'; seen.length = 0;

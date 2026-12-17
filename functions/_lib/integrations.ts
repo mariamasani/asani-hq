@@ -1,4 +1,4 @@
-import { cached, getSetting, markSync, type Env } from './core';
+import { cached, getSetting, markSync, setSetting, type Env } from './core';
 
 // Nothing here ever invents numbers. If an integration is not connected the API says so
 // and the screens show a "connect" state instead of sample data.
@@ -241,32 +241,60 @@ export async function kfetch(env: Env, path: string, body?: unknown) {
       body: body ? JSON.stringify(body) : undefined,
     });
     const j: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error('Klaviyo: ' + (j.errors?.[0]?.detail || res.status));
+    if (!res.ok) {
+      const err: any = new Error('Klaviyo: ' + (j.errors?.[0]?.detail || res.status));
+      err.status = res.status;
+      const ra = Number(res.headers.get('retry-after'));
+      if (Number.isFinite(ra) && ra >= 0) err.retryAfter = ra;
+      throw err;
+    }
     await markSync(env, 'klaviyo');
     return j;
   } catch (e: any) { await markSync(env, 'klaviyo', e.message); throw e; }
 }
 
-// Klaviyo's "Placed Order" metric (revenue is attributed to it), and any other metric in the account:
+// The account's "Placed Order" metrics (revenue is attributed to one), best first, and one other metric:
 // the reporting API needs a conversion metric on every request, even when no revenue is asked for.
+// An account can have several "Placed Order" metrics (Shopify's, and others from an API or another app);
+// Shopify's comes first, then other shop integrations, then the rest.
+const integrationRank = (m: any) => {
+  const i = m.attributes?.integration || {}, k = String(i.key || i.name || '').toLowerCase(), cat = String(i.category || '').toLowerCase();
+  return k.includes('shopify') ? 0 : /commerce|shop/.test(cat) ? 1 : k === 'api' || !k ? 3 : 2;
+};
 export async function klaviyoMetrics(env: Env) {
   // checked again hourly until a Placed Order metric exists (it appears with the first order)
-  return cached<{ placed: string; other: string }>(env, 'klaviyo:metrics', v => v.placed ? 86400 : 3600, async () => {
-    let url: string | null = '/metrics/', placed = '', other = '';
+  return cached<{ placed: string[]; other: string }>(env, 'klaviyo:metrics:v2', v => v.placed.length ? 86400 : 3600, async () => {
+    let url: string | null = '/metrics/', other = '';
+    const placed: any[] = [];
     for (let page = 0; url && page < 10; page++) {
       const j: any = await kfetch(env, url);
       for (const x of j.data || []) {
-        if (x.attributes?.name === 'Placed Order' && !placed) placed = x.id;
+        if (String(x.attributes?.name || '').trim().toLowerCase() === 'placed order') placed.push(x);
         else if (!other) other = x.id;
       }
-      if (placed) break;
       url = j.links?.next ? j.links.next.replace('https://a.klaviyo.com/api', '') : null;
     }
-    return { placed, other };
+    return { placed: placed.sort((a, b) => integrationRank(a) - integrationRank(b)).map(x => x.id as string), other };
   });
 }
+
+// Which Placed Order metric Klaviyo accepts for revenue. A refusal ("does not support querying for values
+// data") is remembered for a day, so report requests (tightly rate-limited) aren't spent retrying it.
+export const NO_VALUES = /does not support querying for values/i;
+type Verdicts = Record<string, { ok: boolean; at: number }>;
+const DAY_MS = 86400000;
+export async function metricVerdicts(env: Env): Promise<Verdicts> { return getSetting<Verdicts>(env, 'klaviyo_metric_values', {}); }
+export async function setMetricVerdict(env: Env, id: string, ok: boolean) {
+  const v = await metricVerdicts(env); v[id] = { ok, at: Date.now() }; await setSetting(env, 'klaviyo_metric_values', v);
+}
+// Placed Order metrics worth trying for revenue, best first: known-good ones, then untried, then ones refused over a day ago
+export async function revenueMetrics(env: Env) {
+  const [{ placed }, v] = await Promise.all([klaviyoMetrics(env), metricVerdicts(env)]);
+  const usable = placed.filter(id => !v[id] || v[id].ok || Date.now() - v[id].at > DAY_MS);
+  return usable.sort((a, b) => Number(!v[a]?.ok) - Number(!v[b]?.ok));
+}
 export async function placedOrderMetric(env: Env) {
-  return (await klaviyoMetrics(env)).placed;
+  return (await revenueMetrics(env))[0] || '';
 }
 
 const KSTATS = ['recipients', 'delivered', 'open_rate', 'click_rate', 'conversion_rate', 'conversions', 'conversion_value', 'unsubscribe_rate'];
@@ -308,7 +336,11 @@ export async function klaviyoSummary(env: Env, force = false) {
           open_rate: a.recipients ? a.o / a.recipients : null, click_rate: a.recipients ? a.c / a.recipients : null,
           conversion_rate: a.recipients ? a.conversions / a.recipients : null, unsubscribe_rate: a.recipients ? a.u / a.recipients : null }))
           .sort((a, b) => b.revenue - a.revenue);
-      } catch (e: any) { reportError = e.message; }
+      } catch (e: any) {
+        reportError = e.message;
+        // that Placed Order metric can't carry revenue: remember it, so the next look tries another one
+        if (NO_VALUES.test(String(e.message))) { await setMetricVerdict(env, metric, false); reportError = 'Klaviyo won’t report revenue against this “Placed Order” metric. Check that the Shopify integration in Klaviyo is connected and syncing orders.'; }
+      }
     }
     const campaigns = all.map((c: any) => ({ id: c.id, name: c.attributes.name, status: c.attributes.status, channel: c.channel,
       sendTime: c.attributes.send_time || c.attributes.scheduled_at, ...(stats[c.id] || {}) }))

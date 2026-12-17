@@ -10,7 +10,7 @@
 // when no revenue is asked for. Results come back per message and are added up per campaign or flow here.
 // Campaigns and flows are fetched independently: if one fails, the other still shows.
 import { cached, type Env } from './core';
-import { kfetch, klaviyoConfigured, klaviyoMetrics } from './integrations';
+import { NO_VALUES, kfetch, klaviyoConfigured, klaviyoMetrics, revenueMetrics, setMetricVerdict } from './integrations';
 
 const DAY = 86400000;
 const COUNTS = ['recipients', 'delivered', 'opens_unique', 'clicks_unique', 'unsubscribes'];
@@ -30,21 +30,36 @@ export const CAMPAIGN_GROUPING = ['campaign_id', 'campaign_message_id', 'send_ch
 export const FLOW_GROUPING = ['flow_id', 'flow_message_id', 'send_channel'];
 // Klaviyo's reporting timeframe can be at most a year
 const MAX_REPORT_DAYS = 365;
-const friendly = (msg: string) => /429|rate|throttl/i.test(msg) ? 'Klaviyo’s reporting limit was reached. Press Refresh in a minute.'
+const friendly = (msg: string) => /\b429\b|rate limit|throttl/i.test(msg) ? 'Klaviyo’s reporting limit was reached. Press Refresh in a minute.'
   : /401|403|permission|scope|not authorized|forbidden/i.test(msg) ? 'The Klaviyo key can’t read reports. Give it read access to Campaigns, Flows and Metrics in Klaviyo, then save it again in Settings.'
   : msg.replace(/^Klaviyo:\s*/, '');
 
-// a report request; statistics Klaviyo names in an error are dropped and the request retried
+// Klaviyo's report endpoints allow about one request a second and a few a minute, so requests go one at a
+// time, a retry waits a moment, and a short "retry after" from Klaviyo is honoured once.
+export const pause = { ms: 1100 };
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+async function post(env: Env, path: string, body: unknown) {
+  try { return await kfetch(env, path, body); }
+  catch (e: any) {
+    const wait = e?.status === 429 ? (e.retryAfter ?? 2) : null;
+    if (wait == null || wait > 8) throw e;
+    await sleep(wait * 1000 + 250);
+    return kfetch(env, path, body);
+  }
+}
+
+// a report request; a statistic Klaviyo names in an error is dropped and the request retried.
+// A conversion metric Klaviyo can't report revenue for is thrown back to the caller, which tries another.
 async function report(env: Env, path: string, attributes: Record<string, any>, stats: string[], unavailable: Unavailable[], label: string) {
   let left = [...stats];
-  for (let attempt = 0; attempt < 4 && left.length; attempt++) {
+  for (let attempt = 0; attempt < 3 && left.length; attempt++) {
+    if (attempt) await sleep(pause.ms);
     try {
-      return { body: await kfetch(env, path, { data: { type: path.includes('flow') ? 'flow-series-report' : 'campaign-values-report', attributes: { ...attributes, statistics: left } } }), stats: left };
+      return { body: await post(env, path, { data: { type: path.includes('flow') ? 'flow-series-report' : 'campaign-values-report', attributes: { ...attributes, statistics: left } } }), stats: left };
     } catch (e: any) {
       const msg = String(e.message || e);
-      if (/429|rate|throttl/i.test(msg)) throw new Error(friendly(msg));
-      const named = left.filter(s => new RegExp(`\\b${s}\\b`).test(msg));
-      const drop = named.length ? named : left.some(s => CONVERSIONS.includes(s)) && /conversion|metric/i.test(msg) ? left.filter(s => CONVERSIONS.includes(s)) : [];
+      if (e?.status === 429 || /rate limit|throttl/i.test(msg) || NO_VALUES.test(msg)) throw e;
+      const drop = left.filter(s => new RegExp(`\\b${s}\\b`).test(msg));
       if (!drop.length) throw e;
       for (const s of drop) unavailable.push({ what: `${label}: ${s.replace(/_/g, ' ')}`, reason: friendly(msg) });
       left = left.filter(s => !drop.includes(s));
@@ -102,22 +117,44 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
     const compare = days * 2 <= MAX_REPORT_DAYS;
     const prevStart = compare ? emailBounds(from, to).prevStart : start;
     const unavailable: Unavailable[] = [];
-    const metrics = await section('Klaviyo metrics', unavailable, () => klaviyoMetrics(env)) || { placed: '', other: '' };
-    const metric = metrics.placed;
-    if (!metric) unavailable.push({ what: 'Revenue and conversions', reason: 'Klaviyo has no “Placed Order” metric yet (it appears once a store order reaches Klaviyo), so revenue can’t be attributed to emails or texts.' });
-    const conversionMetric = metric || metrics.other;
-    const wanted = [...COUNTS, ...(metric ? CONVERSIONS : [])];
+    const metrics = await section('Klaviyo metrics', unavailable, () => klaviyoMetrics(env)) || { placed: [] as string[], other: '' };
+    const candidates = metrics.placed.length ? await revenueMetrics(env).catch(() => metrics.placed) : [];
     const timeframe = { start: prevStart.toISOString(), end: end.toISOString() };
     const interval = (end.getTime() - prevStart.getTime()) / DAY <= 200 ? 'daily' : 'weekly';
-    const none = { body: { data: { attributes: { results: [], date_times: [] } } }, stats: wanted };
+    const none = { body: { data: { attributes: { results: [], date_times: [] } } }, stats: COUNTS };
 
-    // without any metric at all the account has never sent or tracked anything: nothing to report yet
-    const [campaignList, flowList, campRes, flowRes] = await Promise.all([
-      section('Campaign list', unavailable, () => listCampaigns(env, prevStart)),
-      section('Flow names', unavailable, () => listFlows(env)),
-      conversionMetric ? section('Campaign performance', unavailable, () => report(env, '/campaign-values-reports/', { timeframe, conversion_metric_id: conversionMetric, group_by: CAMPAIGN_GROUPING }, wanted, unavailable, 'Campaigns')) : none,
-      conversionMetric ? section('Flow performance', unavailable, () => report(env, '/flow-series-reports/', { timeframe, interval, conversion_metric_id: conversionMetric, group_by: FLOW_GROUPING }, wanted, unavailable, 'Flows')) : none,
-    ]);
+    // The conversion metric: the first Placed Order metric Klaviyo will report revenue against. If none will,
+    // counts are still reported (against any metric Klaviyo accepts) and revenue is marked unavailable.
+    let revenueMetric = '', countsMetric = '', refused = '';
+    const withMetric = async (path: string, attrs: Record<string, any>, label: string) => {
+      const run = (id: string, stats: string[]) => report(env, path, { ...attrs, conversion_metric_id: id }, stats, unavailable, label);
+      if (revenueMetric) return run(revenueMetric, [...COUNTS, ...CONVERSIONS]);
+      if (!countsMetric) for (const id of candidates.slice(0, 3)) {
+        try { const r = await run(id, [...COUNTS, ...CONVERSIONS]); revenueMetric = id; await setMetricVerdict(env, id, true); return r; }
+        catch (e: any) {
+          const msg = String(e?.message || e);
+          if (!NO_VALUES.test(msg)) throw e;
+          refused = msg.replace(/^Klaviyo:\s*/, ''); await setMetricVerdict(env, id, false); await sleep(pause.ms);
+        }
+      }
+      const fallbacks = countsMetric ? [countsMetric] : [...new Set([...metrics.placed, metrics.other].filter(Boolean))].slice(0, 2);
+      let last: any = null;
+      for (const id of fallbacks) {
+        try { const r = await run(id, COUNTS); countsMetric = id; return r; }
+        catch (e: any) { last = e; if (!NO_VALUES.test(String(e?.message || e))) throw e; await sleep(pause.ms); }
+      }
+      throw last || new Error('Klaviyo has no metric to report against yet.');
+    };
+
+    // without any metric at all the account has never sent or tracked anything: nothing to report yet.
+    // The two lists go alongside; the two reports go one after the other (campaigns first settle the metric).
+    const anyMetric = metrics.placed.length || metrics.other;
+    const lists = Promise.all([section('Campaign list', unavailable, () => listCampaigns(env, prevStart)), section('Flow names', unavailable, () => listFlows(env))]);
+    const campRes = anyMetric ? await section('Campaign performance', unavailable, () => withMetric('/campaign-values-reports/', { timeframe, group_by: CAMPAIGN_GROUPING }, 'Campaigns')) : none;
+    const flowRes = anyMetric ? await section('Flow performance', unavailable, () => withMetric('/flow-series-reports/', { timeframe, interval, group_by: FLOW_GROUPING }, 'Flows')) : none;
+    const [campaignList, flowList] = await lists;
+    if (!metrics.placed.length) unavailable.unshift({ what: 'Revenue and conversions', reason: 'Klaviyo has no “Placed Order” metric yet (it appears once a store order reaches Klaviyo), so revenue can’t be attributed to emails or texts.' });
+    else if (!revenueMetric && refused) unavailable.unshift({ what: 'Revenue and conversions', reason: `Klaviyo won’t report revenue against the “Placed Order” metric in this account (“${refused}”). In Klaviyo, check that the Shopify integration is connected and syncing orders. Everything else is shown.` });
     const campOk = !!campRes, flowOk = !!flowRes;
     const camp = campRes || { body: {} as any, stats: [] as string[] }, flow = flowRes || { body: {} as any, stats: [] as string[] };
     const has = (stats: string[], k: string) => stats.includes(k);
@@ -234,7 +271,7 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
     return {
       connected: true, from, to, days, previous_from: key(emailBounds(from, to).prevStart), previous_to: key(new Date(start.getTime() - DAY)),
       // what Klaviyo answered for, so an empty account reads as "nothing sent yet" rather than "unavailable"
-      reported: { campaigns: campOk, flows: flowOk, revenue: !!metric && (has(camp.stats, 'conversion_value') || has(flow.stats, 'conversion_value')) },
+      reported: { campaigns: campOk, flows: flowOk, revenue: !!revenueMetric && (has(camp.stats, 'conversion_value') || has(flow.stats, 'conversion_value')) },
       partial: !campOk || !flowOk || !campaignList,
       totals: now, previous: before,
       // comparisons only when Klaviyo reported on the earlier period too
