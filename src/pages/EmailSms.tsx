@@ -60,8 +60,16 @@ function Report({ d }: { d: any }) {
   // the revenue chart: daily for short ranges, weekly beyond about seven weeks
   const chart = useMemo(() => weekly(d.series), [d.series]);
   const revSpark = chart.labels.map((_: any, i: number) => (chart.campaign?.[i] ?? 0) + (chart.flow?.[i] ?? 0));
+  const rep = d.reported || { campaigns: true, flows: true, revenue: t.revenue != null };
+  const answered = rep.campaigns || rep.flows;
+  // nothing delivered: rates can't be worked out, which isn't the same as Klaviyo not providing them
+  const noRate = answered && !t.delivered ? 'Nothing delivered in this range yet' : undefined;
+  const quiet = answered && !t.sent && !d.campaigns.length && !d.flows.length;
+  const noRevenue = !revSpark.some((v: number) => v > 0);
   return <>
     <p className="report-period"><b>{fmtDate(d.from)} – {fmtDate(d.to)}</b><span className="muted"> · compared with the {d.days} days before</span></p>
+    {quiet && <div className="notice small empty-note"><b>Nothing sent from Klaviyo in these dates yet.</b> Klaviyo is connected and answering;
+      campaign and flow results appear here as soon as you start sending.</div>}
     {d.unavailable?.length > 0 && <div className="notice small unavail">
       <b>Some figures aren’t available from Klaviyo</b>, so they’re left out rather than shown as zero:
       <ul>{d.unavailable.map((u: any, i: number) => <li key={i}><b>{u.what}</b>: {u.reason}</li>)}</ul></div>}
@@ -72,9 +80,9 @@ function Report({ d }: { d: any }) {
           sub={t.revenue != null ? `${money(t.campaign_revenue ?? 0)} campaigns · ${money(t.flow_revenue ?? 0)} flows` : 'Revenue isn’t available from Klaviyo'} />
         <KCard k="campaign_revenue" label="Campaign revenue" tint="var(--powder-100)" accent={BLUE} value={t.campaign_revenue} fmt={n => money(n)} c={c('campaign_revenue')} cl={label} spark={chart.campaign} />
         <KCard k="flow_revenue" label="Flow revenue" tint="var(--sage-100)" accent={SAGE} value={t.flow_revenue} fmt={n => money(n)} c={c('flow_revenue')} cl={label} spark={chart.flow} />
-        <KCard k="sent" label="Messages sent" tint="var(--butter-100)" accent={VIOLET} value={t.sent} fmt={int} c={c('sent')} cl={label} />
-        <KCard k="open_rate" label="Open rate (email)" tint="var(--powder-100)" accent={BLUE} value={t.open_rate} fmt={n => pct(n)} c={c('open_rate')} cl={label} />
-        <KCard k="click_rate" label="Click rate" tint="var(--blush-100)" accent={PINK} value={t.click_rate} fmt={n => pct(n)} c={c('click_rate')} cl={label} />
+        <KCard k="sent" label="Messages sent" tint="var(--butter-100)" accent={VIOLET} value={t.sent} fmt={int} c={c('sent')} cl={label} empty={answered ? undefined : 'Klaviyo didn’t return this'} />
+        <KCard k="open_rate" label="Open rate (email)" tint="var(--powder-100)" accent={BLUE} value={t.open_rate} fmt={n => pct(n)} c={c('open_rate')} cl={label} empty={noRate} />
+        <KCard k="click_rate" label="Click rate" tint="var(--blush-100)" accent={PINK} value={t.click_rate} fmt={n => pct(n)} c={c('click_rate')} cl={label} empty={noRate} />
       </div>
     </section>
 
@@ -84,6 +92,7 @@ function Report({ d }: { d: any }) {
           <span className="spacer" /><span className="legend"><i style={{ background: BLUE }} />Campaigns<i style={{ background: PINK }} />Flows</span></div>
         {!chart.campaign && !chart.flow ? <p className="chart-empty">Revenue isn’t available from Klaviyo for this account.</p>
           : chart.labels.length < 2 ? <p className="chart-empty">Not enough days in this range for a chart.</p>
+          : noRevenue ? <p className="chart-empty">No email or SMS revenue in this range yet.</p>
           : <StackedBars label="Revenue over time" labels={chart.labels.map(short)} a={chart.campaign || chart.labels.map(() => null)} b={chart.flow || chart.labels.map(() => null)}
             colours={[BLUE, PINK]} names={['Campaigns', 'Flows']} fmt={n => money(n)} />}
       </section>
@@ -95,12 +104,18 @@ function Report({ d }: { d: any }) {
       <TopCampaigns campaigns={d.campaigns} />
     </div>
 
-    <Campaigns campaigns={d.campaigns} />
-    <Flows flows={d.flows} />
+    <Campaigns campaigns={d.campaigns} failed={!rep.campaigns} />
+    <Flows flows={d.flows} failed={!rep.flows} />
   </>;
 }
 
-function KCard({ k, label, tint, accent, value, fmt, c, cl, sub, spark }: { k: string; label: string; tint: string; accent: string; value: number | null; fmt: (n: number) => string; c: number | null; cl: string; sub?: string; spark?: (number | null)[] | null }) {
+// value null: "Not available" (Klaviyo didn't provide it) unless `empty` says why there's nothing to show
+function KCard({ k, label, tint, accent, value, fmt, c, cl, sub, spark, empty }: { k: string; label: string; tint: string; accent: string; value: number | null; fmt: (n: number) => string; c: number | null; cl: string; sub?: string; spark?: (number | null)[] | null; empty?: string }) {
+  if (value == null && empty) return <div className="pmetric" data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
+    <div className="pm-label"><span className="pm-dot" />{label}</div>
+    <div className="pm-value"><span className="muted">—</span></div>
+    <div className="pm-foot"><span className="chg none">{empty}</span></div>
+  </div>;
   return <div className="pmetric" data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
     <div className="pm-label"><span className="pm-dot" />{label}</div>
     <div className="pm-value">{value == null ? <span className="na" title="Klaviyo doesn’t return this for your account">Not available</span> : <CountUp value={value} format={fmt} />}</div>
@@ -169,7 +184,7 @@ function TopCampaigns({ campaigns }: { campaigns: any[] }) {
 }
 
 type SortKey = 'name' | 'channel' | 'send_time' | 'recipients' | 'open_rate' | 'click_rate' | 'revenue' | 'status';
-function Campaigns({ campaigns }: { campaigns: any[] }) {
+function Campaigns({ campaigns, failed }: { campaigns: any[]; failed?: boolean }) {
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'send_time', dir: -1 });
   const [open, setOpen] = useState<any | null>(null);
   const list = useMemo(() => [...campaigns].sort((a, b) => {
@@ -181,7 +196,7 @@ function Campaigns({ campaigns }: { campaigns: any[] }) {
     <button className="th-sort" onClick={() => setSort({ key: k, dir: sort.key === k ? (sort.dir === 1 ? -1 : 1) : (k === 'name' || k === 'channel' || k === 'status' ? 1 : -1) })}>{children}{sort.key === k && (sort.dir === 1 ? I.up : I.down)}</button></th>;
   return <section className="rsec">
     <div className="rsec-head"><h2>Campaigns</h2><span className="small muted">Sent in this range. Click one for its full results.</span></div>
-    <div className="card flush">{!list.length ? <p className="chart-empty" style={{ padding: 18 }}>No campaigns were sent in this range.</p> : <div className="table-wrap"><table className="t es-table">
+    <div className="card flush">{!list.length ? <p className="chart-empty" style={{ padding: 18 }}>{failed ? 'Campaign results couldn’t be loaded from Klaviyo just now (see the note above). Press Refresh to try again.' : 'No campaigns were sent in this range.'}</p> : <div className="table-wrap"><table className="t es-table">
       <thead><tr><Th k="name">Campaign</Th><Th k="channel">Type</Th><Th k="send_time">Sent</Th><Th k="recipients" r>Recipients</Th><Th k="open_rate" r>Open rate</Th><Th k="click_rate" r>Click rate</Th><Th k="revenue" r>Revenue</Th><Th k="status">Status</Th></tr></thead>
       <tbody>{list.map(c => <tr key={c.id} className="click" data-id={c.id} onClick={() => setOpen(c)}>
         <td><b>{c.name}</b></td><td><span className={'chan-tag ' + c.channel}>{c.channel === 'sms' ? 'SMS' : 'Email'}</span></td>
@@ -217,10 +232,10 @@ function CampaignDetail({ c, onClose }: { c: any; onClose: () => void }) {
   </div></div>;
 }
 
-function Flows({ flows }: { flows: any[] }) {
+function Flows({ flows, failed }: { flows: any[]; failed?: boolean }) {
   return <section className="rsec">
     <div className="rsec-head"><h2>Automated flows</h2><span className="small muted">Welcome series, abandoned checkout and the rest, in this range</span></div>
-    {!flows.length ? <div className="card"><p className="chart-empty">No flow activity in this range.</p></div> : <div className="flow-grid">{flows.map(f =>
+    {!flows.length ? <div className="card"><p className="chart-empty">{failed ? 'Flow results couldn’t be loaded from Klaviyo just now (see the note above). Press Refresh to try again.' : 'No flow activity in this range.'}</p></div> : <div className="flow-grid">{flows.map(f =>
       <article key={f.id} className={'flow-card' + (f.flag ? ' ' + f.flag : '')} data-id={f.id}>
         <div className="row nowrap" style={{ gap: 8 }}>
           <b className="flow-name">{f.name}</b><span className="spacer" />

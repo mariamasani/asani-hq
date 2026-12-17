@@ -786,6 +786,40 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     await page.waitForSelector('.board');
     expect(errors).toEqual([]);
   });
+  it('Email & SMS with Klaviyo connected but nothing sent yet: clean zeros, no errors', async () => {
+    const real = globalThis.fetch;
+    const j = (b: any, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const u = new URL(typeof input === 'string' ? input : input.url ?? input.href);
+      if (u.hostname !== 'a.klaviyo.com') return real(input, init);
+      if (u.pathname === '/api/metrics/') return j({ data: [{ id: 'M1', attributes: { name: 'Placed Order' } }] });
+      if (u.pathname.endsWith('-reports/')) {
+        const a = JSON.parse(init.body).data.attributes;
+        if (!a.group_by?.includes(u.pathname.includes('flow') ? 'flow_message_id' : 'campaign_message_id')) return j({ errors: [{ detail: 'Grouping by campaign_message_id is required' }] }, 400);
+        return j({ data: { attributes: { results: [], date_times: [] } } });
+      }
+      return j({ data: [] });
+    }) as any;
+    try {
+      await call(env, '/admin/integrations/klaviyo/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { KLAVIYO_PRIVATE_KEY: 'pk_test_123456' } }) });
+      await visit('/marketing/email', '.email-sms');
+      await page.click('.seg button:has-text("Performance")').catch(() => {});
+      await page.waitForSelector('.pmetric');
+      const text = await page.textContent('.email-sms');
+      expect(text).not.toMatch(/Grouping by|is required|Klaviyo:/);
+      expect(await page.$('.email-sms .error')).toBeNull();
+      expect(text).toContain('Nothing sent from Klaviyo in these dates yet');
+      expect(await page.textContent('.pmetric[data-metric="revenue"] .pm-value')).toMatch(/£0/);
+      expect(await page.textContent('.pmetric[data-metric="sent"] .pm-value')).toBe('0');
+      expect(await page.textContent('.pmetric[data-metric="open_rate"]')).toContain('Nothing delivered in this range yet');
+      expect(text).toContain('No campaigns were sent in this range.');
+      expect(text).toContain('No flow activity in this range.');
+      expect(errors).toEqual([]);
+    } finally {
+      globalThis.fetch = real;
+      await call(env, '/admin/integrations/klaviyo/keys', { method: 'DELETE', cookie: adminCookie });
+    }
+  });
   it('Influencer & PR opens as a table, sortable and filterable, with the board one click away', async () => {
     const mk = (b: any) => call(env, '/records/creators', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
     await mk({ name: 'Ada Glow', handle: '@adaglow', platform: 'instagram', status: 'gifted', audience: 15400, engagement: 3.2, agreed: true, delivered_on: '2026-12-10', gifting: 'Body butter' });

@@ -247,18 +247,26 @@ export async function kfetch(env: Env, path: string, body?: unknown) {
   } catch (e: any) { await markSync(env, 'klaviyo', e.message); throw e; }
 }
 
-export async function placedOrderMetric(env: Env) {
-  const r = await cached(env, 'klaviyo:metric', 86400, async () => {
-    let url: string | null = '/metrics/';
-    while (url) {
+// Klaviyo's "Placed Order" metric (revenue is attributed to it), and any other metric in the account:
+// the reporting API needs a conversion metric on every request, even when no revenue is asked for.
+export async function klaviyoMetrics(env: Env) {
+  // checked again hourly until a Placed Order metric exists (it appears with the first order)
+  return cached<{ placed: string; other: string }>(env, 'klaviyo:metrics', v => v.placed ? 86400 : 3600, async () => {
+    let url: string | null = '/metrics/', placed = '', other = '';
+    for (let page = 0; url && page < 10; page++) {
       const j: any = await kfetch(env, url);
-      const m = j.data.find((x: any) => x.attributes.name === 'Placed Order');
-      if (m) return { id: m.id as string };
+      for (const x of j.data || []) {
+        if (x.attributes?.name === 'Placed Order' && !placed) placed = x.id;
+        else if (!other) other = x.id;
+      }
+      if (placed) break;
       url = j.links?.next ? j.links.next.replace('https://a.klaviyo.com/api', '') : null;
     }
-    return { id: '' };
+    return { placed, other };
   });
-  return r.id;
+}
+export async function placedOrderMetric(env: Env) {
+  return (await klaviyoMetrics(env)).placed;
 }
 
 const KSTATS = ['recipients', 'delivered', 'open_rate', 'click_rate', 'conversion_rate', 'conversions', 'conversion_value', 'unsubscribe_rate'];
@@ -274,13 +282,24 @@ export async function klaviyoSummary(env: Env, force = false) {
     if (!metric) reportError = 'No "Placed Order" metric in Klaviyo yet, so revenue and conversion stats can’t be calculated.';
     else {
       try {
-        const rep: any = await kfetch(env, '/campaign-values-reports/', { data: { type: 'campaign-values-report', attributes: { statistics: KSTATS, timeframe: { key: 'last_90_days' }, conversion_metric_id: metric } } });
-        for (const r of rep.data.attributes.results) stats[r.groupings.campaign_id] = r.statistics;
-        const fr: any = await kfetch(env, '/flow-values-reports/', { data: { type: 'flow-values-report', attributes: { statistics: KSTATS, timeframe: { key: 'last_90_days' }, conversion_metric_id: metric } } });
+        // Klaviyo reports per message (campaign_message_id / flow_message_id are required groupings): add them up per campaign
+        const rep: any = await kfetch(env, '/campaign-values-reports/', { data: { type: 'campaign-values-report', attributes: { statistics: KSTATS, timeframe: { key: 'last_90_days' }, conversion_metric_id: metric, group_by: ['campaign_id', 'campaign_message_id', 'send_channel'] } } });
+        for (const r of rep.data.attributes.results || []) {
+          const id = r.groupings.campaign_id, x = r.statistics || {}, n = x.recipients || 0;
+          const a = (stats[id] ||= { recipients: 0, delivered: 0, conversions: 0, conversion_value: 0, _o: 0, _c: 0, _v: 0, _u: 0 });
+          a.recipients += n; a.delivered += x.delivered || 0; a.conversions += x.conversions || 0; a.conversion_value += x.conversion_value || 0;
+          a._o += (x.open_rate || 0) * n; a._c += (x.click_rate || 0) * n; a._v += (x.conversion_rate || 0) * n; a._u += (x.unsubscribe_rate || 0) * n;
+        }
+        for (const a of Object.values(stats) as any[]) {
+          const n = a.recipients;
+          Object.assign(a, { open_rate: n ? a._o / n : null, click_rate: n ? a._c / n : null, conversion_rate: n ? a._v / n : null, unsubscribe_rate: n ? a._u / n : null });
+          delete a._o; delete a._c; delete a._v; delete a._u;
+        }
+        const fr: any = await kfetch(env, '/flow-values-reports/', { data: { type: 'flow-values-report', attributes: { statistics: KSTATS, timeframe: { key: 'last_90_days' }, conversion_metric_id: metric, group_by: ['flow_id', 'flow_message_id', 'send_channel'] } } });
         const fl: any = await kfetch(env, '/flows/');
         const names: Record<string, string> = Object.fromEntries(fl.data.map((f: any) => [f.id, f.attributes.name]));
         const agg: Record<string, any> = {};
-        for (const r of fr.data.attributes.results) {
+        for (const r of fr.data.attributes.results || []) {
           const s = r.statistics, a = (agg[r.groupings.flow_id] ||= { id: r.groupings.flow_id, name: names[r.groupings.flow_id] || 'Flow', recipients: 0, revenue: 0, conversions: 0, o: 0, c: 0, u: 0 });
           a.recipients += s.recipients || 0; a.revenue += s.conversion_value || 0; a.conversions += s.conversions || 0;
           a.o += (s.open_rate || 0) * (s.recipients || 0); a.c += (s.click_rate || 0) * (s.recipients || 0); a.u += (s.unsubscribe_rate || 0) * (s.recipients || 0);

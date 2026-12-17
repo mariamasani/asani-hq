@@ -3,9 +3,14 @@
 // values report (each campaign falls in a period by its send date) and a flow series report (each day
 // falls in a period). Rates are worked out from counts, the way Klaviyo defines them (unique opens or
 // clicks ÷ delivered). A statistic Klaviyo refuses is dropped and listed as unavailable with its reason;
-// nothing is replaced with a guess or a zero.
+// nothing is replaced with a guess. When Klaviyo answers and there simply were no sends, the counts are 0.
+//
+// Klaviyo's report requests must group by the message as well as the campaign or flow
+// (campaign_id + campaign_message_id, flow_id + flow_message_id), and must name a conversion metric even
+// when no revenue is asked for. Results come back per message and are added up per campaign or flow here.
+// Campaigns and flows are fetched independently: if one fails, the other still shows.
 import { cached, type Env } from './core';
-import { kfetch, klaviyoConfigured, placedOrderMetric } from './integrations';
+import { kfetch, klaviyoConfigured, klaviyoMetrics } from './integrations';
 
 const DAY = 86400000;
 const COUNTS = ['recipients', 'delivered', 'opens_unique', 'clicks_unique', 'unsubscribes'];
@@ -18,6 +23,16 @@ const key = (d: Date) => d.toISOString().slice(0, 10);
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const sum = (xs: (number | null | undefined)[]) => { const v = xs.filter((x): x is number => typeof x === 'number'); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
 const ratio = (a: number | null, b: number | null) => (a != null && b ? a / b : null);
+// a total Klaviyo reported on: no rows means nothing happened, so 0 rather than unknown
+const total = (ok: boolean, xs: (number | null | undefined)[]) => ok ? sum(xs) ?? 0 : null;
+
+export const CAMPAIGN_GROUPING = ['campaign_id', 'campaign_message_id', 'send_channel'];
+export const FLOW_GROUPING = ['flow_id', 'flow_message_id', 'send_channel'];
+// Klaviyo's reporting timeframe can be at most a year
+const MAX_REPORT_DAYS = 365;
+const friendly = (msg: string) => /429|rate|throttl/i.test(msg) ? 'Klaviyo’s reporting limit was reached. Press Refresh in a minute.'
+  : /401|403|permission|scope|not authorized|forbidden/i.test(msg) ? 'The Klaviyo key can’t read reports. Give it read access to Campaigns, Flows and Metrics in Klaviyo, then save it again in Settings.'
+  : msg.replace(/^Klaviyo:\s*/, '');
 
 // a report request; statistics Klaviyo names in an error are dropped and the request retried
 async function report(env: Env, path: string, attributes: Record<string, any>, stats: string[], unavailable: Unavailable[], label: string) {
@@ -27,15 +42,20 @@ async function report(env: Env, path: string, attributes: Record<string, any>, s
       return { body: await kfetch(env, path, { data: { type: path.includes('flow') ? 'flow-series-report' : 'campaign-values-report', attributes: { ...attributes, statistics: left } } }), stats: left };
     } catch (e: any) {
       const msg = String(e.message || e);
-      if (/429|rate|throttl/i.test(msg)) throw new Error('Klaviyo’s reporting limit was reached. Try again in a minute.');
+      if (/429|rate|throttl/i.test(msg)) throw new Error(friendly(msg));
       const named = left.filter(s => new RegExp(`\\b${s}\\b`).test(msg));
       const drop = named.length ? named : left.some(s => CONVERSIONS.includes(s)) && /conversion|metric/i.test(msg) ? left.filter(s => CONVERSIONS.includes(s)) : [];
       if (!drop.length) throw e;
-      for (const s of drop) unavailable.push({ what: `${label}: ${s.replace(/_/g, ' ')}`, reason: msg.replace(/^Klaviyo:\s*/, '') });
+      for (const s of drop) unavailable.push({ what: `${label}: ${s.replace(/_/g, ' ')}`, reason: friendly(msg) });
       left = left.filter(s => !drop.includes(s));
     }
   }
   throw new Error(`Klaviyo returned no ${label.toLowerCase()} statistics.`);
+}
+// a section that fails is listed and left empty; the rest of the page carries on
+async function section<T>(what: string, unavailable: Unavailable[], fn: () => Promise<T>): Promise<T | null> {
+  try { return await fn(); }
+  catch (e: any) { unavailable.push({ what, reason: friendly(String(e?.message || e)) }); return null; }
 }
 
 // campaigns, newest first, until they're older than the window (a few pages at most)
@@ -75,21 +95,31 @@ export function emailBounds(from: string, to: string) {
 // the email and SMS picture for a range, with the period before it for comparison
 export async function emailSmsReport(env: Env, from: string, to: string, force = false) {
   if (!klaviyoConfigured(env)) return { connected: false };
-  return cached(env, `klaviyo:report:${from}:${to}`, 3 * 3600, async () => {
-    const { start, end, days, prevStart } = emailBounds(from, to);
+  // a full answer is kept for 3 hours (Klaviyo's report limits are tight); a partly failed one for 5 minutes
+  return cached(env, `klaviyo:report:${from}:${to}`, (v: any) => v.partial ? 300 : 3 * 3600, async () => {
+    const { start, end, days } = emailBounds(from, to);
+    // one request covers this period and the one before, as long as that fits in Klaviyo's one-year limit
+    const compare = days * 2 <= MAX_REPORT_DAYS;
+    const prevStart = compare ? emailBounds(from, to).prevStart : start;
     const unavailable: Unavailable[] = [];
-    const metric = await placedOrderMetric(env).catch(() => '');
-    if (!metric) unavailable.push({ what: 'Revenue and conversions', reason: 'Klaviyo has no “Placed Order” metric yet, so revenue can’t be attributed to emails or texts.' });
+    const metrics = await section('Klaviyo metrics', unavailable, () => klaviyoMetrics(env)) || { placed: '', other: '' };
+    const metric = metrics.placed;
+    if (!metric) unavailable.push({ what: 'Revenue and conversions', reason: 'Klaviyo has no “Placed Order” metric yet (it appears once a store order reaches Klaviyo), so revenue can’t be attributed to emails or texts.' });
+    const conversionMetric = metric || metrics.other;
     const wanted = [...COUNTS, ...(metric ? CONVERSIONS : [])];
     const timeframe = { start: prevStart.toISOString(), end: end.toISOString() };
-    const interval = days * 2 <= 200 ? 'daily' : 'weekly';
+    const interval = (end.getTime() - prevStart.getTime()) / DAY <= 200 ? 'daily' : 'weekly';
+    const none = { body: { data: { attributes: { results: [], date_times: [] } } }, stats: wanted };
 
-    const [campaignList, flowList, camp, flow] = await Promise.all([
-      listCampaigns(env, prevStart),
-      listFlows(env).catch(() => []),
-      report(env, '/campaign-values-reports/', { timeframe, ...(metric ? { conversion_metric_id: metric } : {}), group_by: ['campaign_id', 'send_channel'] }, wanted, unavailable, 'Campaigns'),
-      report(env, '/flow-series-reports/', { timeframe, interval, ...(metric ? { conversion_metric_id: metric } : {}), group_by: ['flow_id', 'send_channel'] }, wanted, unavailable, 'Flows'),
+    // without any metric at all the account has never sent or tracked anything: nothing to report yet
+    const [campaignList, flowList, campRes, flowRes] = await Promise.all([
+      section('Campaign list', unavailable, () => listCampaigns(env, prevStart)),
+      section('Flow names', unavailable, () => listFlows(env)),
+      conversionMetric ? section('Campaign performance', unavailable, () => report(env, '/campaign-values-reports/', { timeframe, conversion_metric_id: conversionMetric, group_by: CAMPAIGN_GROUPING }, wanted, unavailable, 'Campaigns')) : none,
+      conversionMetric ? section('Flow performance', unavailable, () => report(env, '/flow-series-reports/', { timeframe, interval, conversion_metric_id: conversionMetric, group_by: FLOW_GROUPING }, wanted, unavailable, 'Flows')) : none,
     ]);
+    const campOk = !!campRes, flowOk = !!flowRes;
+    const camp = campRes || { body: {} as any, stats: [] as string[] }, flow = flowRes || { body: {} as any, stats: [] as string[] };
     const has = (stats: string[], k: string) => stats.includes(k);
 
     // ── campaigns: one row each, placed in a period by its send date
@@ -102,17 +132,18 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
       if (prev) for (const k of camp.stats) s[k] = sum([prev.s[k], s[k]]);
       statsByCampaign.set(id, { channel: r.groupings.send_channel || prev?.channel || 'email', s });
     }
-    const campaigns = campaignList.map(c => {
+    const campaigns = (campaignList || []).map(c => {
       const a = c.attributes || {}, when = a.send_time || a.scheduled_at || null, st = statsByCampaign.get(c.id);
       const s = st?.s || {}, channel = st?.channel || c.channel;
       return {
         id: c.id, name: a.name || 'Campaign', channel, status: a.status || null, send_time: when,
-        recipients: s.recipients ?? null, delivered: s.delivered ?? null,
+        // reported but not in the results: Klaviyo had nothing for it (e.g. still sending), so 0
+        recipients: campOk ? s.recipients ?? 0 : null, delivered: campOk ? s.delivered ?? 0 : null,
         open_rate: channel === 'sms' || !has(camp.stats, 'opens_unique') ? null : ratio(s.opens_unique ?? null, s.delivered ?? null),
-        click_rate: has(camp.stats, 'clicks_unique') ? ratio(s.clicks_unique ?? null, s.delivered ?? null) : null,
+        click_rate: has(camp.stats, 'clicks_unique') || has(flow.stats, 'clicks_unique') ? ratio(s.clicks_unique ?? null, s.delivered ?? null) : null,
         unsubscribe_rate: has(camp.stats, 'unsubscribes') ? ratio(s.unsubscribes ?? null, s.delivered ?? null) : null,
         conversions: has(camp.stats, 'conversions') ? s.conversions ?? null : null,
-        revenue: has(camp.stats, 'conversion_value') ? (s.conversion_value != null ? r2(s.conversion_value) : null) : null,
+        revenue: has(camp.stats, 'conversion_value') ? r2(s.conversion_value ?? 0) : null,
         opens: s.opens_unique ?? null, clicks: s.clicks_unique ?? null,
         reported: !!st,
       };
@@ -122,7 +153,7 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
 
     // ── flows: daily (or weekly) series, summed per period
     const dates: string[] = (flow.body.data?.attributes?.date_times || []).map((d: string) => d);
-    const names = new Map(flowList.map((f: any) => [f.id, f.attributes || {}]));
+    const names = new Map((flowList || []).map((f: any) => [f.id, f.attributes || {}]));
     const perFlow = new Map<string, { channel: Set<string>; cur: Stats; prev: Stats; series: Record<string, (number | null)[]> }>();
     for (const r of flow.body.data?.attributes?.results || []) {
       const id = r.groupings?.flow_id; if (!id) continue;
@@ -159,8 +190,8 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
 
     // ── totals for this period and the one before
     const totals = (cs: typeof campaigns, fl: { s: Stats; channels: string[] }[]) => {
-      const camRev = has(camp.stats, 'conversion_value') ? sum(cs.map(c => c.revenue)) : null;
-      const flowRev = has(flow.stats, 'conversion_value') ? sum(fl.map(f => f.s.conversion_value)) : null;
+      const camRev = total(has(camp.stats, 'conversion_value'), cs.map(c => c.revenue));
+      const flowRev = total(has(flow.stats, 'conversion_value'), fl.map(f => f.s.conversion_value));
       const emailCs = cs.filter(c => c.channel === 'email');
       const emailFl = fl.filter(f => f.channels.includes('email'));
       const delivered = sum([...cs.map(c => c.delivered), ...fl.map(f => f.s.delivered ?? null)]);
@@ -168,8 +199,9 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
       return {
         revenue: camRev == null && flowRev == null ? null : r2((camRev || 0) + (flowRev || 0)),
         campaign_revenue: camRev == null ? null : r2(camRev), flow_revenue: flowRev == null ? null : r2(flowRev),
-        sent: sum([...cs.map(c => c.recipients), ...fl.map(f => f.s.recipients ?? null)]),
-        open_rate: has(camp.stats, 'opens_unique') ? ratio(sum([...emailCs.map(c => c.opens), ...emailFl.map(f => f.s.opens_unique ?? null)]), emailDelivered) : null,
+        sent: total(campOk || flowOk, [...cs.map(c => c.recipients), ...fl.map(f => f.s.recipients ?? null)]),
+        delivered: total(campOk || flowOk, [delivered]),
+        open_rate: has(camp.stats, 'opens_unique') || has(flow.stats, 'opens_unique') ? ratio(sum([...emailCs.map(c => c.opens), ...emailFl.map(f => f.s.opens_unique ?? null)]), emailDelivered) : null,
         click_rate: has(camp.stats, 'clicks_unique') ? ratio(sum([...cs.map(c => c.clicks), ...fl.map(f => f.s.clicks_unique ?? null)]), delivered) : null,
       };
     };
@@ -191,8 +223,8 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
       const fl = [...perFlow.entries()].filter(([, f]) => f.channel.has(ch) && f.channel.size === 1).map(([, f]) => f.cur);
       const delivered = sum([...cs.map(c => c.delivered), ...fl.map(f => f.delivered ?? null)]);
       return {
-        sent: sum([...cs.map(c => c.recipients), ...fl.map(f => f.recipients ?? null)]),
-        revenue: has(camp.stats, 'conversion_value') ? sum([...cs.map(c => c.revenue), ...fl.map(f => f.conversion_value ?? null)]) : null,
+        sent: total(campOk || flowOk, [...cs.map(c => c.recipients), ...fl.map(f => f.recipients ?? null)]),
+        revenue: total(has(camp.stats, 'conversion_value') || has(flow.stats, 'conversion_value'), [...cs.map(c => c.revenue), ...fl.map(f => f.conversion_value ?? null)]),
         click_rate: ratio(sum([...cs.map(c => c.clicks), ...fl.map(f => f.clicks_unique ?? null)]), delivered),
         open_rate: ch === 'sms' ? null : ratio(sum([...cs.map(c => c.opens), ...fl.map(f => f.opens_unique ?? null)]), delivered),
         campaigns: cs.length,
@@ -200,10 +232,13 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
     };
 
     return {
-      connected: true, from, to, days, previous_from: key(prevStart), previous_to: key(new Date(start.getTime() - DAY)),
+      connected: true, from, to, days, previous_from: key(emailBounds(from, to).prevStart), previous_to: key(new Date(start.getTime() - DAY)),
+      // what Klaviyo answered for, so an empty account reads as "nothing sent yet" rather than "unavailable"
+      reported: { campaigns: campOk, flows: flowOk, revenue: !!metric && (has(camp.stats, 'conversion_value') || has(flow.stats, 'conversion_value')) },
+      partial: !campOk || !flowOk || !campaignList,
       totals: now, previous: before,
       // comparisons only when Klaviyo reported on the earlier period too
-      comparable: prevCampaigns.some(c => c.reported) || flowPrev.some(f => (f.s.recipients || 0) > 0),
+      comparable: compare && (prevCampaigns.some(c => c.reported) || flowPrev.some(f => (f.s.recipients || 0) > 0)),
       series, channels: { email: channel('email'), sms: channel('sms') },
       campaigns: curCampaigns.sort((a, b) => String(b.send_time).localeCompare(String(a.send_time))),
       flows, unavailable,

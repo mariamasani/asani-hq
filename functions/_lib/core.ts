@@ -142,7 +142,8 @@ export function diff(before: Record<string, any>, after: Record<string, any>) {
 }
 
 // ── tiny cache in D1 ─────────────────────────────────────────────
-export async function cached<T>(env: Env, key: string, ttlSec: number, fn: () => Promise<T>, force = false): Promise<T & { _cachedAt?: string }> {
+// ttlSec may depend on the value, e.g. keep a partly failed answer only briefly so it's retried soon
+export async function cached<T>(env: Env, key: string, ttlSec: number | ((v: T) => number), fn: () => Promise<T>, force = false): Promise<T & { _cachedAt?: string }> {
   const t = Math.floor(Date.now() / 1000);
   if (!force) {
     const row = await env.DB.prepare('SELECT value, expires_at FROM cache WHERE key = ?').bind(key).first<{ value: string; expires_at: number }>();
@@ -151,7 +152,7 @@ export async function cached<T>(env: Env, key: string, ttlSec: number, fn: () =>
   const value: any = await fn();
   value._cachedAt = now();
   await env.DB.prepare('INSERT INTO cache (key, value, expires_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at')
-    .bind(key, JSON.stringify(value), t + ttlSec).run();
+    .bind(key, JSON.stringify(value), t + (typeof ttlSec === 'function' ? ttlSec(value) : ttlSec)).run();
   return value;
 }
 

@@ -11,6 +11,9 @@ const DAY = 86400000;
 const day = (n: number) => new Date(Date.now() - n * DAY).toISOString().slice(0, 10);
 const at = (n: number) => new Date(Date.now() - n * DAY).toISOString();
 let refuse: string[] = [];
+// 'normal': a sending account; 'new': no Placed Order metric, nothing sent; 'quiet': a store that hasn't sent yet;
+// 'campaignsDown': the campaign report fails
+let mode: 'normal' | 'new' | 'quiet' | 'campaignsDown' = 'normal';
 const seen: { path: string; body: any }[] = [];
 const reply = (body: any, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -20,7 +23,20 @@ async function fakeKlaviyo(input: RequestInfo | URL, init?: RequestInit) {
   const body = init?.body ? JSON.parse(String(init.body)) : null;
   seen.push({ path: u.pathname, body });
   const p = u.pathname;
-  if (p === '/api/metrics/') return reply({ data: [{ id: 'M1', attributes: { name: 'Placed Order' } }] });
+  if (p === '/api/metrics/') return reply({ data: mode === 'new' ? [{ id: 'M9', attributes: { name: 'Subscribed to List' } }]
+    : [{ id: 'M0', attributes: { name: 'Opened Email' } }, { id: 'M1', attributes: { name: 'Placed Order' } }] });
+  if ((mode === 'new' || mode === 'quiet') && (p === '/api/campaigns/' || p === '/api/flows/')) return reply({ data: [] });
+  // the rules Klaviyo's reporting API enforces
+  if (p.endsWith('-reports/')) {
+    const a = body?.data?.attributes || {};
+    const need = p.includes('flow') ? ['flow_id', 'flow_message_id'] : ['campaign_id', 'campaign_message_id'];
+    const missing = a.group_by ? need.find(g => !a.group_by.includes(g)) : null;
+    if (missing) return reply({ errors: [{ detail: `Grouping by ${missing} is required` }] }, 400);
+    if (!a.conversion_metric_id) return reply({ errors: [{ detail: 'conversion_metric_id is required' }] }, 400);
+    if (a.timeframe?.start && (new Date(a.timeframe.end).getTime() - new Date(a.timeframe.start).getTime()) / DAY > 365) return reply({ errors: [{ detail: 'Timeframe must be 1 year or less' }] }, 400);
+    if (mode === 'campaignsDown' && p.includes('campaign')) return reply({ errors: [{ detail: 'Internal error' }] }, 500);
+    if (mode === 'new' || mode === 'quiet') return reply({ data: { attributes: { results: [], date_times: [] } } });
+  }
   if (p === '/api/campaigns/') {
     const sms = (u.searchParams.get('filter') || '').includes('sms');
     return reply({ data: sms ? [{ id: 'S1', attributes: { name: 'Flash sale text', status: 'Sent', send_time: at(3) } }]
@@ -33,9 +49,11 @@ async function fakeKlaviyo(input: RequestInfo | URL, init?: RequestInit) {
   const bad = stats.filter(s => refuse.includes(s));
   if (bad.length) return reply({ errors: [{ detail: `'${bad[0]}' is not a valid statistic for this report` }] }, 400);
   if (p === '/api/campaign-values-reports/') {
-    const row = (id: string, ch: string, s: Record<string, number>) => ({ groupings: { campaign_id: id, send_channel: ch }, statistics: Object.fromEntries(stats.map(k => [k, s[k] ?? 0])) });
+    const row = (id: string, ch: string, s: Record<string, number>, msg = id + 'm') => ({ groupings: { campaign_id: id, campaign_message_id: msg, send_channel: ch }, statistics: Object.fromEntries(stats.map(k => [k, s[k] ?? 0])) });
     return reply({ data: { attributes: { results: [
-      row('E1', 'email', { recipients: 1000, delivered: 980, opens_unique: 490, clicks_unique: 49, unsubscribes: 2, conversions: 10, conversion_value: 500 }),
+      // E1 went out as two messages (an A/B test): Klaviyo reports each one
+      row('E1', 'email', { recipients: 600, delivered: 580, opens_unique: 290, clicks_unique: 29, unsubscribes: 1, conversions: 6, conversion_value: 300 }, 'E1a'),
+      row('E1', 'email', { recipients: 400, delivered: 400, opens_unique: 200, clicks_unique: 20, unsubscribes: 1, conversions: 4, conversion_value: 200 }, 'E1b'),
       row('E2', 'email', { recipients: 800, delivered: 800, opens_unique: 320, clicks_unique: 24, unsubscribes: 1, conversions: 4, conversion_value: 200 }),
       row('S1', 'sms', { recipients: 300, delivered: 290, opens_unique: 0, clicks_unique: 29, unsubscribes: 3, conversions: 3, conversion_value: 150 }),
       row('E0', 'email', { recipients: 900, delivered: 900, opens_unique: 300, clicks_unique: 20, unsubscribes: 1, conversions: 5, conversion_value: 400 }),
@@ -46,11 +64,17 @@ async function fakeKlaviyo(input: RequestInfo | URL, init?: RequestInit) {
     const dates: string[] = []; for (let t = new Date(start).getTime(); t < new Date(end).getTime(); t += DAY) dates.push(new Date(t).toISOString());
     const per = (s: Record<string, number>) => Object.fromEntries(stats.map(k => [k, dates.map(() => s[k] ?? 0)]));
     return reply({ data: { attributes: { date_times: dates, results: [
-      { groupings: { flow_id: 'F1', send_channel: 'email' }, statistics: per({ recipients: 10, delivered: 10, opens_unique: 6, clicks_unique: 2, unsubscribes: 0, conversions: 1, conversion_value: 20 }) },
+      // the welcome series has two emails, reported separately
+      { groupings: { flow_id: 'F1', flow_message_id: 'F1a', send_channel: 'email' }, statistics: per({ recipients: 6, delivered: 6, opens_unique: 4, clicks_unique: 1, unsubscribes: 0, conversions: 1, conversion_value: 12 }) },
+      { groupings: { flow_id: 'F1', flow_message_id: 'F1b', send_channel: 'email' }, statistics: per({ recipients: 4, delivered: 4, opens_unique: 2, clicks_unique: 1, unsubscribes: 0, conversions: 0, conversion_value: 8 }) },
       { groupings: { flow_id: 'F2', send_channel: 'email' }, statistics: per({ recipients: 5, delivered: 5, opens_unique: 3, clicks_unique: 1, unsubscribes: 0, conversions: 1, conversion_value: 30 }) },
       { groupings: { flow_id: 'F3', send_channel: 'email' }, statistics: per({ recipients: 8, delivered: 8, opens_unique: 2, clicks_unique: 0, unsubscribes: 1, conversions: 0, conversion_value: 0 }) },
     ] } } });
   }
+  if (p === '/api/flow-values-reports/') return reply({ data: { attributes: { results: [
+    { groupings: { flow_id: 'F1', flow_message_id: 'F1a', send_channel: 'email' }, statistics: { recipients: 60, conversion_value: 120, conversions: 2, open_rate: .5, click_rate: .1, unsubscribe_rate: 0 } },
+    { groupings: { flow_id: 'F1', flow_message_id: 'F1b', send_channel: 'email' }, statistics: { recipients: 40, conversion_value: 80, conversions: 1, open_rate: .4, click_rate: .1, unsubscribe_rate: 0 } },
+  ] } } });
   return reply({ errors: [{ detail: 'not faked ' + p }] }, 404);
 }
 
@@ -97,13 +121,16 @@ describe('Email & SMS API', () => {
     expect(d.connected).toBe(true);
     expect(seen.filter(s => s.path.endsWith('-reports/')).map(s => s.path).sort()).toEqual(['/api/campaign-values-reports/', '/api/flow-series-reports/']);
     const req = seen.find(s => s.path === '/api/campaign-values-reports/')!.body.data.attributes;
-    expect(req).toMatchObject({ conversion_metric_id: 'M1', group_by: ['campaign_id', 'send_channel'] });
+    // Klaviyo requires the message as well as the campaign or flow in the grouping, and a conversion metric
+    expect(req).toMatchObject({ conversion_metric_id: 'M1', group_by: ['campaign_id', 'campaign_message_id', 'send_channel'] });
+    expect(seen.find(s => s.path === '/api/flow-series-reports/')!.body.data.attributes).toMatchObject({ conversion_metric_id: 'M1', group_by: ['flow_id', 'flow_message_id', 'send_channel'] });
     expect(new Date(req.timeframe.end).getTime() - new Date(req.timeframe.start).getTime()).toBe(60 * DAY);   // both periods
     // campaigns sent in the range only, newest first
     expect(d.campaigns.map((c: any) => c.id)).toEqual(['E1', 'S1', 'E2']);
     const e1 = d.campaigns[0];
     expect(e1).toMatchObject({ channel: 'email', recipients: 1000, revenue: 500, status: 'Sent' });
-    expect(e1.open_rate).toBeCloseTo(0.5);
+    expect(e1.open_rate).toBeCloseTo(0.5);                 // both messages added up: 490 of 980
+    expect(e1.delivered).toBe(980);
     expect(d.campaigns[1].open_rate).toBeNull();          // SMS has no opens
     // flows: 30 days of 20, 30 and 0 a day
     expect(d.flows.map((f: any) => f.name)).toEqual(['Abandoned checkout', 'Welcome series', 'Browse abandon']);
@@ -119,6 +146,8 @@ describe('Email & SMS API', () => {
     expect(d.series.labels).toHaveLength(30);
     expect(d.series.flow[0]).toBe(50);
     expect(d.unavailable).toEqual([]);
+    expect(d.reported).toEqual({ campaigns: true, flows: true, revenue: true });
+    expect(d.partial).toBe(false);
   });
   it('drops a statistic Klaviyo refuses, says why, and never shows it as zero', async () => {
     refuse = ['conversion_value'];
@@ -131,6 +160,66 @@ describe('Email & SMS API', () => {
     expect(d.unavailable.map((u: any) => u.what)).toEqual(['Campaigns: conversion value', 'Flows: conversion value']);
     expect(d.unavailable[0].reason).toContain('not a valid statistic');
     expect(d.totals.sent).toBeGreaterThan(0);   // everything else still comes through
+  });
+  it('a brand-new account: no errors, zeros where nothing was sent, revenue explained', async () => {
+    mode = 'new'; seen.length = 0;
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'klaviyo:%'").run();
+    const { body: d } = await get(`/marketing/email-sms?from=${day(29)}&to=${day(0)}&refresh=1`);
+    mode = 'normal';
+    expect(d.error).toBeUndefined();
+    // still a valid request: another metric stands in as the required conversion metric, and no revenue is asked for
+    const req = seen.find(s => s.path === '/api/campaign-values-reports/')!.body.data.attributes;
+    expect(req.conversion_metric_id).toBe('M9');
+    expect(req.statistics).not.toContain('conversion_value');
+    expect(d.totals).toMatchObject({ sent: 0, revenue: null, open_rate: null, click_rate: null });
+    expect(d.campaigns).toEqual([]);
+    expect(d.flows).toEqual([]);
+    expect(d.reported).toEqual({ campaigns: true, flows: true, revenue: false });
+    expect(d.unavailable.map((u: any) => u.what)).toEqual(['Revenue and conversions']);
+    expect(d.unavailable[0].reason).toMatch(/Placed Order/);
+  });
+  it('a store that hasn’t sent yet shows £0 revenue and 0 sent, not "unavailable"', async () => {
+    mode = 'quiet';
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'klaviyo:%'").run();
+    const { body: d } = await get(`/marketing/email-sms?from=${day(6)}&to=${day(0)}&refresh=1`);
+    mode = 'normal';
+    expect(d.totals).toMatchObject({ revenue: 0, campaign_revenue: 0, flow_revenue: 0, sent: 0, open_rate: null });
+    expect(d.channels.email).toMatchObject({ sent: 0, revenue: 0 });
+    expect(d.unavailable).toEqual([]);
+    expect(d.comparable).toBe(false);
+  });
+  it('if the campaign report fails, flows and the campaign list still show, and it’s retried soon', async () => {
+    mode = 'campaignsDown';
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'klaviyo:%'").run();
+    const { status, body: d } = await get(`/marketing/email-sms?from=${day(29)}&to=${day(0)}&refresh=1`);
+    mode = 'normal';
+    expect(status).toBe(200);
+    expect(d.error).toBeUndefined();
+    expect(d.reported).toMatchObject({ campaigns: false, flows: true });
+    expect(d.flows.length).toBe(3);
+    expect(d.totals.flow_revenue).toBe(1500);
+    expect(d.totals.campaign_revenue).toBeNull();
+    expect(d.campaigns.map((c: any) => c.id)).toEqual(['E1', 'S1', 'E2']);   // the list still shows, without figures
+    expect(d.campaigns[0].recipients).toBeNull();
+    expect(d.unavailable.map((u: any) => u.what)).toContain('Campaign performance');
+    const row = await env.DB.prepare(`SELECT expires_at FROM cache WHERE key = 'klaviyo:report:${day(29)}:${day(0)}'`).first<{ expires_at: number }>();
+    expect(row!.expires_at - Date.now() / 1000).toBeLessThan(400);          // a partial answer is kept for minutes, not hours
+  });
+  it('a year-long range stays inside Klaviyo’s one-year limit', async () => {
+    seen.length = 0;
+    const { body: d } = await get(`/marketing/email-sms?from=${day(364)}&to=${day(0)}&refresh=1`);
+    expect(d.error).toBeUndefined();
+    const t = seen.find(s => s.path === '/api/campaign-values-reports/')!.body.data.attributes.timeframe;
+    expect((new Date(t.end).getTime() - new Date(t.start).getTime()) / DAY).toBeLessThanOrEqual(365);
+    expect(d.comparable).toBe(false);
+    expect(d.unavailable).toEqual([]);
+  });
+  it('campaign results elsewhere (Campaigns › Results) add up every message of a campaign', async () => {
+    const { body: k } = await get('/marketing/klaviyo?refresh=1');
+    expect(k.reportError).toBeNull();
+    const e1 = k.campaigns.find((c: any) => c.id === 'E1');
+    expect(e1).toMatchObject({ recipients: 1000, delivered: 980, conversion_value: 500 });
+    expect(k.flows.find((f: any) => f.id === 'F1')).toMatchObject({ recipients: 100, revenue: 200 });
   });
   it('turns away bad dates and people outside Brand & Marketing', async () => {
     expect((await get('/marketing/email-sms?from=2026-12-10&to=2026-12-01')).status).toBe(400);
