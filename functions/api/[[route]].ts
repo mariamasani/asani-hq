@@ -5,7 +5,7 @@ import {
   userAccess, allowed, permissionMatrix, publicUser, getSetting, setSetting, notify, markSync,
 } from '../_lib/core';
 import {
-  salesSummary, latestOrders, inventory, klaviyoSummary, calendarEvents, createCalendarEvent, shopifyOrderSearch, testIntegration,
+  salesSummary, channelSales, latestOrders, inventory, klaviyoSummary, calendarEvents, createCalendarEvent, shopifyOrderSearch, testIntegration,
   shopifyConfigured, klaviyoConfigured, googleConfigured, type Range,
 } from '../_lib/integrations';
 import { afterCreate, afterUpdate } from '../_lib/automations';
@@ -1286,12 +1286,18 @@ app.post('/notifications/read', async c => {
 });
 
 // ═════════════════════════ integrations data ═════════════════════════
-const RANGES: Range[] = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'last_30_days', 'last_90_days', 'last_12_months', 'custom'];
+const RANGES: Range[] = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'last_30_days', 'last_90_days', 'last_12_months', 'last_3_years', 'custom'];
 const fail = (c: any, e: any) => c.json({ connected: true, error: e.message }, 502);
 app.get('/commerce/sales', async c => {
   if (!may(c, 'commerce')) return forbid(c);
   const range = (RANGES.includes(c.req.query('range') as Range) ? c.req.query('range') : 'this_month') as Range;
   try { return c.json(await salesSummary(c.env, range, c.req.query('from'), c.req.query('to'), c.req.query('refresh') === '1')); } catch (e) { return fail(c, e); }
+});
+// revenue by marketing channel, from the visit Shopify recorded before each order; unattributed sales kept apart
+app.get('/commerce/channels', async c => {
+  if (!may(c, 'commerce')) return forbid(c);
+  const range = (RANGES.includes(c.req.query('range') as Range) ? c.req.query('range') : 'this_month') as Range;
+  try { return c.json(await channelSales(c.env, range, c.req.query('from'), c.req.query('to'), c.req.query('refresh') === '1')); } catch (e) { return fail(c, e); }
 });
 // the newest real Shopify orders, for the Sales page's live activity feed (the page asks every 30 seconds while it's open)
 app.get('/commerce/live', async c => {

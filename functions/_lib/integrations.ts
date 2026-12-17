@@ -1,4 +1,5 @@
 import { cached, getSetting, markSync, setSetting, type Env } from './core';
+import { attributeOrder, channelBreakdown } from '../../shared/attribution';
 
 // Nothing here ever invents numbers. If an integration is not connected the API says so
 // and the screens show a "connect" state instead of sample data.
@@ -15,7 +16,7 @@ function tzOffsetMs(t: number) {
 function ukMidnight(y: number, m: number, d: number) { const g = Date.UTC(y, m, d); return new Date(g - tzOffsetMs(g)); }
 function ukParts(t = Date.now()) { const d = new Date(t + tzOffsetMs(t)); return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), dow: (d.getUTCDay() + 6) % 7 }; }
 
-export type Range = 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'last_30_days' | 'last_90_days' | 'last_12_months' | 'custom';
+export type Range = 'today' | 'yesterday' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'last_30_days' | 'last_90_days' | 'last_12_months' | 'last_3_years' | 'custom';
 export function rangeBounds(range: Range, from?: string, to?: string) {
   const n = ukParts();
   const today = ukMidnight(n.y, n.m, n.d);
@@ -30,6 +31,7 @@ export function rangeBounds(range: Range, from?: string, to?: string) {
     case 'last_30_days': start = ukMidnight(n.y, n.m, n.d - 29); end = new Date(); break;
     case 'last_90_days': start = ukMidnight(n.y, n.m, n.d - 89); end = new Date(); break;
     case 'last_12_months': start = ukMidnight(n.y, n.m - 11, 1); end = new Date(); break;
+    case 'last_3_years': start = ukMidnight(n.y - 2, 0, 1); end = new Date(); break;   // this year so far and the two before it
     case 'custom': {
       const [fy, fm, fd] = (from || '').split('-').map(Number), [ty, tm, td] = (to || '').split('-').map(Number);
       if (!fy || !ty) throw new Error('Choose a start and end date');
@@ -38,11 +40,12 @@ export function rangeBounds(range: Range, from?: string, to?: string) {
   }
   const len = end.getTime() - start.getTime();
   let prevStart: Date, prevEnd: Date;
-  if (range === 'this_month' || range === 'last_month') {
+  if (range === 'last_3_years') { prevStart = ukMidnight(n.y - 5, 0, 1); prevEnd = new Date(prevStart.getTime() + len); }
+  else if (range === 'this_month' || range === 'last_month') {
     const s = ukParts(start.getTime() + 3600000); prevStart = ukMidnight(s.y, s.m - 1, 1); prevEnd = new Date(prevStart.getTime() + len);
   } else { prevEnd = start; prevStart = new Date(start.getTime() - Math.max(len, DAY)); }
   const days = len / DAY;
-  const bucket: 'hour' | 'day' | 'week' | 'month' = days <= 1.01 ? 'hour' : days <= 62 ? 'day' : days <= 200 ? 'week' : 'month';
+  const bucket: 'hour' | 'day' | 'week' | 'month' | 'year' = days <= 1.01 ? 'hour' : days <= 62 ? 'day' : days <= 200 ? 'week' : days <= 500 ? 'month' : 'year';
   return { start, end, prevStart, prevEnd, bucket };
 }
 
@@ -50,7 +53,9 @@ export function bucketIndex(t: number, start: Date, bucket: string) {
   if (bucket === 'hour') return Math.floor((t - start.getTime()) / 3600000);
   if (bucket === 'day') return Math.floor((t - start.getTime()) / DAY);
   if (bucket === 'week') return Math.floor((t - start.getTime()) / (7 * DAY));
-  const a = ukParts(t), b = ukParts(start.getTime() + 3600000); return (a.y - b.y) * 12 + a.m - b.m;
+  const a = ukParts(t), b = ukParts(start.getTime() + 3600000);
+  if (bucket === 'year') return a.y - b.y;
+  return (a.y - b.y) * 12 + a.m - b.m;
 }
 export function bucketLabels(start: Date, end: Date, bucket: string) {
   const out: string[] = [];
@@ -58,6 +63,7 @@ export function bucketLabels(start: Date, end: Date, bucket: string) {
   if (bucket === 'hour') { const h = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / 3600000)); for (let i = 0; i < Math.min(24, h); i++) out.push(`${String(i).padStart(2, '0')}:00`); }
   else if (bucket === 'day') for (let t = start.getTime(); t < end.getTime(); t += DAY) out.push(f(t + 3600000, { day: 'numeric', month: 'short' }));
   else if (bucket === 'week') for (let t = start.getTime(); t < end.getTime(); t += 7 * DAY) out.push('w/c ' + f(t + 3600000, { day: 'numeric', month: 'short' }));
+  else if (bucket === 'year') { const s = ukParts(start.getTime() + 3600000); for (let i = 0; ukMidnight(s.y + i, 0, 1) < end || i === 0; i++) out.push(String(s.y + i)); }
   else { const s = ukParts(start.getTime() + 3600000); for (let i = 0; ukMidnight(s.y, s.m + i, 1) < end; i++) out.push(f(ukMidnight(s.y, s.m + i, 1).getTime() + 3600000, { month: 'short', year: '2-digit' })); }
   return out;
 }
@@ -101,30 +107,33 @@ const orderLink = (env: Env, gid: string) => `https://admin.shopify.com/store/${
 
 export interface Line { title: string; sku: string | null; qty: number; gross: number; net: number; productId?: string | null; image?: string | null }
 export interface Order { id: string; name: string; createdAt: string; total: number; gross: number; discounts: number; refunds: number; currency: string;
-  financial: string; fulfilment: string; customer: string; lines: Line[]; codes: string[] }
+  financial: string; fulfilment: string; customer: string; lines: Line[]; codes: string[]; units?: number }
 
-async function fetchOrders(env: Env, since: Date, until: Date) {
+// light: totals only (no line items), so long periods need far fewer pages
+async function fetchOrders(env: Env, since: Date, until: Date, light = false) {
   const q = `query($q: String!, $after: String) {
-    orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
+    orders(first: ${light ? 250 : 50}, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
       pageInfo { hasNextPage endCursor }
       nodes { id name createdAt cancelledAt test displayFinancialStatus displayFulfillmentStatus
         currentTotalPriceSet { shopMoney { amount currencyCode } }
         totalDiscountsSet { shopMoney { amount } }
-        totalRefundedSet { shopMoney { amount } }
+        totalRefundedSet { shopMoney { amount } }${light ? ' subtotalPriceSet { shopMoney { amount } } subtotalLineItemsQuantity' : ''}
         customer { displayName } discountCodes
-        lineItems(first: 15) { nodes { title sku quantity image { url } product { id featuredMedia { preview { image { url } } } } originalTotalSet { shopMoney { amount } } discountedTotalSet { shopMoney { amount } } } } } } }`;
+        ${light ? '' : `lineItems(first: 15) { nodes { title sku quantity image { url } product { id featuredMedia { preview { image { url } } } } originalTotalSet { shopMoney { amount } } discountedTotalSet { shopMoney { amount } } } }`} } } }`;
   const orders: Order[] = [];
   let after: string | null = null, pages = 0, truncated = false;
   do {
     const d: any = await shopifyGql(env, q, { q: `created_at:>='${since.toISOString()}' AND created_at:<'${until.toISOString()}'`, after });
     for (const o of d.orders.nodes) {
       if (o.test || o.cancelledAt) continue;
-      const lines: Line[] = o.lineItems.nodes.map((l: any) => ({ title: l.title, sku: l.sku, qty: l.quantity, gross: +l.originalTotalSet.shopMoney.amount, net: +l.discountedTotalSet.shopMoney.amount,
+      const lines: Line[] = (o.lineItems?.nodes || []).map((l: any) => ({ title: l.title, sku: l.sku, qty: l.quantity, gross: +l.originalTotalSet.shopMoney.amount, net: +l.discountedTotalSet.shopMoney.amount,
         productId: l.product?.id || null, image: l.product?.featuredMedia?.preview?.image?.url || l.image?.url || null }));
+      const discounts = +o.totalDiscountsSet.shopMoney.amount, refunds = +o.totalRefundedSet.shopMoney.amount, total = +o.currentTotalPriceSet.shopMoney.amount;
       orders.push({
         id: o.id, name: o.name, createdAt: o.createdAt, currency: o.currentTotalPriceSet.shopMoney.currencyCode,
-        total: +o.currentTotalPriceSet.shopMoney.amount, discounts: +o.totalDiscountsSet.shopMoney.amount, refunds: +o.totalRefundedSet.shopMoney.amount,
-        gross: lines.reduce((a, l) => a + l.gross, 0), financial: o.displayFinancialStatus, fulfilment: o.displayFulfillmentStatus,
+        total, discounts, refunds,
+        gross: light ? +(o.subtotalPriceSet?.shopMoney?.amount ?? 0) + discounts : lines.reduce((a, l) => a + l.gross, 0),   // the subtotal is after discounts
+        units: light ? +(o.subtotalLineItemsQuantity ?? 0) : undefined, financial: o.displayFinancialStatus, fulfilment: o.displayFulfillmentStatus,
         customer: o.customer?.displayName || 'Guest', lines, codes: Array.isArray(o.discountCodes) ? o.discountCodes : [],
       });
     }
@@ -138,7 +147,7 @@ export function totals(orders: Order[]) {
   const gross = orders.reduce((a, o) => a + o.gross, 0), discounts = orders.reduce((a, o) => a + o.discounts, 0), refunds = orders.reduce((a, o) => a + o.refunds, 0);
   const total = orders.reduce((a, o) => a + o.total, 0);
   return { totalSales: r2(total), grossSales: r2(gross), discounts: r2(discounts), refunds: r2(refunds), netSales: r2(gross - discounts - refunds),
-    orders: orders.length, aov: orders.length ? r2(total / orders.length) : 0, units: orders.reduce((a, o) => a + o.lines.reduce((b, l) => b + l.qty, 0), 0) };
+    orders: orders.length, aov: orders.length ? r2(total / orders.length) : 0, units: orders.reduce((a, o) => a + (o.units ?? o.lines.reduce((b, l) => b + l.qty, 0)), 0) };
 }
 
 // Orders count towards a campaign only when they used one of its discount codes. Everything else in the
@@ -177,7 +186,8 @@ export function summariseSales(orders: Order[], prevOrders: Order[], b: { start:
     return { labels, series: series.map(r2), previous: previous.map(r2), orders: count };
   };
   const views: Record<string, ReturnType<typeof chart>> = {};
-  for (const k of b.bucket === 'hour' ? ['hour'] : ['day', 'week', 'month']) { const c = chart(k); if (c.labels.length >= 2) views[k] = c; }
+  const most: Record<string, number> = { day: 400, week: 160, month: 120, year: 50 };
+  for (const k of b.bucket === 'hour' ? ['hour'] : ['day', 'week', 'month', 'year']) { const c = chart(k); if (c.labels.length >= 2 && c.labels.length <= most[k]) views[k] = c; }
   const main = views[b.bucket] || chart(b.bucket);
   type P = { key: string; title: string; sku: string | null; productId: string | null; image: string | null; units: number; revenue: number; prevUnits: number; prevRevenue: number; orders: number; series: number[]; unitSeries: number[] };
   const byProduct: Record<string, P> = {};
@@ -213,9 +223,48 @@ export async function salesSummary(env: Env, range: Range, from?: string, to?: s
   if (!shopifyConfigured(env)) return notConnected('Shopify');
   const bounds = rangeBounds(range, from, to);
   return cached(env, `shopify:sales2:${range}:${from || ''}:${to || ''}`, ['today', 'this_week', 'this_month', 'last_30_days'].includes(range) ? 300 : 900, async () => {
-    const [{ orders, truncated }, prev] = await Promise.all([fetchOrders(env, bounds.start, bounds.end), fetchOrders(env, bounds.prevStart, bounds.prevEnd)]);
+    // beyond about 13 months, only totals are fetched: products aren't broken down for such long periods
+    const light = bounds.end.getTime() - bounds.start.getTime() > 400 * DAY;
+    const [{ orders, truncated }, prev] = await Promise.all([fetchOrders(env, bounds.start, bounds.end, light), fetchOrders(env, bounds.prevStart, bounds.prevEnd, light)]);
     return { ...summariseSales(orders, prev.orders, bounds, { order: id => orderLink(env, id), product: id => productLink(env, id) }),
-      range, truncated: truncated || prev.truncated, ordersLink: `https://admin.shopify.com/store/${storeHandle(env)}/orders` };
+      range, light, limit: light ? 10000 : 2000, truncated: truncated || prev.truncated, ordersLink: `https://admin.shopify.com/store/${storeHandle(env)}/orders` };
+  }, force);
+}
+
+// ═══ where revenue comes from ═══
+// Each order's channel is read from the visit Shopify recorded before it (see shared/attribution.ts). Orders
+// Shopify has no visit for, or whose visit says nothing about its source, are counted as "Not attributed".
+const VISIT = 'source sourceType referrerUrl landingPage utmParameters { source medium campaign } marketingEvent { channel type }';
+export async function channelSales(env: Env, range: Range, from?: string, to?: string, force = false) {
+  if (!shopifyConfigured(env)) return notConnected('Shopify');
+  const b = rangeBounds(range, from, to);
+  return cached(env, `shopify:channels:${range}:${from || ''}:${to || ''}`, ['today', 'this_week', 'this_month', 'last_30_days'].includes(range) ? 300 : 900, async () => {
+    const hosts = [String(env.SHOPIFY_STORE_DOMAIN || '').toLowerCase()];
+    try { const d: any = await shopifyGql(env, '{ shop { primaryDomain { host } } }'); if (d?.shop?.primaryDomain?.host) hosts.push(String(d.shop.primaryDomain.host).toLowerCase().replace(/^www\./, '')); } catch { /* the store address is enough */ }
+    const q = `query($q: String!, $after: String) { orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes { id createdAt cancelledAt test sourceName currentTotalPriceSet { shopMoney { amount currencyCode } }
+        customerJourneySummary { ready firstVisit { ${VISIT} } lastVisit { ${VISIT} } } } } }`;
+    const rows: { total: number; attribution: ReturnType<typeof attributeOrder> }[] = [];
+    let after: string | null = null, pages = 0, truncated = false, currency = 'GBP';
+    try {
+      do {
+        const d: any = await shopifyGql(env, q, { q: `created_at:>='${b.start.toISOString()}' AND created_at:<'${b.end.toISOString()}'`, after });
+        for (const o of d.orders.nodes) {
+          if (o.test || o.cancelledAt) continue;
+          currency = o.currentTotalPriceSet.shopMoney.currencyCode || currency;
+          rows.push({ total: +o.currentTotalPriceSet.shopMoney.amount, attribution: attributeOrder({ sourceName: o.sourceName, journey: o.customerJourneySummary }, { storeHosts: hosts }) });
+        }
+        after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
+        if (++pages >= 80 && after) { truncated = true; break; }
+      } while (after);
+    } catch (e: any) {
+      // the sales figures don't depend on this: say what Shopify said, and leave the rest of the page alone
+      return { connected: true, available: false, message: /access|scope|permission|denied/i.test(e.message)
+        ? 'Shopify didn’t share customer visit data with Aṣani HQ. In Shopify, check the app has permission to read orders (read_orders), then refresh.'
+        : 'Shopify didn’t return visit data for these orders: ' + e.message };
+    }
+    return { connected: true, available: true, from: b.start.toISOString(), to: b.end.toISOString(), range, currency, truncated, ...channelBreakdown(rows) };
   }, force);
 }
 

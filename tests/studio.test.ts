@@ -181,7 +181,9 @@ describe('Content Studio pages', () => {
     const withGradient = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*gradient\([^{}]*\}/g)].map(m => m[1].trim());
     expect(withGradient.slice(0, 2)).toEqual(['.side', '.unscheduled']);
     const planner = /^(\.pln |\.pl-|\.pj-|\.next-meet|\.evp-|\.ws-day)/;
-    expect(withGradient.slice(2).filter(sel => !sel.split(',').every(x => planner.test(x.trim())))).toEqual([]);
+    // the Sales revenue panel is petal pink into white (its brief asks for it there and nowhere else on the page); hatching marks unattributed sales
+    const sales = /^(\.rev-hero|\.ch-sw\.hatch|\.ch-bar\.hatch)/;
+    expect(withGradient.slice(2).filter(sel => !sel.split(',').every(x => planner.test(x.trim()) || sales.test(x.trim())))).toEqual([]);
     expect(css).toMatch(/\.side \{[^}]*var\(--blush/);
     expect(readFileSync('src/ui.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
     expect(readFileSync('src/charts.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);

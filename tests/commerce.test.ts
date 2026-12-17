@@ -6,6 +6,8 @@ import { SUBPAGES, redirectFor } from '../src/nav';
 import type { Env } from '../functions/_lib/core';
 import { call, makeUser, startEnv } from './helpers';
 import { mockShopify, type MockOrder } from './shopify-mock';
+import { attributeOrder, channelBreakdown, classifyVisit } from '../shared/attribution';
+import { rangeBounds, bucketLabels } from '../functions/_lib/integrations';
 
 const DAY = 86400000;
 const order = (id: string, createdAt: string, total: number, lines: Order['lines'], extra: Partial<Order> = {}): Order => ({
@@ -106,14 +108,79 @@ describe('page rules', () => {
   });
 });
 
+describe('where revenue comes from: only what Shopify recorded about the visit', () => {
+  const v = (x: any) => classifyVisit(x, { storeHosts: ['asani.co.uk', 'asani-test.myshopify.com'] });
+  it('campaign tags first', () => {
+    expect(v({ utmParameters: { source: 'klaviyo', medium: 'email' } })).toMatchObject({ channel: 'email', source: 'Klaviyo', evidence: 'utm_medium=email' });
+    expect(v({ utmParameters: { source: 'klaviyo', medium: 'sms' } })).toMatchObject({ channel: 'email', source: 'Klaviyo' });
+    expect(v({ utmParameters: { source: 'facebook', medium: 'paid_social' } })).toMatchObject({ channel: 'paid', source: 'Facebook' });
+    expect(v({ utmParameters: { source: 'google', medium: 'cpc' } })).toMatchObject({ channel: 'paid', source: 'Google' });
+    expect(v({ utmParameters: { source: 'ig', medium: 'social' }, referrerUrl: 'https://l.instagram.com/' })).toMatchObject({ channel: 'social', source: 'Instagram' });
+    expect(v({ utmParameters: { source: 'instagram', medium: 'bio' } })).toMatchObject({ channel: 'social', source: 'Instagram' });
+    expect(v({ utmParameters: { source: 'google', medium: 'organic' } })).toMatchObject({ channel: 'search', source: 'Google' });
+    expect(v({ utmParameters: { source: 'vogue', medium: 'referral' } })).toMatchObject({ channel: 'other', source: 'Vogue' });
+    expect(v({ utmParameters: { source: 'instagram' } })).toMatchObject({ channel: 'social', source: 'Instagram', evidence: 'utm_source=instagram' });
+  });
+  it('ad click IDs mean paid; fbclid alone does not', () => {
+    expect(v({ landingPage: 'https://asani.co.uk/?gclid=abc', referrerUrl: 'https://www.google.com/' })).toMatchObject({ channel: 'paid', source: 'Google Ads' });
+    expect(v({ landingPage: 'https://asani.co.uk/?ttclid=1' })).toMatchObject({ channel: 'paid', source: 'TikTok Ads' });
+    expect(v({ landingPage: 'https://asani.co.uk/?fbclid=1', referrerUrl: 'https://m.facebook.com/' })).toMatchObject({ channel: 'social', source: 'Facebook' });
+  });
+  it('Shopify’s marketing activity and visit type, then the referring site', () => {
+    expect(v({ marketingEvent: { channel: 'SOCIAL', type: 'AD' } })).toMatchObject({ channel: 'paid' });
+    expect(v({ marketingEvent: { channel: 'EMAIL', type: 'NEWSLETTER' } })).toMatchObject({ channel: 'email' });
+    expect(v({ sourceType: 'ABANDONED_CART' })).toMatchObject({ channel: 'email' });
+    expect(v({ sourceType: 'SEO', referrerUrl: 'https://www.bing.com/' })).toMatchObject({ channel: 'search', source: 'Bing' });
+    expect(v({ referrerUrl: 'https://www.google.co.uk/' })).toMatchObject({ channel: 'search', source: 'Google' });
+    expect(v({ referrerUrl: 'https://www.tiktok.com/' })).toMatchObject({ channel: 'social', source: 'TikTok' });
+    expect(v({ referrerUrl: 'https://t.co/xyz' })).toMatchObject({ channel: 'social', source: 'X (Twitter)' });
+    expect(v({ referrerUrl: 'https://mail.google.com/' })).toMatchObject({ channel: 'email', source: 'Gmail' });
+    expect(v({ referrerUrl: 'https://www.vogue.co.uk/beauty' })).toMatchObject({ channel: 'other', source: 'vogue.co.uk' });
+  });
+  it('a visit with no referrer is direct; the store’s own pages are not a referrer', () => {
+    expect(v({ source: 'direct', sourceType: 'DIRECT' })).toMatchObject({ channel: 'direct' });
+    expect(v({ referrerUrl: null, landingPage: 'https://asani.co.uk/' })).toMatchObject({ channel: 'direct' });
+    expect(v({ referrerUrl: 'https://asani.co.uk/collections/all' })).toMatchObject({ channel: 'direct' });
+    expect(v(null)).toBeNull();
+  });
+  it('orders without evidence are not attributed, and say why', () => {
+    expect(attributeOrder({ sourceName: 'pos', journey: null })).toMatchObject({ channel: 'unattributed', why: 'In-person sale (POS)' });
+    expect(attributeOrder({ sourceName: 'shopify_draft_order' })).toMatchObject({ channel: 'unattributed', why: 'Draft order created in Shopify' });
+    expect(attributeOrder({ sourceName: 'web', journey: null })).toMatchObject({ channel: 'unattributed', why: 'Shopify has no visit data for this order' });
+    expect(attributeOrder({ sourceName: 'web', journey: { ready: false } })).toMatchObject({ channel: 'unattributed' });
+    expect(attributeOrder({ sourceName: 'web', journey: { ready: true, firstVisit: null, lastVisit: null } })).toMatchObject({ channel: 'unattributed' });
+    // the last visit wins over the first
+    expect(attributeOrder({ journey: { ready: true, firstVisit: { referrerUrl: 'https://www.google.com/' }, lastVisit: { utmParameters: { source: 'klaviyo', medium: 'email' } } } }).channel).toBe('email');
+  });
+  it('adds up per channel; shares are of all revenue, unattributed included', () => {
+    const b = channelBreakdown([
+      { total: 60, attribution: { channel: 'email', source: 'Klaviyo', evidence: '' } },
+      { total: 20, attribution: { channel: 'social', source: 'Instagram', evidence: '' } },
+      { total: 20, attribution: { channel: 'unattributed', source: 'x', evidence: 'x', why: 'Shopify has no visit data for this order' } as any },
+    ]);
+    expect(b).toMatchObject({ total: 100, orders: 3, attributed: 80, attributedShare: 0.8 });
+    expect(b.channels.map(c => c.key)).toEqual(['social', 'email', 'paid', 'search', 'direct', 'other']);
+    expect(b.channels.find(c => c.key === 'email')).toMatchObject({ revenue: 60, share: 0.6, orders: 1, sources: [{ name: 'Klaviyo', revenue: 60, orders: 1 }] });
+    expect(b.channels.find(c => c.key === 'paid')).toMatchObject({ revenue: 0, share: 0, orders: 0 });
+    expect(b.unattributed).toMatchObject({ revenue: 20, share: 0.2, sources: [{ name: 'Shopify has no visit data for this order' }] });
+  });
+  it('a three-year period is counted by year, against the three years before', () => {
+    const b = rangeBounds('last_3_years');
+    const y = new Date().getFullYear();
+    expect(bucketLabels(b.start, b.end, 'year')).toEqual([String(y - 2), String(y - 1), String(y)]);
+    expect(b.bucket).toBe('year');
+    expect(new Date(b.prevStart.getTime() + 864e5).getUTCFullYear()).toBe(y - 5);
+  });
+});
+
 describe('the Commerce API with Shopify connected', () => {
   let env: Env, dispose: () => Promise<void>, admin: { cookie: string }, outsider: { cookie: string };
   const now = Date.now();
   const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
   const state: { orders: MockOrder[]; products: any[] } = {
     orders: [
-      { id: 'gid://shopify/Order/1001', name: '#1001', createdAt: iso(3 * 60000), total: 48, customer: 'Ada Lovelace', lines: [{ title: 'Body butter', qty: 2, price: 24, productId: 'gid://shopify/Product/1', image: 'https://cdn.shopify.com/butter.jpg' }] },
-      { id: 'gid://shopify/Order/1000', name: '#1000', createdAt: iso(2 * 3600000), total: 22, customer: 'Bea', lines: [{ title: 'Body oil', qty: 1, price: 22, productId: 'gid://shopify/Product/2' }] },
+      { id: 'gid://shopify/Order/1001', name: '#1001', createdAt: iso(3 * 60000), total: 48, customer: 'Ada Lovelace', visit: { utmParameters: { source: 'klaviyo', medium: 'email' } }, lines: [{ title: 'Body butter', qty: 2, price: 24, productId: 'gid://shopify/Product/1', image: 'https://cdn.shopify.com/butter.jpg' }] },
+      { id: 'gid://shopify/Order/1000', name: '#1000', createdAt: iso(2 * 3600000), total: 22, customer: 'Bea', visit: { referrerUrl: 'https://l.instagram.com/' }, lines: [{ title: 'Body oil', qty: 1, price: 22, productId: 'gid://shopify/Product/2' }] },
       { id: 'gid://shopify/Order/999', name: '#999', createdAt: iso(3 * 3600000), total: 99, test: true, lines: [{ title: 'Test', qty: 1, price: 99 }] },
       { id: 'gid://shopify/Order/998', name: '#998', createdAt: iso(4 * 3600000), total: 15, cancelled: true, lines: [{ title: 'Body oil', qty: 1, price: 15 }] },
     ],
@@ -154,6 +221,35 @@ describe('the Commerce API with Shopify connected', () => {
     expect(body.ordersLink).toBe('https://admin.shopify.com/store/asani-test/orders');
     expect((await get('/commerce/sales?range=last_12_months&refresh=1')).body.views.month).toBeTruthy();
   });
+  it('revenue by channel: from each order’s visit, with unattributed sales kept apart', async () => {
+    const { status, body } = await get('/commerce/channels?range=last_30_days&refresh=1');
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ available: true, total: 100, orders: 3, attributed: 70 });   // no test or cancelled orders
+    const by = Object.fromEntries(body.channels.map((c: any) => [c.key, c]));
+    expect(by.email).toMatchObject({ revenue: 48, orders: 1, sources: [{ name: 'Klaviyo', revenue: 48, orders: 1 }] });
+    expect(by.social).toMatchObject({ revenue: 22, sources: [{ name: 'Instagram' }] });
+    expect(by.paid.revenue).toBe(0);
+    expect(body.unattributed).toMatchObject({ revenue: 30, orders: 1, share: 0.3 });     // #1002 came with no visit data
+    expect(body.unattributed.sources[0].name).toBe('Shopify has no visit data for this order');
+    expect(shop.calls.some(q => q.includes('customerJourneySummary'))).toBe(true);
+  });
+  it('if Shopify won’t share visits, the channels say so and sales carry on', async () => {
+    (state as any).journeyError = 'Access denied for customerJourneySummary field.';
+    const { body } = await get('/commerce/channels?range=last_90_days&refresh=1');
+    expect(body).toMatchObject({ connected: true, available: false });
+    expect(body.message).toContain('read_orders');
+    expect(body.channels).toBeUndefined();
+    expect((await get('/commerce/sales?range=last_90_days&refresh=1')).body.current.orders).toBe(3);
+    delete (state as any).journeyError;
+  });
+  it('three years by year, with totals only', async () => {
+    const { body } = await get('/commerce/sales?range=last_3_years&refresh=1');
+    expect(body).toMatchObject({ bucket: 'year', light: true, limit: 10000 });
+    expect(body.current).toMatchObject({ orders: 3, totalSales: 100, units: 4, grossSales: 100 });
+    expect(Object.keys(body.views)).toEqual(expect.arrayContaining(['month', 'year']));
+    expect(body.views.year.series.reduce((a: number, b: number) => a + b, 0)).toBe(100);
+    expect(shop.calls.some(q => q.includes('orders(first: 250'))).toBe(true);
+  });
   it('inventory: low stock flagged with the product picture', async () => {
     const { body } = await get('/commerce/inventory?refresh=1');
     expect(body.products[0]).toMatchObject({ title: 'Body butter', image: 'https://cdn.shopify.com/butter.jpg', state: 'reorder' });
@@ -162,11 +258,13 @@ describe('the Commerce API with Shopify connected', () => {
   it('needs Commerce access', async () => {
     expect((await get('/commerce/live', outsider)).status).toBe(403);
     expect((await get('/commerce/sales', outsider)).status).toBe(403);
+    expect((await get('/commerce/channels', outsider)).status).toBe(403);
   });
   it('without Shopify, says so instead of showing anything', async () => {
     await call(env, '/admin/integrations/shopify/keys', { method: 'DELETE', cookie: admin.cookie });
     await env.DB.prepare("DELETE FROM cache").run();
     expect((await get('/commerce/live')).body.connected).toBe(false);
     expect((await get('/commerce/sales')).body.connected).toBe(false);
+    expect((await get('/commerce/channels')).body.connected).toBe(false);
   });
 });

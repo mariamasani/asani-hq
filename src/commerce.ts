@@ -6,11 +6,27 @@ export type LiveOrder = { id: string; name: string; createdAt: string; total: nu
 
 export const SALES_RANGES = [
   { key: 'today', label: 'Today' }, { key: 'this_week', label: 'This week' }, { key: 'this_month', label: 'This month' }, { key: 'last_month', label: 'Last month' },
-  { key: 'last_30_days', label: 'Last 30 days' }, { key: 'last_90_days', label: 'Last 90 days' }, { key: 'last_12_months', label: 'Last 12 months' }, { key: 'custom', label: 'Custom' },
+  { key: 'last_30_days', label: 'Last 30 days' }, { key: 'last_90_days', label: 'Last 90 days' }, { key: 'last_12_months', label: 'Last 12 months' }, { key: 'last_3_years', label: 'Last 3 years' }, { key: 'custom', label: 'Custom' },
 ] as const;
 export type SalesRange = typeof SALES_RANGES[number]['key'];
 
-export const VIEW_LABEL: Record<string, string> = { hour: 'Hourly', day: 'Daily', week: 'Weekly', month: 'Monthly' };
+export const VIEW_LABEL: Record<string, string> = { hour: 'Hourly', day: 'Daily', week: 'Weekly', month: 'Monthly', year: 'Yearly' };
+// the revenue chart's views; a view the chosen period can't show switches to a period that suits it
+export const CHART_VIEWS = ['day', 'week', 'month', 'year'] as const;
+export const VIEW_RANGE: Record<string, SalesRange> = { hour: 'today', day: 'last_30_days', week: 'last_90_days', month: 'last_12_months', year: 'last_3_years' };
+// what the comparison is against, in words
+export function previousLabel(range: string) {
+  return ({ today: 'yesterday', yesterday: 'the day before', this_week: 'last week', last_week: 'the week before', this_month: 'the same days last month',
+    last_month: 'the month before', last_30_days: 'the 30 days before', last_90_days: 'the 90 days before', last_12_months: 'the 12 months before',
+    last_3_years: 'the 3 years before' } as Record<string, string>)[range] || 'the period before';
+}
+// one colour per channel, always the same (checked for colour-blind separation around the ring); unattributed is hatched grey
+export const CHANNEL_COLOUR: Record<string, string> = { social: '#D6578C', email: '#2F7FD8', paid: '#E5793F', search: '#6A4CE2', direct: '#00A383', other: '#1F5FA8', unattributed: '#C3C8D2' };
+// short money for chart axes: £1.2k, £15k
+export function moneyShort(n: number, symbol = '£') {
+  const a = Math.abs(n);
+  return a >= 1e6 ? `${symbol}${+(n / 1e6).toFixed(1)}m` : a >= 1e3 ? `${symbol}${+(n / 1e3).toFixed(a >= 1e4 ? 0 : 1)}k` : `${symbol}${Math.round(n)}`;
+}
 // the chart view to show: the one asked for if the period has it, else the period's own
 export const pickView = (views: Record<string, unknown> | undefined, want: string, fallback: string) => (views && views[want] ? want : views && views[fallback] ? fallback : Object.keys(views || {})[0] || fallback);
 

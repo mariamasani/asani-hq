@@ -949,9 +949,9 @@ describe('Commerce with Shopify connected', () => {
   const P = (n: number) => `gid://shopify/Product/${n}`;
   const state = {
     orders: [
-      { id: 'gid://shopify/Order/2003', name: '#2003', createdAt: ago(4), total: 58, customer: 'Ada Lovelace', lines: [{ title: 'Whipped body butter', qty: 2, price: 24, productId: P(1) }, { title: 'Glow body oil', qty: 1, price: 10, productId: P(2) }] },
-      { id: 'gid://shopify/Order/2002', name: '#2002', createdAt: ago(90), total: 32, customer: 'Bea Jones', discounts: 4, lines: [{ title: 'Glow body oil', qty: 2, price: 18, productId: P(2) }] },
-      { id: 'gid://shopify/Order/2001', name: '#2001', createdAt: ago(60 * 26), total: 24, customer: 'Cleo', refunds: 24, financial: 'REFUNDED', fulfilment: 'FULFILLED', lines: [{ title: 'Whipped body butter', qty: 1, price: 24, productId: P(1) }] },
+      { id: 'gid://shopify/Order/2003', name: '#2003', createdAt: ago(4), total: 58, customer: 'Ada Lovelace', visit: { utmParameters: { source: 'klaviyo', medium: 'email' } }, lines: [{ title: 'Whipped body butter', qty: 2, price: 24, productId: P(1) }, { title: 'Glow body oil', qty: 1, price: 10, productId: P(2) }] },
+      { id: 'gid://shopify/Order/2002', name: '#2002', createdAt: ago(90), total: 32, customer: 'Bea Jones', discounts: 4, visit: { referrerUrl: 'https://l.instagram.com/' }, lines: [{ title: 'Glow body oil', qty: 2, price: 18, productId: P(2) }] },
+      { id: 'gid://shopify/Order/2001', name: '#2001', createdAt: ago(60 * 26), total: 24, customer: 'Cleo', refunds: 24, visit: { referrerUrl: 'https://www.google.com/' }, financial: 'REFUNDED', fulfilment: 'FULFILLED', lines: [{ title: 'Whipped body butter', qty: 1, price: 24, productId: P(1) }] },
       { id: 'gid://shopify/Order/2000', name: '#2000', createdAt: ago(60 * 24 * 9), total: 40, customer: 'Dee', lines: [{ title: 'Body mist', qty: 2, price: 20, productId: P(3) }] },
     ] as any[],
     products: [
@@ -972,53 +972,116 @@ describe('Commerce with Shopify connected', () => {
     await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
   });
 
-  it('Sales: four headline figures, the chart, live orders, the breakdown and recent orders', async () => {
-    await visit('/commerce/sales', '.com-kpi[data-metric="total"]');
-    await page.selectOption('select[aria-label="Date range"]', 'last_30_days');
-    await page.waitForSelector('.com-kpi[data-metric="orders"] .count-up[data-value="4"]');
-    expect(await page.$$eval('.com-kpi .pm-label', l => l.map(x => x.textContent))).toEqual(['Total revenue', 'Net revenue', 'Orders', 'Average order value']);
-    await expect.poll(() => page.textContent('.com-kpi[data-metric="total"] .pm-value')).toBe('£154');
-    // the chart, with daily, weekly and monthly views
-    expect(await page.$$eval('.com-chart .seg button', b => b.map(x => x.textContent))).toEqual(expect.arrayContaining(['Daily', 'Weekly']));
-    await page.click('.com-chart .seg button:has-text("Weekly")');
-    await page.waitForSelector('.com-chart .trend-line');
-    await page.click('.com-chart .seg button:has-text("Daily")');
-    // live orders, newest first, each opening in Shopify
-    await page.waitForSelector('.live-list li');
+  it('Sales: one big revenue picture with its comparison, views, live orders below, and the breakdowns', async () => {
+    await visit('/commerce/sales', '.rev-hero');
+    await page.selectOption('.rev-hero select[aria-label="Date range"]', 'last_30_days');
+    await page.waitForSelector('.rev-stat[data-metric="orders"] .count-up[data-value="4"]');
+    // the total, big, with the comparison against the period before
+    await expect.poll(() => page.textContent('.rev-figure[data-metric="total"] .count-up')).toBe('£154.00');
+    expect(await page.textContent('.rev-eyebrow')).toContain('Last 30 days');
+    expect(await page.textContent('.rev-compare')).toMatch(/the 30 days before/);
+    expect(await page.$$eval('.rev-stat .pm-label', l => l.map(x => x.textContent))).toEqual(['Net revenue', 'Orders', 'Average order']);
+    // the pink gradient lives on this panel
+    expect(await page.$eval('.rev-hero', el => getComputedStyle(el).backgroundImage)).toMatch(/linear-gradient/);
+    expect(await page.$eval('.ch-card', el => getComputedStyle(el).backgroundImage)).toBe('none');
+    // the smooth line draws in; daily, weekly, monthly and yearly views
+    await page.waitForSelector('.rev-chart .rev-line');
+    expect(await page.getAttribute('.rev-chart .rev-line', 'd')).toMatch(/C/);
+    expect(await page.$$eval('.rev-views button', b => b.map(x => x.textContent))).toEqual(['Daily', 'Weekly', 'Monthly', 'Yearly']);
+    await page.click('.rev-views button:has-text("Weekly")');
+    await page.waitForSelector('.rev-views button.on:has-text("Weekly")');
+    // hovering shows the day's revenue and orders
+    const box = (await page.locator('.rev-chart svg').boundingBox())!;
+    await page.mouse.move(box.x + box.width - 25, box.y + box.height / 2);
+    await page.waitForSelector('.rev-tip');
+    expect(await page.textContent('.rev-tip')).toMatch(/£[\d,.]+.*order/);
+    // Yearly needs a longer period: choosing it switches to the last three years, counted by year
+    await page.click('.rev-views button:has-text("Yearly")');
+    await page.waitForSelector('.rev-views button.on:has-text("Yearly")');
+    expect(await page.inputValue('.rev-hero select[aria-label="Date range"]')).toBe('last_3_years');
+    const y = new Date().getFullYear();
+    await page.waitForSelector(`.rev-axis:text-is("${y - 2}")`);
+    await page.click('.rev-views button:has-text("Daily")');
+    await page.waitForSelector('.rev-views button.on:has-text("Daily")');
+    expect(await page.inputValue('.rev-hero select[aria-label="Date range"]')).toBe('last_30_days');
+    // live orders: a slim row under the chart, newest first, each opening in Shopify
+    await page.waitForSelector('.com-live .live-list li');
     expect(await page.$$eval('.live-list li', l => l.map(x => x.getAttribute('data-id')))).toEqual(state.orders.map(o => o.id));
     expect(await page.getAttribute('.live-list li a', 'href')).toBe('https://admin.shopify.com/store/asani-test/orders/2003');
     expect(await page.textContent('.live-badge')).toContain('Live');
-    // orders already there when the page opens are not news: nothing pulses or slides in
+    const hero = (await page.locator('.rev-hero').boundingBox())!, feed = (await page.locator('.com-live').boundingBox())!;
+    expect(feed.y).toBeGreaterThan(hero.y + hero.height - 1);     // beneath the chart
+    expect(feed.height).toBeLessThan(hero.height / 2);              // and smaller
+    // orders already there when the page opens are not news
     expect(await page.locator('.live-list li.arrive').count()).toBe(0);
     expect(await page.locator('.com-kpi.bump').count()).toBe(0);
-    // gross to net
+    // where the revenue comes from: evidence only, unattributed kept apart
+    await page.waitForSelector('.ch-row[data-key="email"]');
+    expect(await page.$$eval('.ch-row:not(.head) .ch-name b', b => b.map(x => x.textContent))).toEqual(['Organic social', 'Email & SMS', 'Paid advertising', 'Organic search', 'Direct', 'Other & referral', 'Not attributed']);
+    expect(await page.textContent('.ch-row[data-key="email"] .r.num')).toBe('£58.00');
+    expect(await page.textContent('.ch-row[data-key="email"] .ch-src')).toBe('Klaviyo');
+    expect(await page.textContent('.ch-row[data-key="social"] .ch-src')).toBe('Instagram');
+    expect(await page.textContent('.ch-row[data-key="search"] .ch-share .num')).toBe(`${Math.round(24 / 154 * 100)}%`);
+    expect(await page.textContent('.ch-row[data-key="paid"] .ch-src')).toBe('No sales');
+    expect(await page.textContent('.ch-row[data-key="unattributed"]')).toContain('Shopify has no visit data');
+    expect(await page.textContent('.donut-mid')).toContain('attributed');
+    expect(await page.locator('.donut-seg').count()).toBe(4);   // social, email, search and unattributed
+    // hovering a row picks out its slice
+    await page.hover('.ch-row[data-key="email"]');
+    expect(await page.locator('.donut-seg.on[data-key="email"]').count()).toBe(1);
+    // its own date range
+    await page.selectOption('select[aria-label="Channel date range"]', 'last_month');
+    await page.waitForSelector('.ch-card .com-empty, .ch-row[data-key="email"]');
+    await page.selectOption('select[aria-label="Channel date range"]', 'same');
+    await page.waitForSelector('.ch-row[data-key="email"]');
+    // gross to net, and recent orders
     expect(await page.$$eval('.brk-row .brk-label', l => l.map(x => x.textContent))).toEqual(['Gross sales', 'Discounts', 'Refunds', 'Net sales']);
     expect(await page.textContent('.brk-row[data-key="refunds"] .brk-val')).toBe('−£24.00');
-    // recent orders, managed in Shopify
     expect(await page.locator('.rec-list li').count()).toBe(4);
     expect(await page.getAttribute('.com-recent a:has-text("Manage orders in Shopify")', 'href')).toBe('https://admin.shopify.com/store/asani-test/orders');
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(1700);   // let the line draw in for the picture
     await page.screenshot({ path: `${shots}/commerce-sales.png`, fullPage: true });
+    await page.locator('.rev-hero').screenshot({ path: `${shots}/commerce-sales-hero.png` });
 
-    // a new order comes in: it slides into the feed and the figures roll up to Shopify's new totals
-    state.orders.unshift({ id: 'gid://shopify/Order/2004', name: '#2004', createdAt: new Date().toISOString(), total: 46, customer: 'Eve Adams', lines: [{ title: 'Whipped body butter', qty: 1, price: 46, productId: P(1) }] });
+    // a new order comes in: it slides into the feed, the total rolls up with a little +£ note, and the channels update
+    state.orders.unshift({ id: 'gid://shopify/Order/2004', name: '#2004', createdAt: new Date().toISOString(), total: 46, customer: 'Eve Adams',
+      visit: { utmParameters: { source: 'facebook', medium: 'paid_social' } }, lines: [{ title: 'Whipped body butter', qty: 1, price: 46, productId: P(1) }] });
     await env.DB.prepare("DELETE FROM cache WHERE key = 'shopify:latest'").run();
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await page.waitForSelector('.live-list li.arrive[data-id="gid://shopify/Order/2004"]');
     expect(await page.$$eval('.live-list li', l => l[0].getAttribute('data-id'))).toBe('gid://shopify/Order/2004');
-    await page.waitForSelector('.com-kpi[data-metric="orders"] .count-up[data-value="5"]');
+    await page.waitForSelector('.rev-gain:has-text("+£46.00")');
+    await page.waitForTimeout(1000);
+    await page.locator('.rev-hero').screenshot({ path: `${shots}/commerce-sales-newsale.png` });
+    await page.waitForSelector('.rev-stat[data-metric="orders"] .count-up[data-value="5"]');
     expect(await page.$('.com-kpi.bump')).not.toBeNull();
-    await expect.poll(() => page.textContent('.com-kpi[data-metric="total"] .pm-value')).toBe('£200');
+    await expect.poll(() => page.textContent('.rev-figure[data-metric="total"] .count-up')).toBe('£200.00');
+    await page.waitForSelector('.ch-row[data-key="paid"]:has-text("£46.00")');
+    expect(await page.textContent('.ch-row[data-key="paid"] .ch-src')).toBe('Facebook');
     expect(errors).toEqual([]);
   });
   it('Sales: a period with no orders has calm empty states', async () => {
-    await visit('/commerce/sales', '.com-kpi');
-    await page.selectOption('select[aria-label="Date range"]', 'last_month');
-    await page.waitForSelector('.com-chart .com-empty');
+    await visit('/commerce/sales', '.rev-hero');
+    await page.selectOption('.rev-hero select[aria-label="Date range"]', 'last_month');
+    await page.waitForSelector('.rev-hero .com-empty, .rev-chart');
     if (!state.orders.some(o => new Date(o.createdAt) < new Date(new Date().getFullYear(), new Date().getMonth(), 1))) {
-      expect(await page.textContent('.com-chart .com-empty')).toContain('No sales in this period yet');
+      expect(await page.textContent('.rev-hero .com-empty')).toContain('No sales in this period yet');
       expect(await page.textContent('.com-recent')).toContain('No orders in this period');
+      await page.waitForSelector('.ch-card .com-empty:has-text("No sales in this period")');
     }
-    await page.selectOption('select[aria-label="Date range"]', 'last_30_days');
+    await page.selectOption('.rev-hero select[aria-label="Date range"]', 'last_30_days');
+    expect(errors).toEqual([]);
+  });
+  it('Sales: if Shopify won’t share visit data, the channels say why and the rest still works', async () => {
+    (state as any).journeyError = 'Access denied for customerJourneySummary field.';
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:channels:%'").run();
+    await visit('/commerce/sales', '.rev-hero');
+    await page.waitForSelector('.ch-card .com-empty:has-text("Channel data isn’t available")');
+    expect(await page.textContent('.ch-card')).toContain('read_orders');
+    expect(await page.locator('.rev-chart .rev-line').count()).toBe(1);
+    delete (state as any).journeyError;
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:channels:%'").run();
     expect(errors).toEqual([]);
   });
   it('Product Performance: bestsellers with pictures, revenue by product, comparison and every product', async () => {

@@ -4,9 +4,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSub } from '../nav';
 import { ago, api, fmtDate, int, money, useApi, useStored } from '../lib';
 import { CountUp, I, NotConnected, PageHead, Seg } from '../ui';
-import { MultiLine, Sparkline, TrendChart } from '../charts';
+import { MultiLine, Sparkline } from '../charts';
+import { Donut, RevenueChart, type Slice } from '../revenue';
 import { change } from '../studio';
-import { SALES_RANGES, VIEW_LABEL, breakdown, cover, mergeLive, pickView, rangeIsLive, statusWord, stockRows, type LiveOrder, type SalesRange } from '../commerce';
+import { CHANNEL_COLOUR, CHART_VIEWS, SALES_RANGES, VIEW_LABEL, VIEW_RANGE, breakdown, moneyShort, previousLabel, cover, mergeLive, pickView, rangeIsLive, statusWord, stockRows, type LiveOrder, type SalesRange } from '../commerce';
 
 const BLUE = '#1E8AB0', ROSE = '#C2507A', VIOLET = '#7A5CC8';
 const COMPARE = [BLUE, ROSE, VIOLET];
@@ -26,17 +27,20 @@ export default function Commerce() {
 }
 
 // ── shared pieces
-function useSales() {
-  const [range, setRange] = useStored<SalesRange>('asani.commerce.range', 'this_month');
+// long: whether the three-year range is on offer (Product Performance breaks sales down by product, so it stops at 12 months)
+function useSales(long = true) {
+  const [stored, setRange] = useStored<SalesRange>('asani.commerce.range', 'this_month');
+  const ranges = SALES_RANGES.filter(r => long || r.key !== 'last_3_years');
+  const range = ranges.some(r => r.key === stored) ? stored : 'last_12_months';
   const [from, setFrom] = useState(''), [to, setTo] = useState('');
   const ready = range !== 'custom' || (!!from && !!to && from <= to);
   const s = useApi<any>(ready ? `/commerce/sales?range=${range}${range === 'custom' ? `&from=${from}&to=${to}` : ''}` : null, [range, from, to]);
   const picker = <div className="com-range">
-    <select className="select input" value={range} onChange={e => setRange(e.target.value as SalesRange)} aria-label="Date range">{SALES_RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}</select>
+    <select className="select input" value={range} onChange={e => setRange(e.target.value as SalesRange)} aria-label="Date range">{ranges.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}</select>
     {range === 'custom' && <><input className="input" type="date" aria-label="From" value={from} onChange={e => setFrom(e.target.value)} /><span className="muted small">to</span>
       <input className="input" type="date" aria-label="To" value={to} onChange={e => setTo(e.target.value)} /></>}
   </div>;
-  return { s, range, to, picker, ready };
+  return { s, range, setRange, from, to, picker, ready };
 }
 
 const ok = (s: any) => s.data && s.data.connected !== false && !s.data.error;
@@ -66,7 +70,7 @@ function Change({ now, before, label = 'vs previous' }: { now: number | null | u
 }
 
 // ── live orders: asks Shopify every 30 seconds while the page is open and showing
-function useLive(onNew: (ids: string[]) => void) {
+function useLive(onNew: (ids: string[], orders: LiveOrder[]) => void) {
   const [state, setState] = useState<{ orders: LiveOrder[] | null; connected: boolean; error: string | null; checkedAt: string | null; ordersLink: string | null }>({ orders: null, connected: true, error: null, checkedAt: null, ordersLink: null });
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [pulse, setPulse] = useState(0);
@@ -82,7 +86,7 @@ function useLive(onNew: (ids: string[]) => void) {
         // merged here, not inside a state updater: the first answer is what was already there, never news
         const { list, fresh: f } = mergeLive(seen.current, r.orders || []);
         seen.current = list;
-        if (!first && f.length) { setFresh(new Set(f)); setPulse(p => p + 1); cb.current(f); }
+        if (!first && f.length) { setFresh(new Set(f)); setPulse(p => p + 1); cb.current(f, list); }
         first = false;
         setState({ orders: list, connected: true, error: null, checkedAt: r.checkedAt || new Date().toISOString(), ordersLink: r.ordersLink || null });
       } catch (e: any) { if (alive) setState(s => ({ ...s, error: e.message, orders: s.orders || [] })); }
@@ -98,83 +102,106 @@ function useLive(onNew: (ids: string[]) => void) {
 }
 
 // ═════════════════════════════ Sales ═════════════════════════════
+// One big revenue picture on petal pink, the live feed under it, then where the revenue came from. The rest stays white.
 function Sales() {
-  const { s, range, to, picker, ready } = useSales();
+  const { s, range, setRange, from, to, picker, ready } = useSales();
   const [view, setView] = useStored<string>('asani.commerce.view', 'day');
-  const [bump, setBump] = useState(false);
-  useEffect(() => { if (!bump) return; const t = setTimeout(() => setBump(false), 1800); return () => clearTimeout(t); }, [bump]);
-  const live = useLive(() => {
-    // a new order: Shopify's figures for this period are fetched again, and the counters roll up to them
-    if (rangeIsLive(range, to)) { s.reload('&refresh=1'); setBump(true); }
+  const [bump, setBump] = useState(0);
+  const [gain, setGain] = useState<number | null>(null);
+  const [flash, setFlash] = useState(false);
+  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(false), 1800); return () => clearTimeout(t); }, [flash]);
+  useEffect(() => { if (gain == null) return; const t = setTimeout(() => setGain(null), 4200); return () => clearTimeout(t); }, [gain]);
+  const [chVersion, setChVersion] = useState(0);
+  const live = useLive((ids, orders) => {
+    // a new order: Shopify's figures for this period are fetched again, and the totals roll up to them
+    if (rangeIsLive(range, to)) {
+      s.reload('&refresh=1'); setBump(b => b + 1); setFlash(true); setChVersion(v => v + 1);
+      setGain(orders.filter(o => ids.includes(o.id)).reduce((a, o) => a + o.total, 0));
+    }
   });
   const d = s.data, c = d?.current, p = d?.prior;
   const v = pickView(d?.views, view, d?.bucket || 'day');
   const chart = d?.views?.[v];
   const hasSales = !!c && c.orders > 0;
-  return <div className="stack" style={{ gap: 16 }}>
-    <div className="com-bar">{picker}<span className="spacer" />
-      <LiveBadge live={live} />
-      {ok(s) && <button className="btn ghost sm" onClick={() => s.reload('&refresh=1')} disabled={s.loading}>{I.refresh} {s.loading ? 'Refreshing…' : 'Refresh'}</button>}
-    </div>
-    {!ready ? <p className="small muted">Pick a start and end date.</p> : <Gate s={s}>{ok(s) && <>
-      {d.truncated && <div className="notice small">Showing the most recent 2,000 orders in this period.</div>}
-      <div className="primary-grid com-kpis">
-        <Kpi k="total" label="Total revenue" tint="var(--powder-50)" accent={BLUE} value={c.totalSales} fmt={n => money(n)} before={p.totalSales} sub="Including shipping and tax" bump={bump} />
-        <Kpi k="net" label="Net revenue" tint="var(--blush-50)" accent={ROSE} value={c.netSales} fmt={n => money(n)} before={p.netSales} sub="After discounts and refunds" bump={bump} />
-        <Kpi k="orders" label="Orders" tint="var(--sage-50, #F3F8F4)" accent="#4E9A5B" value={c.orders} fmt={int} before={p.orders} sub={`${int(c.units)} units`} bump={bump} />
-        <Kpi k="aov" label="Average order value" tint="var(--butter-50, #FFF9EA)" accent={VIOLET} value={c.aov} fmt={n => money(n, 2)} before={p.orders ? p.aov : null} />
+  const choose = (k: string) => {
+    setView(k);
+    if (d?.views && !d.views[k]) setRange(VIEW_RANGE[k]);   // a view this period can't show picks a period that suits it
+  };
+  const views = [...(d?.views?.hour ? ['hour'] : []), ...CHART_VIEWS];
+  return <div className="stack" style={{ gap: 18 }}>
+    <section className={'rev-hero' + (flash ? ' bumped' : '')} aria-label="Revenue">
+      <div className="rev-head">
+        <div className="rev-total">
+          <span className="rev-eyebrow">Total revenue <span className="rev-sep">·</span> <span className="rev-range-name">{SALES_RANGES.find(r => r.key === range)?.label}</span></span>
+          <div className="rev-figure" data-metric="total">{c ? <CountUp value={c.totalSales} format={n => money(n, 2)} ms={1100} /> : <span className="rev-placeholder" />}
+            {gain != null && gain > 0 && <span className="rev-gain" key={bump}>+{money(gain, 2)}</span>}</div>
+          {c && <div className="rev-compare">{p.totalSales ? <><Change now={c.totalSales} before={p.totalSales} label="" />
+            <span className="small soft">vs {previousLabel(range)} · <b className="num">{money(p.totalSales, 2)}</b></span></>
+            : <span className="small soft">No sales in {previousLabel(range)} to compare with</span>}</div>}
+        </div>
+        <div className="rev-controls">
+          <div className="row nowrap" style={{ gap: 8, justifyContent: 'flex-end' }}><LiveBadge live={live} />
+            {ok(s) && <button className="btn ghost sm rev-refresh" onClick={() => { s.reload('&refresh=1'); setChVersion(x => x + 1); }} disabled={s.loading} aria-label="Refresh">{I.refresh} {s.loading ? 'Refreshing…' : 'Refresh'}</button>}</div>
+          {picker}
+        </div>
       </div>
+      {!ready ? <p className="small muted">Pick a start and end date.</p> : <Gate s={s}>{ok(s) && <>
+        <div className="rev-stats">
+          <RevStat k="net" label="Net revenue" value={c.netSales} fmt={n => money(n)} before={p.netSales} sub="After discounts and refunds" bump={bump} flash={flash} />
+          <RevStat k="orders" label="Orders" value={c.orders} fmt={int} before={p.orders} sub={`${int(c.units)} units`} bump={bump} flash={flash} />
+          <RevStat k="aov" label="Average order" value={c.aov} fmt={n => money(n, 2)} before={p.orders ? p.aov : null} />
+          <span className="spacer" />
+          <div className="seg rev-views" role="tablist" aria-label="Chart view">{views.map(k => <button key={k} role="tab" aria-selected={v === k} className={v === k ? 'on' : ''} onClick={() => choose(k)}>{VIEW_LABEL[k]}</button>)}</div>
+        </div>
+        {d.truncated && <div className="notice small">Showing the most recent {int(d.limit || 2000)} orders in this period.</div>}
+        {!hasSales ? <EmptyState icon={CHART} title="No sales in this period yet">{rangeIsLive(range, to) ? 'The line fills in as orders come in.' : 'Try a longer or more recent period.'}</EmptyState>
+          : chart ? <>
+            <RevenueChart labels={chart.labels} series={chart.series} previous={chart.previous} orders={chart.orders} pulse={bump}
+              fmt={n => money(n, 2)} fmtAxis={n => moneyShort(n, money(0).replace(/[\d.,\s]/g, '') || '£')} compareLabel={cap(previousLabel(range))} />
+            <div className="rev-legend tiny"><span><i className="solid" />This period</span><span><i className="dash" />{cap(previousLabel(range))}</span></div>
+          </> : <EmptyState icon={CHART} title="Not enough of this period for a chart">Choose a longer period to see revenue over time.</EmptyState>}
+      </>}</Gate>}
+    </section>
 
-      <div className="com-grid">
-        <section className="card com-chart">
-          <div className="card-head"><h2>Sales over time</h2><span className="spacer" />
-            {Object.keys(d.views || {}).length > 1 && <Seg value={v} onChange={setView} items={Object.keys(d.views).map(k => ({ key: k, label: VIEW_LABEL[k] || k }))} />}</div>
-          {!hasSales ? <EmptyState icon={CHART} title="No sales in this period yet">{rangeIsLive(range, to) ? 'The chart fills in as orders come in.' : 'Try a longer or more recent period.'}</EmptyState>
-            : chart ? <>
-              <div className="com-legend small muted"><span><i style={{ background: BLUE }} />This period</span><span><i className="dash" />Previous period</span></div>
-              <TrendChart label="Sales over time" points={chart.labels.map((l: string, i: number) => ({ label: l, value: chart.series[i] }))}
-                compare={chart.labels.map((l: string, i: number) => ({ label: l, value: chart.previous[i] }))} colour={BLUE} fill="#97C2CC" fmt={n => money(n)} height={250} />
-            </> : <EmptyState icon={CHART} title="Not enough of this period for a chart">Choose a longer period to see sales over time.</EmptyState>}
-        </section>
-        <LiveFeed live={live} />
-      </div>
+    <LiveFeed live={live} ordersLink={d?.ordersLink} />
 
-      <div className="com-grid">
-        <section className="card com-break">
-          <div className="card-head"><h2>Revenue breakdown</h2><span className="tiny muted">Gross sales to net</span></div>
-          {!hasSales ? <EmptyState icon={BAG} title="Nothing to break down yet">Gross sales, discounts, refunds and net sales show once there are orders in this period.</EmptyState> : <>
-            <div className="brk">{breakdown(c).map(r => <div key={r.key} className={'brk-row ' + r.kind} data-key={r.key}>
-              <span className="brk-label">{r.label}</span>
-              <span className="brk-track"><span className="brk-bar" style={{ ['--w' as any]: Math.max(r.value ? 0.015 : 0, r.width) }} /></span>
-              <b className="num brk-val">{r.kind === 'minus' && r.value ? '−' : ''}{money(Math.abs(r.value), 2)}</b>
-            </div>)}</div>
-            <p className="tiny muted" style={{ margin: '10px 0 0' }}>Net sales are gross sales less discounts and refunds; total revenue also includes shipping and tax. Previous period: {money(p.netSales, 2)} net.</p>
-          </>}
-        </section>
-        <section className="card com-recent">
-          <div className="card-head"><h2>Recent orders</h2><span className="spacer" />
-            {d.ordersLink && <a className="btn ghost sm" href={d.ordersLink} target="_blank" rel="noreferrer">Manage orders in Shopify {I.ext}</a>}</div>
-          {!d.orders.length ? <EmptyState icon={BAG} title="No orders in this period">They’ll appear here, newest first.</EmptyState>
-            : <ul className="rec-list">{d.orders.slice(0, 5).map((o: any) => <li key={o.id}>
-              <a href={o.link} target="_blank" rel="noreferrer" className="rec-row" title="Open in Shopify">
-                <Thumb src={o.image} name={o.firstItem || o.customer} size={34} />
-                <span className="rec-main"><b>{o.name}</b><span className="tiny muted">{o.customer} · {fmtDate(o.createdAt, true)}</span></span>
-                <span className="rec-tags"><span className={'badge ' + (o.financial === 'PAID' ? 'good' : '')}>{statusWord(o.financial)}</span>
-                  <span className={'badge ' + (o.fulfilment === 'FULFILLED' ? 'good' : o.fulfilment === 'UNFULFILLED' ? 'gold' : '')}>{statusWord(o.fulfilment)}</span></span>
-                <b className="num">{money(o.total, 2)}</b>
-              </a></li>)}</ul>}
-        </section>
-      </div>
-    </>}</Gate>}
+    {ready && <Channels pageRange={range} pageFrom={from} pageTo={to} version={chVersion} />}
+
+    {ready && ok(s) && <div className="com-grid">
+      <section className="card com-break">
+        <div className="card-head"><h2>Gross to net</h2><span className="tiny muted">{SALES_RANGES.find(r => r.key === range)?.label}</span></div>
+        {!hasSales ? <EmptyState icon={BAG} title="Nothing to break down yet">Gross sales, discounts, refunds and net sales show once there are orders in this period.</EmptyState> : <>
+          <div className="brk">{breakdown(c).map(r => <div key={r.key} className={'brk-row ' + r.kind} data-key={r.key}>
+            <span className="brk-label">{r.label}</span>
+            <span className="brk-track"><span className="brk-bar" style={{ ['--w' as any]: Math.max(r.value ? 0.015 : 0, r.width) }} /></span>
+            <b className="num brk-val">{r.kind === 'minus' && r.value ? '−' : ''}{money(Math.abs(r.value), 2)}</b>
+          </div>)}</div>
+          <p className="tiny muted" style={{ margin: '10px 0 0' }}>Net sales are gross sales less discounts and refunds; total revenue also includes shipping and tax. {cap(previousLabel(range))}: {money(p.netSales, 2)} net.</p>
+        </>}
+      </section>
+      <section className="card com-recent">
+        <div className="card-head"><h2>Recent orders</h2><span className="spacer" />
+          {d.ordersLink && <a className="btn ghost sm" href={d.ordersLink} target="_blank" rel="noreferrer">Manage orders in Shopify {I.ext}</a>}</div>
+        {!d.orders.length ? <EmptyState icon={BAG} title="No orders in this period">They’ll appear here, newest first.</EmptyState>
+          : <ul className="rec-list">{d.orders.slice(0, 5).map((o: any) => <li key={o.id}>
+            <a href={o.link} target="_blank" rel="noreferrer" className="rec-row" title="Open in Shopify">
+              <Thumb src={o.image} name={o.firstItem || o.customer} size={34} />
+              <span className="rec-main"><b>{o.name}</b><span className="tiny muted">{o.customer} · {fmtDate(o.createdAt, true)}</span></span>
+              <span className="rec-tags"><span className={'badge ' + (o.financial === 'PAID' ? 'good' : '')}>{statusWord(o.financial)}</span>
+                <span className={'badge ' + (o.fulfilment === 'FULFILLED' ? 'good' : o.fulfilment === 'UNFULFILLED' ? 'gold' : '')}>{statusWord(o.fulfilment)}</span></span>
+              <b className="num">{money(o.total, 2)}</b>
+            </a></li>)}</ul>}
+      </section>
+    </div>}
   </div>;
 }
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
-function Kpi({ k, label, tint, accent, value, fmt, before, sub, bump }: { k: string; label: string; tint: string; accent: string; value: number; fmt: (n: number) => string; before: number | null; sub?: string; bump?: boolean }) {
-  return <div className={'pmetric com-kpi' + (bump ? ' bump' : '')} data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
-    <div className="pm-label"><span className="pm-dot" />{label}</div>
-    <div className="pm-value"><CountUp value={value} format={fmt} /></div>
-    {sub && <div className="tiny muted">{sub}</div>}
-    <div className="pm-foot"><Change now={value} before={before} /></div>
+function RevStat({ k, label, value, fmt, before, sub, bump, flash }: { k: string; label: string; value: number; fmt: (n: number) => string; before: number | null; sub?: string; bump?: number; flash?: boolean }) {
+  return <div className={'rev-stat com-kpi' + (flash ? ' bump' : '')} data-metric={k}>
+    <span className="pm-label">{label}</span>
+    <b className="pm-value num"><CountUp value={value} format={fmt} /></b>
+    <span className="rev-stat-foot">{before ? <Change now={value} before={before} label="" /> : null}{sub && <span className="tiny muted">{sub}</span>}</span>
   </div>;
 }
 
@@ -184,27 +211,88 @@ function LiveBadge({ live }: { live: ReturnType<typeof useLive> }) {
     <span className="live-dot" key={live.pulse} />{live.error ? 'Live updates paused' : 'Live'}</span>;
 }
 
-function LiveFeed({ live }: { live: ReturnType<typeof useLive> }) {
+// the live feed: a slim row of the newest orders under the chart; a new one slides in at the front
+function LiveFeed({ live, ordersLink }: { live: ReturnType<typeof useLive>; ordersLink?: string | null }) {
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30000); return () => clearInterval(t); }, []);   // keeps "2m ago" current
+  const link = ordersLink || live.ordersLink;
   return <section className="card com-live" aria-live="polite">
-    <div className="card-head"><h2>Live orders</h2><span className="spacer" /><span className={'live-dot sm' + (live.error ? ' off' : '')} key={live.pulse} aria-hidden="true" /></div>
+    <div className="card-head"><h2>Live orders</h2><span className={'live-dot sm' + (live.error ? ' off' : '')} key={live.pulse} aria-hidden="true" />
+      <span className="tiny muted live-note">Checked every 30 seconds{live.checkedAt ? ` · last ${new Date(live.checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}</span>
+      <span className="spacer" />{link && <a className="btn ghost sm" href={link} target="_blank" rel="noreferrer">Manage in Shopify {I.ext}</a>}</div>
     {live.orders == null ? <p className="small muted">Checking Shopify…</p>
-      : live.error && !live.orders.length ? <EmptyState icon={BAG} title="Couldn’t reach Shopify just now">{live.error}</EmptyState>
-      : !live.orders.length ? <EmptyState icon={BAG} title="No orders yet">New orders appear here as soon as Shopify has them.</EmptyState>
+      : live.error && !live.orders.length ? <p className="small muted">Couldn’t reach Shopify just now: {live.error}</p>
+      : !live.orders.length ? <p className="small muted">No orders yet. New orders appear here as soon as Shopify has them.</p>
       : <ol className="live-list">{live.orders.map(o => <li key={o.id} className={live.fresh.has(o.id) ? 'arrive' : ''} data-id={o.id}>
-        <a href={o.link} target="_blank" rel="noreferrer" title="Open in Shopify">
-          <Thumb src={o.image} name={o.firstItem || o.customer} size={36} />
-          <span className="live-main"><b>{o.customer}</b><span className="tiny muted">{o.name} · {o.items} item{o.items === 1 ? '' : 's'}{o.firstItem ? ` · ${o.firstItem}` : ''}</span></span>
+        <a href={o.link} target="_blank" rel="noreferrer" title={`${o.name} · ${o.items} item${o.items === 1 ? '' : 's'}${o.firstItem ? ` · ${o.firstItem}` : ''} · open in Shopify`}>
+          <Thumb src={o.image} name={o.firstItem || o.customer} size={34} />
+          <span className="live-main"><b>{o.customer}</b><span className="tiny muted">{o.firstItem || `${o.items} item${o.items === 1 ? '' : 's'}`}</span></span>
           <span className="live-side"><b className="num">{money(o.total, 2)}</b><span className="tiny muted">{ago(o.createdAt)}</span></span>
         </a></li>)}</ol>}
-    <p className="tiny muted live-note">Checked every 30 seconds while this page is open{live.checkedAt ? ` · last ${new Date(live.checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}.</p>
   </section>;
+}
+
+// ── where revenue comes from
+function Channels({ pageRange, pageFrom, pageTo, version }: { pageRange: string; pageFrom: string; pageTo: string; version: number }) {
+  const [own, setOwn] = useStored<string>('asani.commerce.chrange', 'same');
+  const [myFrom, setFrom] = useState(''), [myTo, setTo] = useState('');
+  const same = own === 'same';
+  const range = same ? pageRange : own;
+  const from = same ? pageFrom : myFrom, to = same ? pageTo : myTo;
+  const ready = range !== 'custom' || (!!from && !!to && from <= to);
+  const q = `/commerce/channels?range=${range}${range === 'custom' ? `&from=${from}&to=${to}` : ''}`;
+  const s = useApi<any>(ready ? q : null, [range, from, to]);
+  useEffect(() => { if (version && ready) s.reload('&refresh=1'); }, [version]);
+  const [active, setActive] = useState<string | null>(null);
+  const d = s.data;
+  const rows: any[] = d?.channels || [];
+  const un = d?.unattributed;
+  const slices: Slice[] = [...rows.map(r => ({ key: r.key, label: r.label, value: r.revenue, colour: CHANNEL_COLOUR[r.key] })),
+    ...(un ? [{ key: 'unattributed', label: 'Not attributed', value: un.revenue, colour: CHANNEL_COLOUR.unattributed, hatch: true }] : [])];
+  const top = Math.max(...rows.map(r => r.share), un?.share || 0, 0.0001);
+  return <section className="card ch-card">
+    <div className="card-head"><div><h2>Where revenue comes from</h2><span className="tiny muted">From each order’s last visit before buying, as Shopify recorded it</span></div><span className="spacer" />
+      <div className="com-range"><select className="select input" value={own} onChange={e => setOwn(e.target.value)} aria-label="Channel date range">
+        <option value="same">Same as above</option>{SALES_RANGES.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}</select>
+        {own === 'custom' && <><input className="input" type="date" aria-label="Channels from" value={myFrom} onChange={e => setFrom(e.target.value)} /><span className="muted small">to</span>
+          <input className="input" type="date" aria-label="Channels to" value={myTo} onChange={e => setTo(e.target.value)} /></>}</div></div>
+    {!ready ? <p className="small muted">Pick a start and end date.</p>
+      : <Gate s={s} what="channels">{d && d.connected !== false && (!d.available ? <EmptyState icon={CHART} title="Channel data isn’t available">{d.message}</EmptyState>
+      : !d.orders ? <EmptyState icon={CHART} title="No sales in this period">Revenue by channel shows once there are orders.</EmptyState> : <>
+        {d.truncated && <div className="notice small">Based on the most recent 4,000 orders in this period.</div>}
+        <div className="ch-body">
+          <Donut slices={slices} active={active} onActive={setActive}>
+            <b className="num ch-mid-v"><CountUp value={Math.round(d.attributedShare * 100)} format={n => `${Math.round(n)}%`} /></b>
+            <span className="tiny muted">attributed</span>
+            <span className="tiny soft num">{money(d.attributed, 2)} of {money(d.total, 2)}</span>
+          </Donut>
+          <div className="ch-table" role="table" aria-label="Revenue by channel">
+            <div className="ch-row head" role="row"><span role="columnheader">Channel</span><span role="columnheader" className="r">Revenue</span><span role="columnheader">Share</span><span role="columnheader" className="r">Orders</span></div>
+            {rows.map(r => <ChRow key={r.key} r={r} top={top} active={active} onActive={setActive} />)}
+            {un && <ChRow r={un} top={top} active={active} onActive={setActive} />}
+          </div>
+        </div>
+        <p className="tiny muted ch-how">Channels come only from evidence on the visit: campaign (UTM) tags, ad click IDs, Shopify’s marketing activity and the referring site. A visit with no referrer counts as Direct. Orders without any visit data (in person, draft orders, or visits Shopify couldn’t track) stay <b>Not attributed</b> rather than being guessed.</p>
+      </>)}</Gate>}
+  </section>;
+}
+function ChRow({ r, top, active, onActive }: { r: any; top: number; active: string | null; onActive: (k: string | null) => void }) {
+  const un = r.key === 'unattributed';
+  return <div className={'ch-row' + (un ? ' un' : '') + (!r.orders ? ' none' : '') + (active === r.key ? ' on' : active ? ' dim' : '')} role="row" data-key={r.key}
+    onMouseEnter={() => r.orders && onActive(r.key)} onMouseLeave={() => onActive(null)}>
+    <span role="cell" className="ch-name"><i className={'ch-sw' + (un ? ' hatch' : '')} style={{ background: un ? undefined : CHANNEL_COLOUR[r.key] }} />
+      <span><b>{r.label}</b>{r.sources?.length ? <span className="tiny muted ch-src">{r.sources.slice(0, un ? 2 : 3).map((x: any) => x.name).join(un ? ' · ' : ', ')}{r.sources.length > 3 && !un ? ` +${r.sources.length - 3}` : ''}</span>
+        : <span className="tiny muted ch-src">{un ? 'Every order had visit data' : 'No sales'}</span>}</span></span>
+    <b role="cell" className="num r">{money(r.revenue, 2)}</b>
+    <span role="cell" className="ch-share"><span className="ch-track"><span className={'ch-bar' + (un ? ' hatch' : '')} style={{ ['--w' as any]: r.share / top, background: un ? undefined : CHANNEL_COLOUR[r.key] }} /></span>
+      <span className="num">{r.orders ? `${(r.share * 100).toFixed(r.share < 0.1 && r.share > 0 ? 1 : 0)}%` : '–'}</span></span>
+    <span role="cell" className="num r">{int(r.orders)}</span>
+  </div>;
 }
 
 // ═════════════════════════════ Product Performance ═════════════════════════════
 function ProductPerf() {
-  const { s, picker, ready } = useSales();
+  const { s, picker, ready } = useSales(false);
   const [metric, setMetric] = useStored<'revenue' | 'units'>('asani.commerce.metric', 'revenue');
   const [picked, setPicked] = useState<string[] | null>(null);
   const d = s.data;
