@@ -1,5 +1,6 @@
 // Aṣani HQ data model. Every planner/database is a "collection": add one here and it gets
 // a form, table, board, search, CSV export, permissions, links and an audit trail.
+import { RECURRENCE } from './planner';
 
 export type FieldType =
   | 'text' | 'longtext' | 'number' | 'money' | 'date' | 'datetime'
@@ -7,7 +8,9 @@ export type FieldType =
   | 'file' | 'category' | 'image'
   | 'media'                    // upload an image or video, or paste a Drive / web link (previews inline)
   | 'pillar'                   // a content pillar, from the list edited in Brand & Marketing › Content Studio › Ideas
-  | 'list';                    // a value from an editable list (campaign types, campaign channels): see LISTS
+  | 'list'                     // a value from an editable list (campaign types, campaign channels): see LISTS
+  | 'checklist'                // a task's subtasks: [{ id, text, done }]
+  | 'milestones';              // a project's milestones: [{ id, title, date, done }] (they show on the calendar)
 
 export interface Field {
   key: string;
@@ -373,8 +376,11 @@ export const COLLECTIONS: Collection[] = [
       { key: 'product', label: 'Product', type: 'relation', relation: 'products' },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
       { key: 'launch', label: 'Launch', type: 'relation', relation: 'launches' },
+      { key: 'recurrence', label: 'Repeats', type: 'select', options: [...RECURRENCE], help: 'When it’s ticked off, the next one is added.' },
       { key: 'reminder', label: 'Flag as an important reminder', type: 'checkbox' },
-      { key: 'description', label: 'Description', type: 'longtext', wide: true },
+      { key: 'subtasks', label: 'Subtasks', type: 'checklist', wide: true },
+      { key: 'description', label: 'Notes', type: 'longtext', wide: true },
+      { key: 'next_id', label: 'Next repeat', type: 'text', system: true },
       { key: 'auto_from', label: 'Created by', type: 'text', system: true },
       { key: 'offset_days', label: 'Offset', type: 'number', system: true },
     ],
@@ -390,6 +396,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'deadline', label: 'Deadline', type: 'date' },
       { key: 'owner', label: 'Owner', type: 'user' },
       { key: 'category', label: 'Category', type: 'category' },
+      { key: 'milestones', label: 'Milestones', type: 'milestones', wide: true },
       { key: 'description', label: 'Description', type: 'longtext', wide: true },
     ],
     listFields: ['name', 'status', 'deadline', 'owner'],

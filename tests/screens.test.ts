@@ -3,6 +3,7 @@
 import { execSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { mockShopify } from './shopify-mock';
+import { mockGoogleCalendar, type MockEvent } from './google-mock';
 import { createServer, type Server } from 'node:http';
 import { extname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
@@ -13,7 +14,7 @@ import type { Env } from '../functions/_lib/core';
 import { call, makeUser, startEnv } from './helpers';
 
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff' };
-let env: Env, dispose: () => Promise<void>, server: Server, browser: Browser, page: Page, base = '', adminCookie = '';
+let env: Env, dispose: () => Promise<void>, server: Server, browser: Browser, page: Page, base = '', adminCookie = '', adminId = '';
 const ids: Record<string, string> = {};
 const errors: string[] = [];
 
@@ -21,7 +22,7 @@ beforeAll(async () => {
   execSync('npx vite build --logLevel error && node scripts/build-feed.mjs', { stdio: 'pipe' });
   ({ env, dispose } = await startEnv());
   const admin = await makeUser(env, 'super_admin');
-  adminCookie = admin.cookie;
+  adminCookie = admin.cookie; adminId = admin.id;
   await env.DB.prepare("UPDATE users SET name = 'Mariam' WHERE id = ?").bind(admin.id).run();
   const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString();
   for (const [title, d, status, pillar] of [['Launch teaser', 1, 'planned', 'Product'], ['Founder story', -1, 'published', 'Community'], ['Gift guide idea', null, 'idea', 'Product']] as const) {
@@ -120,7 +121,7 @@ describe('layout', () => {
     await page.waitForSelector('#menu-planner');
     expect(new URL(page.url()).pathname).toBe('/commerce/products');
     expect(await page.$$eval('.subnav', s => s.length)).toBe(1);
-    expect(await page.$$eval('#menu-planner a', a => a.map(x => x.textContent))).toEqual(['Today', 'Calendar', 'Tasks', 'Projects']);
+    expect(await page.$$eval('#menu-planner a', a => a.map(x => x.textContent))).toEqual(['Calendar', 'Tasks', 'Projects']);
     expect(await cat('Commerce').getAttribute('aria-expanded')).toBe('false');
     await cat('Planner').click();
     await page.waitForSelector('.subnav', { state: 'detached' });
@@ -163,7 +164,7 @@ describe('layout', () => {
     expect(after).toBeGreaterThan(before + 120);
     expect(await page.isVisible('.nav a .lbl')).toBe(false);
     await page.click('.nav a.nav-cat[title="Planner"]');
-    await page.waitForURL(/\/planner\/today$/);
+    await page.waitForURL(/\/planner\/calendar$/);
     await page.reload(); await page.waitForSelector('.shell.collapsed');
     await page.click('button[aria-label="Expand sidebar"]');
     await page.waitForSelector('.shell:not(.collapsed)');
@@ -774,9 +775,12 @@ describe('Campaigns', () => {
     await page.evaluate(() => 0);
     const r = await call(env, `/records/tasks/${t!.id}`, { cookie: adminCookie });
     expect(((await r.json()) as any).title).toBe('Launch reel');
-    await page.click(`text=Launch reel`);
+    await page.waitForSelector('.tk-filters');
+    await page.selectOption('.tk-filters select[aria-label="Status"]', 'completed');   // it was ticked off above; the list shows open tasks first
+    await page.click('.tk .tk-title:text-is("Launch reel")');
     await page.click('.drawer .open-campaign');
     await page.waitForSelector('.cw-head h1:has-text("Spring glow")');
+    await page.evaluate(() => localStorage.removeItem('asani.tasks.status'));   // the filter is remembered; put it back
     expect(errors).toEqual([]);
   });
 });
@@ -1045,5 +1049,260 @@ describe('Commerce with Shopify connected', () => {
     await page.click('.stock-bar .seg button:has-text("All")');
     await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
+  });
+});
+
+describe('Planner: one calendar for meetings, tasks, milestones and content', () => {
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
+  const at = (dayOffset: number, h: number, m = 0) => { const d = new Date(); d.setDate(d.getDate() + dayOffset); d.setHours(h, m, 0, 0); return d.toISOString(); };
+  const dk = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const soon = new Date(Date.now() + 40 * 60000); soon.setSeconds(0, 0);
+  const state: { events: MockEvent[] } = { events: [] };
+  let g: ReturnType<typeof mockGoogleCalendar>;
+  const post = async (path: string, body: any) => ((await (await call(env, path, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()) as any);
+  const rec: Record<string, any> = {};
+  beforeAll(async () => {
+    await call(env, '/admin/integrations/google/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { GOOGLE_CLIENT_ID: 'abc.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'g-secret-1111' } }) });
+    await env.DB.prepare("INSERT OR REPLACE INTO oauth_tokens (user_id, provider, refresh_token, access_token, expires_at, scope) VALUES (?, 'google', 'r1', 'ya29.ok', ?, 'openid email https://www.googleapis.com/auth/calendar.events')")
+      .bind(adminId, Math.floor(Date.now() / 1000) + 7200).run();
+    state.events = [
+      { id: 'call1', summary: 'Packaging call with Ana', status: 'confirmed', start: { dateTime: soon.toISOString() }, end: { dateTime: new Date(+soon + 30 * 60000).toISOString() },
+        organizer: { email: 'ana@printer.test', displayName: 'Ana Silva' }, hangoutLink: 'https://meet.google.com/abc-defg-hij', location: 'Studio 2, Hackney', description: 'Agenda:<br>1. Foil proofs<br>2. Lead times https://printer.test/specs',
+        attendees: [{ email: 'ana@printer.test', displayName: 'Ana Silva', organizer: true, responseStatus: 'accepted' }, { email: 'me@asani.test', self: true, responseStatus: 'needsAction' }, { email: 'sam@studio.test', responseStatus: 'tentative' }],
+        attachments: [{ fileUrl: 'https://drive.google.com/file/d/1/view', title: 'Proofs.pdf' }], reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] } },
+      { id: 'mine1', summary: 'Weekly planning', status: 'confirmed', start: { dateTime: at(1, 10) }, end: { dateTime: at(1, 11) }, organizer: { email: 'me@asani.test', self: true } },
+      { id: 'allday1', summary: 'Trade show', status: 'confirmed', start: { date: dk(2) }, end: { date: dk(3) }, organizer: { email: 'me@asani.test', self: true } },
+    ];
+    g = mockGoogleCalendar(state);
+    rec.project = await post('/records/projects', { name: 'Spring relaunch', status: 'active', start: dk(-10), deadline: dk(40), category: 'launch', description: 'New packaging, new site, launch campaign.',
+      milestones: [{ title: 'Packaging signed off', date: dk(3) }, { title: 'Photography', date: dk(12), done: false }, { title: 'Brief written', date: dk(-5), done: true }] });
+    rec.unscheduled = await post('/records/tasks', { title: 'Choose ribbon colour', status: 'not started', priority: 'high', category: 'product', project: rec.project.id });
+    rec.today = await post('/records/tasks', { title: 'Approve label copy', status: 'in progress', due: at(0, 17), category: 'product', project: rec.project.id, subtasks: [{ text: 'Ingredients list' }, { text: 'Barcode', done: true }] });
+    rec.late = await post('/records/tasks', { title: 'Send supplier invoice', status: 'not started', due: at(-2, 12), priority: 'urgent', category: 'admin' });
+    rec.weekly = await post('/records/tasks', { title: 'Stock check', status: 'not started', due: at(1, 9), recurrence: 'weekly', category: 'admin', description: 'Count the shelf, then the warehouse.' });
+  });
+  afterAll(async () => {
+    g?.restore();
+    await call(env, '/admin/integrations/google/keys', { method: 'DELETE', cookie: adminCookie });
+    await env.DB.prepare("DELETE FROM oauth_tokens WHERE user_id = ?").bind(adminId).run();
+  });
+
+  const panel = '.drawer .evp';
+  it('Calendar: meetings beside tasks, milestones and content, with today in the rail', async () => {
+    await visit('/planner/calendar', '.pl-hub');
+    await page.click('.pl-toolbar .seg button:has-text("Week")');
+    await page.waitForSelector('.tg .block[data-id="google:mine1"]');
+    // Google events, tasks, a project milestone and a social post, all in one week
+    for (const id of ['google:mine1', 'google:call1', `tasks:${rec.today.id}`, `tasks:${rec.weekly.id}`]) expect(await page.locator(`.tg [data-id="${id}"]`).count(), id).toBe(1);
+    expect(await page.locator('.tg .allday .ev[data-id="google:allday1"]').count()).toBe(1);
+    expect(await page.textContent(`.tg .allday .ev.milestone[data-id="projects:${rec.project.id}~${rec.project.milestones[0].id}"]`)).toContain('Packaging signed off');
+    // today, inside the calendar: the next meeting with Join, what's due (late first) and quick add
+    expect(await page.textContent('.pl-today .next-meet')).toContain('Packaging call with Ana');
+    expect(await page.getAttribute('.pl-today .next-meet a.join', 'href')).toBe('https://meet.google.com/abc-defg-hij');
+    expect(await page.$$eval('.pl-today .today-tasks li .pl-ell', l => l.map(x => x.textContent))).toEqual(['Send supplier invoice', 'Approve label copy']);
+    // the task with no date waits in "To schedule"
+    expect(await page.$$eval('.pl-drag-list li', l => l.map(x => x.textContent?.trim()))).toEqual(['Choose ribbon colour']);
+    await page.screenshot({ path: `${shots}/planner-week.png` });
+    expect(errors).toEqual([]);
+  });
+
+  it('an event opens in Aṣani HQ: time, Join, guests and replies, place, description, attachments, reminders, notes', async () => {
+    await page.click('.tg .block[data-id="google:call1"]');
+    await page.waitForSelector(panel);
+    expect(await page.textContent('.drawer header')).toContain('Packaging call with Ana');
+    expect(await page.getAttribute(`${panel} .evp-join a.join`, 'href')).toBe('https://meet.google.com/abc-defg-hij');
+    expect(await page.textContent(`${panel} .evp-join`)).toContain('Join Google Meet');
+    expect(await page.textContent(panel)).toContain('3 guests');
+    expect(await page.textContent(panel)).toContain('1 yes · 1 maybe · 1 awaiting');
+    expect(await page.$$eval(`${panel} .guests li .g-name > span:first-child`, l => l.map(x => x.textContent))).toEqual(['Ana Silva', 'me@asani.test (you)', 'sam@studio.test']);
+    expect(await page.textContent(panel)).toContain('Studio 2, Hackney');
+    expect(await page.textContent(`${panel} .evp-desc`)).toBe('Agenda:\n1. Foil proofs\n2. Lead times https://printer.test/specs');
+    expect(await page.getAttribute(`${panel} .evp-desc a`, 'href')).toBe('https://printer.test/specs');
+    expect(await page.textContent(`${panel} a.attach`)).toContain('Proofs.pdf');
+    expect(await page.textContent(panel)).toContain('Notification 10 minutes before');
+    // not ours to change: no Edit or Delete, but we can reply and keep notes
+    expect(await page.locator('.drawer footer button:has-text("Edit")').count()).toBe(0);
+    await page.click(`${panel} .rsvp button:has-text("Yes")`);
+    await page.waitForSelector(`${panel} .rsvp button.on:has-text("Yes")`);
+    expect(state.events.find(e => e.id === 'call1')!.attendees.find((a: any) => a.self).responseStatus).toBe('accepted');
+    await page.fill(`${panel} .evp-notes textarea`, 'Ask about matte foil');
+    await page.click(`${panel} .evp-notes button:has-text("Save notes")`);
+    await page.waitForSelector(`${panel} .evp-notes button:has-text("Save notes")`, { state: 'detached' });
+    expect(state.events.find(e => e.id === 'call1')!.extendedProperties.private.asaniNotes).toBe('Ask about matte foil');
+    await page.screenshot({ path: `${shots}/planner-event.png` });
+    await page.keyboard.press('Escape');
+    expect(errors).toEqual([]);
+  });
+
+  it('creating and editing an event writes to Google; deleting removes it', async () => {
+    await page.click('.pl-new > .btn');
+    await page.click('.pl-menu button:has-text("Event")');
+    await page.waitForSelector('.drawer .evx');
+    await page.fill('.evx-title', 'Shoot planning');
+    await page.fill('input[aria-label="Start date"]', dk(1));
+    await page.fill('input[aria-label="Start time"]', '14:00');
+    expect(await page.inputValue('input[aria-label="End time"]')).toBe('15:00');   // keeps an hour
+    await page.check('text=Add a Google Meet video call');
+    await page.fill('input[aria-label="Add guests"]', 'sam@studio.test');
+    await page.keyboard.press('Enter');
+    await page.fill('input[aria-label="Location"]', 'The studio');
+    await page.screenshot({ path: `${shots}/planner-editor.png` });
+    await page.click('.drawer footer button:has-text("Add event")');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+    const made = state.events.find(e => e.summary === 'Shoot planning')!;
+    expect(made).toMatchObject({ location: 'The studio', hangoutLink: 'https://meet.google.com/abc-defg-hij', attendees: [{ email: 'sam@studio.test' }] });
+    expect(new Date(made.start.dateTime).getHours()).toBe(14);
+    await page.waitForSelector(`.tg .block[data-id="google:${made.id}"]`);
+    // edit: open, Edit, rename
+    await page.click(`.tg .block[data-id="google:${made.id}"]`);
+    await page.click('.drawer footer button:has-text("Edit")');
+    await page.fill('.evx-title', 'Shoot planning (final)');
+    await page.click('.drawer footer button:has-text("Save")');
+    await page.waitForSelector(`${panel}`);
+    expect(state.events.find(e => e.id === made.id)!.summary).toBe('Shoot planning (final)');
+    expect(g.calls.filter(c => c.method === 'PATCH').at(-1)!.body).toEqual({ summary: 'Shoot planning (final)' });   // only what changed
+    page.once('dialog', d => d.accept());
+    await page.click('.drawer footer button:has-text("Delete")');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+    expect(state.events.some(e => e.id === made.id)).toBe(false);
+    await page.waitForSelector(`.tg .block[data-id="google:${made.id}"]`, { state: 'detached' });
+    expect(errors).toEqual([]);
+  });
+
+  it('drag and drop: meetings and tasks move and save; a task from the rail gets a time', async () => {
+    // move "Weekly planning" (tomorrow 10:00) to 15:30 the same day
+    const block = page.locator('.tg .block[data-id="google:mine1"]');
+    const col = page.locator('.tg .colm').nth(await page.$$eval('.tg .h', (hs, d) => hs.findIndex(h => h.textContent!.endsWith(' ' + d)) - 1, String(new Date(Date.now() + 86400000).getDate())));
+    const slot = col.locator('.slot').nth(15);
+    await block.dragTo(slot, { sourcePosition: { x: 20, y: 5 }, targetPosition: { x: 20, y: 30 } });
+    await expect.poll(() => new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getHours()).toBe(15);
+    expect(new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getMinutes()).toBe(30);
+    expect(+new Date(state.events.find(e => e.id === 'mine1')!.end.dateTime) - +new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime)).toBe(3600000);  // still an hour
+    // the unscheduled task, dropped on today at 11:00
+    const today = page.locator('.tg .colm').nth(await page.$$eval('.tg .h', (hs, d) => hs.findIndex(h => h.textContent!.endsWith(' ' + d)) - 1, String(new Date().getDate())));
+    await page.locator('.pl-drag-list li').first().dragTo(today.locator('.slot').nth(11), { targetPosition: { x: 20, y: 2 } });
+    await page.waitForSelector(`.tg .block[data-id="tasks:${rec.unscheduled.id}"]`);
+    const t = ((await (await call(env, `/records/tasks/${rec.unscheduled.id}`, { cookie: adminCookie })).json()) as any);
+    expect(new Date(t.due).getHours()).toBe(11);
+    expect(await page.locator('.pl-drag-list li').count()).toBe(0);
+    // month view: a milestone dragged to another day moves on its project
+    await page.click('.pl-toolbar .seg button:has-text("Month")');
+    const ms = rec.project.milestones[0];
+    await page.waitForSelector(`.cal .ev[data-id="projects:${rec.project.id}~${ms.id}"]`);
+    await page.locator(`.cal .ev[data-id="projects:${rec.project.id}~${ms.id}"]`).dragTo(page.locator(`.cal .day[data-day="${dk(4)}"]`));
+    await expect.poll(async () => ((await (await call(env, `/records/projects/${rec.project.id}`, { cookie: adminCookie })).json()) as any).milestones[0].date).toBe(dk(4));
+    expect(errors).toEqual([]);
+  });
+
+  it('views, search, layers and keyboard: Day, Month and Agenda, with Join on meetings', async () => {
+    await page.keyboard.press('d');
+    await page.waitForSelector('.pl-toolbar .seg button.on:has-text("Day")');
+    await page.keyboard.press('t');
+    await page.waitForSelector('.tg .block[data-id="google:call1"]');
+    await page.screenshot({ path: `${shots}/planner-day.png` });
+    await page.keyboard.press('a');
+    await page.waitForSelector('.agenda .ag-item');
+    expect(await page.getAttribute('.ag-item:has-text("Packaging call with Ana") a.join', 'href')).toBe('https://meet.google.com/abc-defg-hij');
+    await page.screenshot({ path: `${shots}/planner-agenda.png` });
+    // search
+    await page.keyboard.press('/');
+    await page.keyboard.type('hackney');
+    await expect.poll(() => page.locator('.agenda .ag-item').count()).toBe(1);
+    expect(await page.textContent('.pl-searchnote')).toContain('1 match');
+    await page.fill('input[aria-label="Search the calendar"]', 'zzz');
+    await page.waitForSelector('.pl-empty:has-text("Nothing matches your search")');
+    await page.fill('input[aria-label="Search the calendar"]', '');
+    // turning off Meetings hides Google events
+    await page.click('.layer[data-layer="meetings"]');
+    await expect.poll(() => page.locator('.ag-item:has-text("Packaging call")').count()).toBe(0);
+    await page.click('.layer[data-layer="meetings"]');
+    await page.waitForSelector('.ag-item:has-text("Packaging call")');
+    await page.keyboard.press('m');
+    await page.waitForSelector('.cal .day');
+    await page.screenshot({ path: `${shots}/planner-month.png` });
+    await page.keyboard.press('w');
+    expect(errors).toEqual([]);
+  });
+
+  it('Tasks: a compact list by due date, subtasks, repeats, filters, a board, and drag to a day', async () => {
+    await visit('/planner/tasks', '.tk-groups');
+    expect(await page.$$eval('.tk-group h4', h => h.map(x => x.firstChild!.textContent))).toEqual(['Overdue', 'Today', 'Tomorrow']);
+    expect(await page.textContent(`.tk[data-id="${rec.late.id}"] .tk-due`)).toMatch(/\d+ \w{3}/);
+    expect(await page.locator(`.tk[data-id="${rec.late.id}"] .pri.urgent`).count()).toBe(1);
+    expect(await page.textContent(`.tk[data-id="${rec.weekly.id}"] .tk-rep`)).toContain('week');
+    expect(await page.textContent(`.pl-stat:has-text("Overdue") .pl-stat-v`)).toBe('1');
+    // subtasks open in place and tick off
+    await page.click(`.tk[data-id="${rec.today.id}"] .tk-subs`);
+    await page.click(`.tk[data-id="${rec.today.id}"] .tk-subpanel input[aria-label="Done: Ingredients list"]`);
+    await expect.poll(async () => ((await (await call(env, `/records/tasks/${rec.today.id}`, { cookie: adminCookie })).json()) as any).subtasks.every((x: any) => x.done)).toBe(true);
+    await page.screenshot({ path: `${shots}/planner-tasks.png`, fullPage: true });
+    // ticking off the repeating task brings the next one
+    await page.click(`.tk[data-id="${rec.weekly.id}"] .tk-check`);
+    await page.waitForSelector('.toast:has-text("The next one is due")');
+    await expect.poll(() => page.locator('.tk:has-text("Stock check")').count()).toBe(1);   // the done one leaves the open list
+    // drag the overdue task onto the day after tomorrow in the week strip
+    await page.locator(`.tk[data-id="${rec.late.id}"]`).dragTo(page.locator(`.ws-day[data-day="${dk(2)}"]`));
+    await page.waitForSelector('.toast:has-text("Scheduled for")');
+    expect(((await (await call(env, `/records/tasks/${rec.late.id}`, { cookie: adminCookie })).json()) as any).due.slice(0, 10) <= dk(3)).toBe(true);
+    // filters and search, with a calm empty state
+    await page.fill('input[aria-label="Search tasks"]', 'nothing like this');
+    await page.waitForSelector('.pl-empty:has-text("No tasks match")');
+    await page.click('.tk-filters button:has-text("Clear")');
+    await page.selectOption('select[aria-label="Priority"]', 'urgent');
+    await expect.poll(() => page.locator('.tk').count()).toBe(1);
+    await page.click('.tk-filters button:has-text("Clear")');
+    // the board: four slim columns, drag a card to change its status
+    await page.click('.tk-filters .seg button:has-text("Board")');
+    await page.waitForSelector('.tk-board');
+    expect(await page.$$eval('.tk-col h4 .badge', b => b.map(x => x.textContent))).toEqual(['Not started', 'In progress', 'Awaiting approval', 'Completed']);
+    expect(await page.locator('.tk-col[data-status="awaiting approval"] .tk-col-empty').count()).toBe(1);
+    const emptyCol = (await page.locator('.tk-col[data-status="awaiting approval"]').boundingBox())!;
+    expect(emptyCol.height).toBeLessThan(120);                     // no tall empty columns
+    await page.locator(`.tk-card[data-id="${rec.today.id}"]`).dragTo(page.locator('.tk-col[data-status="awaiting approval"]'));
+    await page.waitForSelector(`.tk-col[data-status="awaiting approval"] .tk-card[data-id="${rec.today.id}"]`);
+    expect(((await (await call(env, `/records/tasks/${rec.today.id}`, { cookie: adminCookie })).json()) as any).status).toBe('awaiting approval');
+    await page.screenshot({ path: `${shots}/planner-board.png` });
+    await page.click('.tk-filters .seg button:has-text("List")');
+    expect(errors).toEqual([]);
+  });
+
+  it('Projects: progress at a glance, and an overview with tasks, milestones and what’s coming', async () => {
+    await visit('/planner/projects', '.pj-card');
+    const card = page.locator(`.pj-card[data-id="${rec.project.id}"]`);
+    expect(await card.textContent()).toContain('Spring relaunch');
+    expect(await card.locator('.ring').getAttribute('aria-label')).toMatch(/^\d+% done$/);
+    expect(await card.textContent()).toMatch(/\d\/\d tasks/);
+    await page.screenshot({ path: `${shots}/planner-projects.png` });
+    await card.click();
+    await page.waitForURL(new RegExp(`/planner/projects/${rec.project.id}$`));
+    await page.waitForSelector('.pj-hero');
+    expect(await page.textContent('.pj-name')).toBe('Spring relaunch');
+    expect(await page.locator('#menu-planner a.on:has-text("Projects")').count()).toBe(1);
+    expect(await page.$$eval('.pj-body .tk .tk-title', t => t.map(x => x.textContent))).toEqual(expect.arrayContaining(['Approve label copy', 'Choose ribbon colour']));
+    expect(await page.locator('.pj-timeline .pj-ms').count()).toBe(3);
+    // add a milestone; it saves to the project and shows on the calendar
+    await page.fill('input[aria-label="Add a milestone"]', 'Website live');
+    await page.fill('input[aria-label="New milestone date"]', dk(6));
+    await page.click('.milestones button:has-text("Add")');
+    await expect.poll(async () => ((await (await call(env, `/records/projects/${rec.project.id}`, { cookie: adminCookie })).json()) as any).milestones.map((m: any) => m.title)).toContain('Website live');
+    // a task added here belongs to the project
+    await page.fill('.pj-body .capture input', 'Book the printer');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.pj-body .tk:has-text("Book the printer")');
+    await page.screenshot({ path: `${shots}/planner-project.png`, fullPage: true });
+    expect(errors).toEqual([]);
+  });
+
+  it('an old Today link opens the calendar', async () => {
+    await visit('/planner/today', '.pl-hub');
+    expect(new URL(page.url()).pathname).toBe('/planner/calendar');
+  });
+
+  it('a milestone or a task opens in Aṣani HQ too', async () => {
+    await visit('/planner/calendar', '.tg .block');
+    await page.click(`.tg .block[data-id="tasks:${rec.today.id}"]`);
+    await page.waitForSelector('.drawer header:has-text("Approve label copy")');
+    expect(await page.locator('.drawer .checklist .cl-row:not(.add)').count()).toBe(2);
+    await page.keyboard.press('Escape');
   });
 });

@@ -41,6 +41,16 @@ export const I = {
   download: ic(<path d="M12 4v11M7 10l5 5 5-5M5 20h14" />, 15),
   dots: ic(<><circle cx="5" cy="12" r="1.4" fill="currentColor" /><circle cx="12" cy="12" r="1.4" fill="currentColor" /><circle cx="19" cy="12" r="1.4" fill="currentColor" /></>, 16),
   spark: ic(<path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.5 6.5l2.5 2.5M15 15l2.5 2.5M6.5 17.5L9 15M15 9l2.5-2.5" />, 15),
+  video: ic(<><rect x="3.5" y="6.5" width="12" height="11" rx="2.5" /><path d="M15.5 10.5l5-3v9l-5-3" /></>, 16),
+  pin: ic(<><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z" /><circle cx="12" cy="10" r="2.3" /></>, 16),
+  users: ic(<><circle cx="9" cy="8.5" r="3" /><path d="M3.5 19c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6M15.5 5.8a3 3 0 0 1 0 5.4M17.5 14.6c1.7.6 2.7 2.1 3 4.4" /></>, 16),
+  repeat: ic(<path d="M17 3.5l3 3-3 3M4 11.5v-1a4 4 0 0 1 4-4h12M7 20.5l-3-3 3-3M20 12.5v1a4 4 0 0 1-4 4H4" />, 15),
+  flag: ic(<path d="M5.5 21V4.5M5.5 4.5h11l-2 4 2 4h-11" />, 15),
+  clip: ic(<path d="M19 11.5l-7.3 7.3a4.6 4.6 0 0 1-6.5-6.5l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.2-2.1l6.8-6.8" />, 16),
+  note: ic(<><path d="M6 3.5h9l4 4v13H6z" /><path d="M14.5 3.5v4.5H19M9 12h7M9 15.5h7" /></>, 16),
+  alarm: ic(<><circle cx="12" cy="13" r="7" /><path d="M12 9.5V13l2.3 1.8M4.5 5.5l2.5-2M19.5 5.5l-2.5-2" /></>, 16),
+  diamond: ic(<path d="M12 3.5l8.5 8.5-8.5 8.5L3.5 12z" />, 12),
+  calendar: ic(<><rect x="4" y="5" width="16" height="15" rx="2.5" /><path d="M4 10h16M9 3v4M15 3v4" /></>, 16),
 };
 
 export function Avatar({ name, src, lg }: { name: string; src?: string | null; lg?: boolean }) {

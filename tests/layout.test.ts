@@ -43,7 +43,7 @@ describe('section pages and addresses', () => {
   });
   it('a bare section address opens its first page', () => {
     expect(firstPage('marketing')).toBe('/marketing/content');
-    expect(firstPage('planner')).toBe('/planner/today');
+    expect(firstPage('planner')).toBe('/planner/calendar');
     expect(firstPage('finance')).toBe('/finance/overview');
     for (const k of Object.keys(PAGES)) expect(redirectFor(k, undefined, null)).toBe(`/${k}/${SUBPAGES[k][0].key}`);
   });
@@ -67,6 +67,8 @@ describe('section pages and addresses', () => {
   });
   it('old ?tab= links and the old Instagram grid go to the new addresses', () => {
     expect(redirectFor('commerce', undefined, 'inventory')).toBe('/commerce/inventory');
+    // Today now lives inside the Planner calendar
+    expect(redirectFor('planner', 'today', null)).toBe('/planner/calendar');
     expect(redirectFor('marketing', undefined, 'grid')).toBe('/marketing/content?tab=calendar');
     expect(redirectFor('marketing', 'grid', null)).toBe('/marketing/content?tab=calendar');
     expect(redirectFor('marketing', 'ideas', null)).toBe('/marketing/content?tab=ideas');
@@ -145,7 +147,8 @@ describe('brand colours', () => {
     const files = ['src/styles.css', 'src/report.ts', 'src/ui.tsx', 'src/main.tsx', 'src/report-pdf.ts', 'src/pages/Overview.tsx', 'src/pages/StudioOverview.tsx',
       'src/pages/EmailSms.tsx', 'src/pages/Reporting.tsx', 'src/pages/Settings.tsx', 'src/pages/Products.tsx', 'src/pages/Campaigns.tsx', 'functions/_lib/feed.ts'];
     for (const f of files) {
-      const s = src(f);
+      // the Planner's own cream (its brief asks for it) is the one exception, and only as --pl-cream
+      const s = src(f).replace(/--pl-cream: #FBF5EA;/, '');
       expect(s, f).not.toMatch(/var\(--(gold|cream|brown)\b/);
       expect(s, f).not.toMatch(/#(B8862F|8D6851|8A6D14|F8E6A4|FBF5EA|FDF6DC|c98b6b|b9a48f|7d6b5d|E4DFD8)\b/i);
     }

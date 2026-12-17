@@ -10,7 +10,7 @@ It runs entirely on Cloudflare:
 | The database | D1 | Free tier |
 | CPSRs, PIFs, uploads | R2 | Free up to 10 GB |
 
-**Getting around.** Home is the one dashboard, with today's date and a live clock (hh:mm:ss) at the top. Page names have no coloured dots after them, and the sidebar shows just the logo (no "Headquarters" under it); folded to icons, it shows the favicon instead. The other sections (Brand & Marketing, Commerce, Products, Planner, Finance) have no page of their own: clicking one in the sidebar opens or closes its menu, one section at a time, and the section you're in stays open with your page highlighted. A bare section address such as `/planner` opens its first page (Planner > Today), so old links and bookmarks still work. With the sidebar folded to icons, clicking a section goes straight to its first page.
+**Getting around.** Home is the one dashboard, with today's date and a live clock (hh:mm:ss) at the top. Page names have no coloured dots after them, and the sidebar shows just the logo (no "Headquarters" under it); folded to icons, it shows the favicon instead. The other sections (Brand & Marketing, Commerce, Products, Planner, Finance) have no page of their own: clicking one in the sidebar opens or closes its menu, one section at a time, and the section you're in stays open with your page highlighted. A bare section address such as `/planner` opens its first page (Planner > Calendar; the old Today address opens the calendar too), so old links and bookmarks still work. With the sidebar folded to icons, clicking a section goes straight to its first page.
 
 Nothing is ever faked. Until Shopify, Klaviyo or Google Calendar are connected, those panels say so and link to Settings > Integrations. Everything else (planner, content, campaigns, products, compliance, costing, expenses, budgets) works from day one.
 
@@ -62,7 +62,7 @@ Keys set the old way, as Cloudflare secrets with the names below, still work. An
 ### Google (sign-in + Google Calendar)
 1. Go to console.cloud.google.com and create a project called "Aṣani HQ".
 2. APIs & Services > Library > turn on **Google Calendar API**.
-3. OAuth consent screen: choose External, app name Aṣani HQ, add the scope `.../auth/calendar.events` (read meetings and add new events).
+3. OAuth consent screen: choose External, app name Aṣani HQ, add the scope `.../auth/calendar.events` (read, create, edit, move and delete events and reply to invitations; nothing more is needed for the Planner).
    - If you use Google Workspace for aṣani email, choose **Internal** instead and skip the next point.
    - Click **Publish app** (move it out of Testing). In Testing mode Google signs people out of the calendar every 7 days. You'll see an "unverified app" screen once per person; that's fine for an internal tool.
 4. Credentials > Create credentials > OAuth client ID > Web application.
@@ -70,6 +70,15 @@ Keys set the old way, as Cloudflare secrets with the names below, still work. An
 5. In Aṣani HQ: Settings > Integrations > Google > Connect, and paste the client ID and secret. (The redirect address to give Google is shown there too.)
 
 Only invited people can sign in with Google. Anyone else is turned away and the attempt is logged.
+
+### Planner
+Three pages: **Calendar**, **Tasks** and **Projects**. Today now lives inside the calendar.
+
+- **Calendar** is the hub: Google Calendar meetings, tasks with due dates, project deadlines and milestones, Instagram posts, campaigns, email/SMS sends and launches together, in Day, Week, Month or Agenda view. The rail beside it holds a small month to jump around, **Today** (your next meeting with a Join button, today's schedule, overdue and due tasks you can tick off, quick capture), **To schedule** (open tasks without a date, drag them onto the calendar) and layer toggles; categories, search and "Only mine" filter the view. Keyboard: T today, D/W/M/A views, ← → or J/K to move, / search, N new event.
+- **Google Calendar, both ways.** Clicking a meeting opens it inside Aṣani HQ: time, description, guests and their replies, location with a map link, the meeting link (a big **Join** button for Meet, Zoom, Teams, Webex or Whereby), Drive attachments, reminders and private notes. Reply Yes/Maybe/No, edit, delete or create events (guests, Google Meet, reminders, repeats, Drive attachments) without leaving the app. Drag a meeting to another day or time (15-minute steps) or stretch its end; the change is written straight to Google. Events are read live from Google each time (refreshed every minute while the page is open), so there is no second copy to drift and nothing is duplicated; changes made in Google show up here too. Guests are emailed when guests, time, title or location change, not for notes or reminders. Private notes are saved on the Google event itself, visible only in your calendar.
+- **What Google allows:** the primary calendar is shown; only the organiser (or guests the organiser lets edit) can change an event, so on someone else's meeting you can reply, add notes and change your reminders; changing one occurrence of a repeating meeting changes only that occurrence; attachments must be Google Drive links (Google doesn't take uploads through the calendar). If someone connected before Aṣani HQ asked for write access, the calendar says it is read-only and offers to reconnect.
+- **Tasks**: a compact list grouped Overdue / Today / Tomorrow / This week / Later / No date, or a Board by status. Priorities, due dates, statuses, categories, projects, notes, subtasks (open in place) and repeats (daily, weekdays, weekly, fortnightly, monthly, yearly: ticking one off adds the next, once). Search and filters, and a week strip you can drop tasks on to schedule them; or drag them onto the calendar.
+- **Projects** hold related tasks, a deadline and milestones, with a progress ring. Opening one shows its timeline, tasks (add them in place), milestones (dated ones appear on the calendar and can be dragged there) and what's coming up.
 
 ### Shopify (sales, orders, stock)
 Since January 2026 new Shopify apps are made in the **Dev Dashboard**:

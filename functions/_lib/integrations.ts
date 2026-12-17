@@ -413,61 +413,9 @@ export async function klaviyoSummary(env: Env, force = false) {
 }
 
 // ═════════════════════════════ google calendar ═════════════════════════════
-export const googleConfigured = (env: Env) => !!env.GOOGLE_CLIENT_ID && !!env.GOOGLE_CLIENT_SECRET;
-
-export async function googleAccess(env: Env, userId: string): Promise<string | null> {
-  const row = await env.DB.prepare("SELECT * FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(userId).first<any>();
-  if (!row) return null;
-  if (row.access_token && row.expires_at > Date.now() / 1000 + 60) return row.access_token;
-  if (!row.refresh_token) return null;
-  const res = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, refresh_token: row.refresh_token, grant_type: 'refresh_token' }),
-  });
-  const j: any = await res.json();
-  if (!res.ok) {
-    await markSync(env, 'google', j.error_description || j.error || 'token refresh failed');
-    if (j.error === 'invalid_grant') await env.DB.prepare("DELETE FROM oauth_tokens WHERE user_id = ? AND provider = 'google'").bind(userId).run();
-    return null;
-  }
-  await env.DB.prepare("UPDATE oauth_tokens SET access_token = ?, expires_at = ? WHERE user_id = ? AND provider = 'google'")
-    .bind(j.access_token, Math.floor(Date.now() / 1000) + j.expires_in, userId).run();
-  return j.access_token;
-}
-
-export async function calendarEvents(env: Env, userId: string, from: string, to: string) {
-  if (!googleConfigured(env)) return { connected: false, available: false, events: [] as any[] };
-  const token = await googleAccess(env, userId);
-  if (!token) return { connected: false, available: true, events: [] as any[] };
-  const url = 'https://www.googleapis.com/calendar/v3/calendars/primary/events?' + new URLSearchParams({
-    timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '250' });
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  const j: any = await res.json();
-  if (!res.ok) { await markSync(env, 'google', j.error?.message || 'Calendar error'); return { connected: true, available: true, error: j.error?.message || 'Calendar error', events: [] as any[] }; }
-  await markSync(env, 'google');
-  return {
-    connected: true, available: true,
-    events: (j.items || []).filter((e: any) => e.status !== 'cancelled').map((e: any) => ({
-      id: e.id, title: e.summary || '(no title)', start: e.start?.dateTime || e.start?.date, end: e.end?.dateTime || e.end?.date,
-      allDay: !e.start?.dateTime, link: e.htmlLink, meet: e.hangoutLink || null, location: e.location || null,
-    })),
-  };
-}
-
-export async function createCalendarEvent(env: Env, userId: string, ev: { title: string; start: string; end?: string; allDay?: boolean; location?: string; description?: string }) {
-  const token = await googleAccess(env, userId);
-  if (!token) throw new Error('Connect Google Calendar in Settings first.');
-  const body: any = { summary: ev.title, location: ev.location, description: ev.description };
-  if (ev.allDay) { const d = ev.start.slice(0, 10); const n = new Date(d + 'T00:00:00Z'); n.setUTCDate(n.getUTCDate() + 1); body.start = { date: d }; body.end = { date: n.toISOString().slice(0, 10) }; }
-  else { body.start = { dateTime: ev.start, timeZone: TZ }; body.end = { dateTime: ev.end || new Date(new Date(ev.start).getTime() + 3600000).toISOString(), timeZone: TZ }; }
-  const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const j: any = await res.json();
-  if (!res.ok) {
-    const msg = j.error?.message || 'Could not create the event';
-    throw new Error(/insufficient/i.test(msg) ? 'Google needs permission to add events. Reconnect Google Calendar in Settings.' : msg);
-  }
-  return { id: j.id, link: j.htmlLink };
-}
+// lives in gcal.ts; re-exported so existing imports keep working
+import { googleAccess, googleConfigured } from './gcal';
+export { googleAccess, googleConfigured, calendarEvents, createCalendarEvent } from './gcal';
 
 // ═════════════════════════════ connection tests ═════════════════════════════
 export async function testIntegration(env: Env, provider: string, userId: string) {

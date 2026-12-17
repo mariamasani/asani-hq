@@ -29,7 +29,7 @@ export function parseCapture(text: string, categories: { id: string; label: stri
   return { title: title ? title[0].toUpperCase() + title.slice(1) : '', due, priority, category, reminder, hasTime: hour != null };
 }
 
-export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task, e.g. “call Anne fri 3pm #product”' }: { onDone?: () => void; autoFocus?: boolean; placeholder?: string }) {
+export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task, e.g. “call Anne fri 3pm #product”', defaults }: { onDone?: () => void; autoFocus?: boolean; placeholder?: string; defaults?: Record<string, any> }) {
   const { me, toast, can } = useSession();
   const [text, setText] = useState('');
   const p = useMemo(() => parseCapture(text, me.categories), [text, me.categories]);
@@ -37,7 +37,7 @@ export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task, e.g
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!p.title) return;
     try {
-      await api('/records/tasks', { body: { title: p.title, status: 'not started', due: p.due, priority: p.priority || 'normal', category: p.category || (p.reminder ? 'reminder' : null), reminder: p.reminder, assignee: me.user.id } });
+      await api('/records/tasks', { body: { ...defaults, title: p.title, status: 'not started', due: p.due, priority: p.priority || 'normal', category: p.category || (p.reminder ? 'reminder' : null) || defaults?.category || null, reminder: p.reminder, assignee: me.user.id } });
       setText(''); toast(p.due ? `Added for ${fmtDate(p.due, p.hasTime)}` : 'Added to your tasks'); onDone?.();
     } catch (err: any) { toast(err.message); }
   };

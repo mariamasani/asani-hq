@@ -176,9 +176,12 @@ describe('Content Studio pages', () => {
       const paleOnly = (g.match(/var\(--[a-z-]+\)/g) || []).every(v => /-(100|50)\)$|--tint\)$/.test(v));
       expect(/#fff|rgba\(255, 255, 255|transparent/.test(g) || paleOnly, g).toBe(true);
     }
-    // the sidebar is where the gradient lives; the only other is a faint wash on Unscheduled Posts
-    const withGradient = [...css.matchAll(/([^{}]+)\{[^{}]*gradient\([^{}]*\}/g)].map(m => m[1].trim());
-    expect(withGradient).toEqual(['.side', '.unscheduled']);
+    // the sidebar is where the gradient lives, with a faint wash on Unscheduled Posts; the Planner has its own
+    // soft pastel-into-white light on its tiles (and nothing else does)
+    const withGradient = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*gradient\([^{}]*\}/g)].map(m => m[1].trim());
+    expect(withGradient.slice(0, 2)).toEqual(['.side', '.unscheduled']);
+    const planner = /^(\.pln |\.pl-|\.pj-|\.next-meet|\.evp-|\.ws-day)/;
+    expect(withGradient.slice(2).filter(sel => !sel.split(',').every(x => planner.test(x.trim())))).toEqual([]);
     expect(css).toMatch(/\.side \{[^}]*var\(--blush/);
     expect(readFileSync('src/ui.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
     expect(readFileSync('src/charts.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);

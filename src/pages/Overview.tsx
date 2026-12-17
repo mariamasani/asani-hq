@@ -64,7 +64,7 @@ export default function Overview() {
 
   const today = dayKey(new Date());
   const todays = (cal.data?.items || []).filter((i: CalItem) => itemDay(i.start) === today && i.collection !== 'tasks');
-  const openItem = (i: CalItem) => i.source === 'google' ? i.link && window.open(i.link, '_blank', 'noopener') : open(i.collection, i.id);
+  const { openItem } = useActions();
 
   const body: Record<string, () => ReactNode> = {
     sales: () => !d ? null : d.sales.month?.connected === false ? <NotConnected what="Shopify" /> : d.sales.month?.error ? <div className="error">{d.sales.month.error}</div> :

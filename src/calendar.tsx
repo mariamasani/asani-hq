@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { COLLECTION_MAP } from '../shared/collections';
 import { api, dayKey, useApi, useSession } from './lib';
 import { I } from './ui';
@@ -6,12 +6,27 @@ import { I } from './ui';
 export interface CalItem { id: string; collection: string; source: 'hq' | 'google'; title: string; start: string; end?: string; allDay?: boolean;
   category: string; status?: string | null; done?: boolean; link?: string | null; meet?: string | null; colour?: string;
   // the content planner's cards: a thumbnail, the format underneath, a status dot; published posts stay put
-  card?: boolean; thumb?: string | null; sub?: string; tone?: string; locked?: boolean }
+  card?: boolean; thumb?: string | null; sub?: string; tone?: string; locked?: boolean;
+  // Google events: full details (see functions/_lib/gcal.ts)
+  canEdit?: boolean; meetLabel?: string | null; myResponse?: string | null; recurring?: boolean; attendees?: { email: string; name: string | null; response: string; organizer: boolean; self: boolean; optional: boolean }[];
+  description?: string | null; location?: string | null; phone?: string | null; organizer?: { email: string | null; name: string | null; self: boolean } | null;
+  attachments?: { title: string; url: string; icon: string | null; mime: string | null }[]; reminders?: { useDefault: boolean; overrides: { method: string; minutes: number }[] }; notes?: string | null;
+  // Planner items: project milestones and deadlines, task details
+  kind?: 'milestone' | 'deadline'; record?: string; milestone?: string; project?: string | null; recurrence?: string | null; subtasks?: [number, number] | null;
+  assignee?: string | null; priority?: string | null }
 // 'thisweek' and 'twoweeks' are day-cell grids like the month (used by the content calendar)
 export type View = 'day' | 'week' | 'month' | 'agenda' | 'thisweek' | 'twoweeks';
 const CELL_DAYS: Partial<Record<View, number>> = { thisweek: 7, twoweeks: 14 };
 
-const H0 = 6, H1 = 22, SLOT = 48;
+const SLOT = 48;
+// where a drag started inside a block, in minutes from its top, so a dropped event keeps its place under the pointer
+let grab = 0;
+const startDrag = (e: React.DragEvent, i: CalItem) => {
+  e.dataTransfer.setData('text/cal', JSON.stringify(i)); e.dataTransfer.effectAllowed = 'move';
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  grab = (e.currentTarget as HTMLElement).classList.contains('block') ? Math.max(0, Math.floor(((e.clientY - r.top) / SLOT) * 4) * 15) : 0;
+};
+export const canDrag = (i: CalItem) => !i.locked && (i.source === 'hq' || !!i.canEdit);
 export const itemDay = (s: string) => s.length <= 10 ? s : dayKey(new Date(s));
 export const itemTime = (i: CalItem) => i.allDay || i.start.length <= 10 ? 'All day' : new Date(i.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 export const sourceLabel = (c: string) => c === 'google' ? 'Google Calendar' : COLLECTION_MAP[c]?.singular || c;
@@ -36,42 +51,69 @@ export function useColour() {
 }
 
 // the new date value for an item moved to a new day (keeps its time) or a new day + time
-export function movedValue(i: CalItem, day: string, hour?: number) {
+export function movedValue(i: CalItem, day: string, hour?: number, minute = 0) {
   const def = COLLECTION_MAP[i.collection]; if (!def?.dateField) return null;
   const f = def.fields.find(x => x.key === def.dateField)!;
   if (f.type === 'date') return day;
   const prev = i.start && i.start.length > 10 ? new Date(i.start) : null;
   const d = new Date(day + 'T00:00:00');
-  d.setHours(hour ?? prev?.getHours() ?? (i.start ? 9 : 18), hour != null ? 0 : prev?.getMinutes() ?? 0, 0, 0);
+  d.setHours(hour ?? prev?.getHours() ?? (i.start ? 9 : 18), hour != null ? minute : prev?.getMinutes() ?? 0, 0, 0);
   return d.toISOString();
 }
-export async function moveItem(i: CalItem, day: string, hour?: number) {
-  const value = movedValue(i, day, hour); if (value == null) return;
+const plusDays = (k: string, n: number) => { const d = new Date(k + 'T12:00:00'); d.setDate(d.getDate() + n); return dayKey(d); };
+// a Google event moved to a new day (keeps its time and length) or to a time (keeps its length; an all-day event becomes an hour)
+export function movedEvent(i: CalItem, day: string, hour?: number, minute = 0): { start: string; end: string; allDay: boolean } {
+  const allDay = !!i.allDay || i.start.length <= 10;
+  if (allDay && hour == null) {
+    const first = itemDay(i.start), lastDay = i.end ? plusDays(i.end.slice(0, 10), -1) : first;   // Google's all-day end is the day after
+    const span = Math.max(0, Math.round((+new Date(lastDay + 'T12:00:00') - +new Date(first + 'T12:00:00')) / 86400000));
+    return { start: day, end: plusDays(day, span), allDay: true };
+  }
+  const s = allDay ? null : new Date(i.start), len = allDay || !i.end ? 3600000 : +new Date(i.end) - +s!;
+  const n = new Date(day + 'T00:00:00');
+  n.setHours(hour ?? s!.getHours(), hour != null ? minute : s!.getMinutes(), 0, 0);
+  return { start: n.toISOString(), end: new Date(+n + len).toISOString(), allDay: false };
+}
+export async function moveItem(i: CalItem, day: string, hour?: number, minute = 0) {
+  if (i.source === 'google') { await api(`/calendar/events/${encodeURIComponent(i.id)}`, { method: 'PATCH', body: movedEvent(i, day, hour, minute) }); return; }
+  if (i.kind === 'milestone' && i.record) {
+    // a milestone lives on its project: change just its day
+    const p = await api<any>(`/records/projects/${i.record}`);
+    await api(`/records/projects/${i.record}`, { method: 'PATCH', body: { milestones: (p.milestones || []).map((m: any) => m.id === i.milestone ? { ...m, date: day } : m) } });
+    return;
+  }
+  const value = movedValue(i, day, hour, minute); if (value == null) return;
   await api(`/records/${i.collection}/${i.id}`, { method: 'PATCH', body: { [COLLECTION_MAP[i.collection].dateField!]: value } });
 }
+const dropMinute = (e: React.DragEvent) => Math.floor(((e.nativeEvent as DragEvent).offsetY / SLOT) * 4) * 15 - grab;
 
 function Ev({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
   const colour = useColour();
   const c = i.colour || colour(i.category);
   if (i.card) return <span className={'ev-card' + (i.locked ? ' locked' : '') + (i.thumb ? '' : ' no-thumb')} data-id={`${i.collection}:${i.id}`} title={`${i.title}${i.status ? ' · ' + i.status : ''}`}
-    draggable={!i.locked && i.source === 'hq'} style={{ ['--pc' as any]: c }} onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify(i))}
+    draggable={canDrag(i)} style={{ ['--pc' as any]: c }} onDragStart={e => startDrag(e, i)}
     onClick={e => { e.stopPropagation(); onItem(i); }}>
     {i.thumb && <span className="ev-thumb"><img src={i.thumb} alt="" loading="lazy" referrerPolicy="no-referrer" onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} /></span>}
     <span className="ev-body"><span className="ev-title">{i.title || 'Untitled'}</span>{i.sub && <span className="ev-sub">{i.sub}</span>}</span>
     {i.status && <span className={'sdot ' + (i.tone || '')} aria-label={i.status} />}
   </span>;
-  return <span className={`ev ${i.source}${i.done ? ' done' : ''}`} data-id={`${i.collection}:${i.id}`} title={`${i.title} · ${sourceLabel(i.collection)}`} draggable={i.source === 'hq'}
-    style={{ ['--evc' as any]: c, ['--evc-bg' as any]: c + '26' }} onDragStart={e => e.dataTransfer.setData('text/cal', JSON.stringify(i))}
+  return <span className={`ev ${i.source}${i.done ? ' done' : ''}${i.kind ? ' ' + i.kind : ''}${i.myResponse === 'declined' ? ' declined' : ''}`} data-id={`${i.collection}:${i.id}`} title={`${i.title} · ${i.kind === 'milestone' ? 'Milestone' : sourceLabel(i.collection)}`} draggable={canDrag(i)}
+    style={{ ['--evc' as any]: c, ['--evc-bg' as any]: c + '26' }} onDragStart={e => startDrag(e, i)}
     onClick={e => { e.stopPropagation(); onItem(i); }}>
-    {i.source === 'google' && <span className="g-mark">G</span>}<span>{i.allDay || i.start.length <= 10 ? '' : itemTime(i) + ' '}{i.title}</span>
+    {i.source === 'google' && <span className="g-mark">G</span>}{i.kind === 'milestone' && <span className="ms-mark">{I.diamond}</span>}<span>{i.allDay || i.start.length <= 10 ? '' : itemTime(i) + ' '}{i.title}</span>
   </span>;
 }
 
-export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove, filter, onMore }: {
-  view: View; anchor: Date; items: CalItem[]; onItem: (i: CalItem) => void; onSlot?: (day: string, hour?: number) => void; onMoved?: () => void; filter?: (i: CalItem) => boolean;
-  onMove?: (i: CalItem, day: string, hour?: number) => Promise<void>;   // replaces the default save, e.g. to update the page straight away
+export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove, filter, onMore, onResize, hours = [6, 22], scroll, highlight }: {
+  view: View; anchor: Date; items: CalItem[]; onItem: (i: CalItem) => void; onSlot?: (day: string, hour?: number, minute?: number) => void; onMoved?: () => void; filter?: (i: CalItem) => boolean;
+  onMove?: (i: CalItem, day: string, hour?: number, minute?: number) => Promise<void>;   // replaces the default save, e.g. to update the page straight away
   onMore?: (day: string) => void;                                         // "+3 more" in a month cell
+  onResize?: (i: CalItem, end: string) => Promise<void>;                  // drag the bottom of a Google event to change its length
+  hours?: [number, number];                                               // the time grid's first and last hour
+  scroll?: boolean;                                                       // the time grid scrolls in its own box, opening at the working day
+  highlight?: string | null;                                              // an item to mark, e.g. the one open in the side panel
 }) {
+  const [H0, H1] = hours;
   const { toast } = useSession();
   const list = useMemo(() => items.filter(filter || (() => true)), [items, filter]);
   const byDay = useMemo(() => { const m: Record<string, CalItem[]> = {}; for (const i of list) (m[itemDay(i.start)] ||= []).push(i); return m; }, [list]);
@@ -79,8 +121,22 @@ export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove,
   const drop = async (e: React.DragEvent, day: string, hour?: number) => {
     e.preventDefault(); setOver(null);
     const raw = e.dataTransfer.getData('text/cal'); if (!raw) return;
-    try { const i = JSON.parse(raw); if (onMove) await onMove(i, day, hour); else { await moveItem(i, day, hour); toast('Moved'); } onMoved?.(); } catch (err: any) { toast(err.message); }
+    const minute = hour != null ? dropMinute(e) : undefined;
+    try { const i = JSON.parse(raw); if (onMove) await onMove(i, day, hour, minute); else { await moveItem(i, day, hour, minute); toast('Moved'); } onMoved?.(); } catch (err: any) { toast(err.message); }
+    grab = 0;
   };
+  const [dragging, setDragging] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // while anything is being dragged, blocks let drops through to the time slots underneath
+  useEffect(() => { const off = () => setDragging(false); window.addEventListener('dragend', off); window.addEventListener('drop', off); return () => { window.removeEventListener('dragend', off); window.removeEventListener('drop', off); }; }, []);
+  // open the scrolling time grid at the working day (or just before now, if that's later)
+  useEffect(() => {
+    if (!scroll || !box.current || (view !== 'day' && view !== 'week')) return;
+    // the working day first: from 7:30, or a little before now in the evening
+    const shown = box.current.clientHeight / SLOT - 1.5, now = new Date().getHours() + new Date().getMinutes() / 60;
+    const h = Math.max(H0, Math.min(Math.max(7.5, now + 1.5 - shown), H1 - shown));
+    box.current.scrollTop = (h - H0) * SLOT;
+  }, [scroll, view]);
   const today = dayKey(new Date());
 
   if (view === 'month') {
@@ -130,38 +186,77 @@ export function Calendar({ view, anchor, items, onItem, onSlot, onMoved, onMove,
   // day + week time grid
   const { from } = rangeFor(view, anchor);
   const days = Array.from({ length: view === 'week' ? 7 : 1 }, (_, n) => addDays(from, n));
-  const hours = Array.from({ length: H1 - H0 }, (_, n) => H0 + n);
+  const hourRows = Array.from({ length: H1 - H0 }, (_, n) => H0 + n);
   const cols = `52px repeat(${days.length}, minmax(0, 1fr))`;
   const nowTop = ((new Date().getHours() + new Date().getMinutes() / 60) - H0) * SLOT;
-  return <div className="tg" style={{ gridTemplateColumns: cols }}>
+  const grid = <div className={'tg' + (dragging ? ' dragging' : '') + (scroll ? ' sticky' : '')} style={{ gridTemplateColumns: cols }}
+    onDragStart={() => setDragging(true)} onDragEnter={() => setDragging(true)} onDragEnd={() => { setDragging(false); setOver(null); }}>
     <div className="h" />{days.map(d => <div key={dayKey(d)} className={'h' + (dayKey(d) === today ? ' today' : '')}>{d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' })}</div>)}
     <div className="allday tiny muted" style={{ textAlign: 'right' }}>all day</div>
     {days.map(d => { const k = dayKey(d); return <div key={k} className="allday" onDragOver={e => e.preventDefault()} onDrop={e => drop(e, k)}>
       {(byDay[k] || []).filter(i => i.allDay || i.start.length <= 10).map(i => <Ev key={i.collection + i.id} i={i} onItem={onItem} />)}</div>; })}
-    <div className="gutter">{hours.map(h => <div key={h} style={{ height: SLOT, transform: 'translateY(-7px)' }}>{String(h).padStart(2, '0')}:00</div>)}</div>
+    <div className="gutter">{hourRows.map(h => <div key={h} style={{ height: SLOT, transform: 'translateY(-7px)' }}>{String(h).padStart(2, '0')}:00</div>)}</div>
     {days.map(d => {
       const k = dayKey(d);
       const timed = (byDay[k] || []).filter(i => !(i.allDay || i.start.length <= 10));
       return <div key={k} className="colm">
-        {hours.map(h => <div key={h} className={'slot' + (over === k + h ? ' hover' : '')} onDragOver={e => { e.preventDefault(); setOver(k + h); }} onDragLeave={() => setOver(null)}
-          onDrop={e => drop(e, k, h)} onDoubleClick={() => onSlot?.(k, h)} />)}
+        {hourRows.map(h => <div key={h} className={'slot' + (over === k + h ? ' hover' : '')} onDragOver={e => { e.preventDefault(); setOver(k + h); }} onDragLeave={() => setOver(null)}
+          onDrop={e => drop(e, k, h)} onDoubleClick={e => onSlot?.(k, h, Math.floor(((e.nativeEvent as MouseEvent).offsetY / SLOT) * 2) * 30)} />)}
         {k === today && nowTop > 0 && nowTop < (H1 - H0) * SLOT && <div className="now-line" style={{ top: nowTop }} />}
-        {timed.map(i => <Block key={i.collection + i.id} i={i} onItem={onItem} />)}
+        {layout(timed).map(({ i, col, of }) => <Block key={i.collection + i.id} i={i} onItem={onItem} h0={H0} col={col} of={of} onResize={onResize} on={highlight === i.collection + ':' + i.id} />)}
       </div>;
     })}
   </div>;
+  return scroll ? <div className="tg-scroll" ref={box}>{grid}</div> : grid;
 }
 
-function Block({ i, onItem }: { i: CalItem; onItem: (i: CalItem) => void }) {
+// side by side when times overlap, like a paper diary: each block gets a column within its cluster
+function layout(items: CalItem[]) {
+  const span = (i: CalItem) => { const s = +new Date(i.start); return [s, i.end ? Math.max(+new Date(i.end), s + 15 * 60000) : s + 30 * 60000]; };
+  const sorted = [...items].sort((a, b) => span(a)[0] - span(b)[0] || span(b)[1] - span(a)[1]);
+  const out: { i: CalItem; col: number; of: number }[] = [];
+  let cluster: { i: CalItem; col: number; of: number }[] = [], ends: number[] = [], clusterEnd = -1;
+  const flush = () => { for (const c of cluster) c.of = ends.length; out.push(...cluster); cluster = []; ends = []; };
+  for (const i of sorted) {
+    const [s, e] = span(i);
+    if (s >= clusterEnd) { flush(); clusterEnd = -1; }
+    let col = ends.findIndex(x => x <= s); if (col < 0) { col = ends.length; ends.push(e); } else ends[col] = e;
+    cluster.push({ i, col, of: 0 }); clusterEnd = Math.max(clusterEnd, e);
+  }
+  flush();
+  return out;
+}
+
+function Block({ i, onItem, h0, col = 0, of = 1, onResize, on }: { i: CalItem; onItem: (i: CalItem) => void; h0: number; col?: number; of?: number; onResize?: (i: CalItem, end: string) => Promise<void>; on?: boolean }) {
   const colour = useColour();
-  const s = new Date(i.start), e = i.end ? new Date(i.end) : new Date(s.getTime() + 30 * 60000);
-  const top = Math.max(0, (s.getHours() + s.getMinutes() / 60 - H0) * SLOT);
-  const height = Math.max(20, ((e.getTime() - s.getTime()) / 3600000) * SLOT - 2);
+  const [extra, setExtra] = useState(0);            // minutes added while the bottom edge is being dragged
+  const s = new Date(i.start), e0 = i.end ? new Date(i.end) : new Date(s.getTime() + 30 * 60000);
+  const e = new Date(+e0 + extra * 60000);
+  // an event that began before the grid's first hour starts at the top
+  const startH = s.getHours() + s.getMinutes() / 60, dayStart = dayKey(s);
+  const top = Math.max(0, (startH - h0) * SLOT);
+  const endH = dayKey(e) !== dayStart ? 24 : e.getHours() + e.getMinutes() / 60;
+  const height = Math.max(20, (endH - Math.max(startH, h0)) * SLOT - 2);
   const c = i.colour || colour(i.category);
-  return <div className={`block ${i.source}`} style={{ top, height, ['--evc' as any]: c, ['--evc-bg' as any]: c + '2E' }} draggable={i.source === 'hq'}
-    onDragStart={ev => ev.dataTransfer.setData('text/cal', JSON.stringify(i))} onClick={() => onItem(i)} title={i.title}>
-    <div className="row nowrap" style={{ gap: 4 }}>{i.source === 'google' && <span className="g-mark">G</span>}<b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.title}</b></div>
-    {height >= 36 && <div className="muted">{itemTime(i)}</div>}
+  const resizable = !!onResize && i.source === 'google' && !!i.canEdit;
+  const resize = (ev: React.PointerEvent) => {
+    ev.stopPropagation(); ev.preventDefault();
+    const y0 = ev.clientY, el = ev.currentTarget as HTMLElement; el.setPointerCapture(ev.pointerId);
+    let mins = 0;
+    const move = (m: PointerEvent) => { mins = Math.round(((m.clientY - y0) / SLOT) * 4) * 15; mins = Math.max(mins, 15 - (+e0 - +s) / 60000); setExtra(mins); };
+    const up = async () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up);
+      if (mins) { try { await onResize!(i, new Date(+e0 + mins * 60000).toISOString()); } finally { setExtra(0); } }
+    };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up);
+  };
+  const time = `${s.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} – ${e.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  return <div className={`block ${i.source}${i.done ? ' done' : ''}${on ? ' on' : ''}${i.myResponse === 'declined' ? ' declined' : ''}${extra ? ' resizing' : ''}`} data-id={`${i.collection}:${i.id}`}
+    style={{ top, height, left: `calc(${(col / of) * 100}% + 3px)`, width: `calc(${100 / of}% - 6px)`, right: 'auto', ['--evc' as any]: c, ['--evc-bg' as any]: c + '2E' }} draggable={canDrag(i)}
+    onDragStart={ev => startDrag(ev, i)} onClick={() => onItem(i)} title={`${i.title} · ${time}`}>
+    <div className="row nowrap" style={{ gap: 4 }}>{i.meet && <span className="b-video">{I.video}</span>}<b style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.title}</b></div>
+    {height >= 36 && <div className="b-time">{i.source === 'google' ? time : itemTime(i)}</div>}
+    {resizable && <span className="block-resize" onPointerDown={resize} onClick={ev => ev.stopPropagation()} aria-hidden="true" />}
   </div>;
 }
 
@@ -195,34 +290,4 @@ export function CalNav({ view, anchor, setAnchor }: { view: View; anchor: Date; 
     <button className="icon-btn" onClick={() => step(1)} aria-label="Next">{I.right}</button>
     <span className="display" style={{ fontSize: 22, marginLeft: 6 }}>{label}</span>
   </div>;
-}
-
-// Google event composer: only offered when the person's calendar can take new events
-export function EventDrawer({ initial, onClose, onDone }: { initial: { day: string; hour?: number }; onClose: () => void; onDone: () => void }) {
-  const { toast } = useSession();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const [f, setF] = useState({ title: '', day: initial.day, time: initial.hour != null ? `${pad(initial.hour)}:00` : '10:00', mins: 60, allDay: false as boolean, location: '' });
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { setErr(null); }, [f.title]);
-  const save = async () => {
-    try {
-      const start = f.allDay ? f.day : new Date(`${f.day}T${f.time}:00`).toISOString();
-      const end = f.allDay ? undefined : new Date(new Date(`${f.day}T${f.time}:00`).getTime() + f.mins * 60000).toISOString();
-      await api('/calendar/events', { body: { title: f.title, start, end, allDay: f.allDay, location: f.location } });
-      toast('Added to Google Calendar'); onDone(); onClose();
-    } catch (e: any) { setErr(e.message); }
-  };
-  return <div className="modal-scrim" onClick={onClose}><div className="modal" style={{ padding: 22 }} onClick={e => e.stopPropagation()}>
-    <div className="row" style={{ marginBottom: 14 }}><span className="g-mark" style={{ width: 18, height: 18, fontSize: 10 }}>G</span><h2>New Google Calendar event</h2></div>
-    {err && <div className="error" style={{ marginBottom: 10 }}>{err}</div>}
-    <div className="form-grid">
-      <label className="field wide">Title<input className="input" autoFocus value={f.title} onChange={e => setF({ ...f, title: e.target.value })} /></label>
-      <label className="field">Day<input className="input" type="date" value={f.day} onChange={e => setF({ ...f, day: e.target.value })} /></label>
-      {!f.allDay && <label className="field">Time<input className="input" type="time" value={f.time} onChange={e => setF({ ...f, time: e.target.value })} /></label>}
-      {!f.allDay && <label className="field">Length<select className="select input" value={f.mins} onChange={e => setF({ ...f, mins: +e.target.value })}>{[15, 30, 45, 60, 90, 120, 180].map(m => <option key={m} value={m}>{m < 60 ? `${m} min` : `${m / 60} hr`}</option>)}</select></label>}
-      <label className="field">Location<input className="input" value={f.location} onChange={e => setF({ ...f, location: e.target.value })} /></label>
-      <label className="check wide"><input type="checkbox" checked={f.allDay} onChange={e => setF({ ...f, allDay: e.target.checked })} />All day</label>
-    </div>
-    <div className="row" style={{ marginTop: 18 }}><button className="btn" disabled={!f.title} onClick={save}>Add event</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
-  </div></div>;
 }

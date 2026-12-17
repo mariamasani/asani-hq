@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { COLLECTION_MAP, optionLabel, type Field } from '../shared/collections';
+import type { Milestone, Subtask } from '../shared/planner';
 import { Link, useLocation } from 'react-router-dom';
 import { api, ago, download, fmtDate, gbp, toCsv, useSession } from './lib';
 import { Drawer, Empty, I, MediaPreview, Person, Seg, Status, Embed, embedUrl, mediaKind } from './ui';
@@ -52,10 +53,11 @@ export function Cell({ f, v }: { f: Field; v: any }) {
     case 'url': case 'image': return <a href={v} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="row nowrap" style={{ gap: 4 }}>{embedUrl(v) ? 'preview' : 'open'} {I.ext}</a>;
     case 'checkbox': return <>{v ? 'Yes' : '–'}</>;
     case 'file': return <span className="badge blue">file</span>;
+    case 'checklist': case 'milestones': return Array.isArray(v) ? <span className="num">{v.filter((x: any) => x.done).length}/{v.length}</span> : <span className="muted">–</span>;
     default: return <>{String(v).length > 70 ? String(v).slice(0, 70) + '…' : String(v)}</>;
   }
 }
-const plain = (f: Field, v: any, dir: any) => v == null ? '' : Array.isArray(v) ? v.join('; ') : f.type === 'user' ? dir.users.find((u: any) => u.id === v)?.name || v : v;
+const plain = (f: Field, v: any, dir: any) => v == null ? '' : (f.type === 'checklist' || f.type === 'milestones') && Array.isArray(v) ? v.map((x: any) => `${x.done ? '[x]' : '[ ]'} ${x.text || x.title}${x.date ? ' ' + x.date : ''}`).join('; ') : Array.isArray(v) ? v.join('; ') : f.type === 'user' ? dir.users.find((u: any) => u.id === v)?.name || v : v;
 
 export function FieldInput({ f, value, onChange }: { f: Field; value: any; onChange: (v: any) => void }) {
   const { me, dir } = useSession();
@@ -114,8 +116,45 @@ export function FieldInput({ f, value, onChange }: { f: Field; value: any; onCha
       {value ? <a className="btn ghost sm" href={`/api/files/${value}`} target="_blank" rel="noreferrer">View file {I.ext}</a> : <span className="small muted">No file</span>}
       <label className="btn ghost sm">{busy ? 'Uploading…' : value ? 'Replace' : 'Upload'}<input hidden type="file" onChange={e => e.target.files?.[0] && upload(e.target.files[0], false)} /></label>
     </div>;
+    case 'checklist': return <ChecklistInput value={Array.isArray(value) ? value : []} onChange={onChange} />;
+    case 'milestones': return <MilestonesInput value={Array.isArray(value) ? value : []} onChange={onChange} />;
     default: return <input className="input" value={v} placeholder={f.placeholder} onChange={e => onChange(e.target.value)} />;
   }
+}
+
+const newSid = () => Math.random().toString(36).slice(2, 10);
+// a task's subtasks: tick, rename, remove, and a line to add one (Enter adds)
+export function ChecklistInput({ value, onChange, compact }: { value: Subtask[]; onChange: (v: Subtask[]) => void; compact?: boolean }) {
+  const [text, setText] = useState('');
+  const add = () => { const t = text.trim(); if (!t) return; onChange([...value, { id: newSid(), text: t, done: false }]); setText(''); };
+  return <div className={'checklist' + (compact ? ' compact' : '')}>
+    {value.map((x, n) => <div key={x.id} className={'cl-row' + (x.done ? ' done' : '')}>
+      <input type="checkbox" className="tick" checked={x.done} aria-label={`Done: ${x.text}`} onChange={e => onChange(value.map((y, m) => m === n ? { ...y, done: e.target.checked } : y))} />
+      <input className="cl-text" value={x.text} aria-label="Subtask" onChange={e => onChange(value.map((y, m) => m === n ? { ...y, text: e.target.value } : y))} />
+      <button type="button" className="icon-btn sm" aria-label={`Remove ${x.text}`} onClick={() => onChange(value.filter((_, m) => m !== n))}>{I.x}</button>
+    </div>)}
+    <div className="cl-row add"><span className="cl-plus">{I.plus}</span>
+      <input className="cl-text" value={text} placeholder="Add a subtask" aria-label="Add a subtask" onChange={e => setText(e.target.value)}
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} onBlur={add} /></div>
+  </div>;
+}
+// a project's milestones: a title and a day each; they show on the Planner calendar
+export function MilestonesInput({ value, onChange }: { value: Milestone[]; onChange: (v: Milestone[]) => void }) {
+  const [f, setF] = useState({ title: '', date: '' });
+  const add = () => { if (!f.title.trim()) return; onChange([...value, { id: newSid(), title: f.title.trim(), date: f.date || null, done: false }]); setF({ title: '', date: '' }); };
+  const set = (n: number, p: Partial<Milestone>) => onChange(value.map((y, m) => m === n ? { ...y, ...p } : y));
+  return <div className="checklist milestones">
+    {value.map((x, n) => <div key={x.id} className={'cl-row' + (x.done ? ' done' : '')}>
+      <input type="checkbox" className="tick" checked={x.done} aria-label={`Reached: ${x.title}`} onChange={e => set(n, { done: e.target.checked })} />
+      <input className="cl-text" value={x.title} aria-label="Milestone" onChange={e => set(n, { title: e.target.value })} />
+      <input className="input sm cl-date" type="date" value={x.date || ''} aria-label="Milestone date" onChange={e => set(n, { date: e.target.value || null })} />
+      <button type="button" className="icon-btn sm" aria-label={`Remove ${x.title}`} onClick={() => onChange(value.filter((_, m) => m !== n))}>{I.x}</button>
+    </div>)}
+    <div className="cl-row add"><span className="cl-plus">{I.plus}</span>
+      <input className="cl-text" value={f.title} placeholder="Add a milestone" aria-label="Add a milestone" onChange={e => setF({ ...f, title: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} />
+      <input className="input sm cl-date" type="date" value={f.date} aria-label="New milestone date" onChange={e => setF({ ...f, date: e.target.value })} />
+      <button type="button" className="btn ghost sm" disabled={!f.title.trim()} onClick={add}>Add</button></div>
+  </div>;
 }
 const toLocal = (iso: string) => { const d = new Date(iso); if (isNaN(+d)) return ''; return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
@@ -207,7 +246,7 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
         <div className="form-grid">
           {fields.map(f => f.type === 'checkbox'
             ? <div key={f.key} className="field wide"><FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />{f.help && <span className="help">{f.help}</span>}</div>
-            : f.type === 'media' ? <div key={f.key} className="field wide">{f.label}{f.required && ' *'}
+            : f.type === 'media' || f.type === 'checklist' || f.type === 'milestones' ? <div key={f.key} className="field wide">{f.label}{f.required && ' *'}
               <FieldInput f={f} value={form[f.key]} onChange={v => setForm(s => ({ ...s, [f.key]: v }))} />
               {f.help && <span className="help">{f.help}</span>}</div>
             : <label key={f.key} className={'field' + (f.wide || f.type === 'longtext' || f.type === 'multiselect' || f.type === 'relations' ? ' wide' : '')}>

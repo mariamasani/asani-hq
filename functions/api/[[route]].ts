@@ -17,6 +17,8 @@ import * as camp from '../_lib/campaigns';
 import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
 import { LISTS, POST_FORMATS, campaignStage, cleanFolder, duplicateData, libraryCategory, libraryItem, placePostStatus } from '../../shared/collections';
+import { cleanChecklist, cleanMilestones, nextDue } from '../../shared/planner';
+import { deleteCalendarEvent, getCalendarEvent, updateCalendarEvent } from '../_lib/gcal';
 import { checkFolder, createFolder, libraryFolders, removeFolder, renameFolder } from '../_lib/library';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import type { Pillar } from '../_lib/feed';
@@ -791,6 +793,9 @@ function cleanData(collection: string, input: Record<string, any>) {
     if (v !== null && collection === 'campaigns' && f.key === 'status') v = campaignStage(String(v));
     if (v !== null && collection === 'library' && f.key === 'type') v = libraryCategory(String(v));
     if (v !== null && collection === 'library' && f.key === 'folder') v = cleanFolder(v);
+    if (f.type === 'checklist') v = cleanChecklist(v);
+    if (f.type === 'milestones') v = cleanMilestones(v);
+    if (v !== null && f.key === 'recurrence' && !(f.options || []).includes(String(v))) v = null;
     if (typeof v === 'string') v = v.slice(0, 20000);
     out[f.key] = v;
   }
@@ -884,6 +889,23 @@ app.post('/records/:collection', async c => {
   return c.json({ ...rowOut(row), _automation: automation });
 });
 
+// a repeating task, ticked off, adds its next one (once: the finished task remembers it, so un-ticking and ticking again adds no second copy)
+async function repeatTask(env: Env, actor: string, collection: string, id: string, before: any, after: any) {
+  if (collection !== 'tasks' || !after.recurrence || after.status !== 'completed' || before.status === 'completed' || after.next_id) return null;
+  const due = after.due || new Date().toISOString().slice(0, 10);
+  const next: any = { ...after, status: 'not started', due: nextDue(due, after.recurrence) };
+  if (after.start && after.due) next.start = nextDue(after.start, after.recurrence);
+  if (Array.isArray(after.subtasks)) next.subtasks = after.subtasks.map((x: any) => ({ ...x, done: false }));
+  delete next.next_id; delete next.auto_from; delete next.offset_days;
+  const nid = newId('task');
+  await env.DB.prepare('INSERT INTO records (id, collection, data, created_by, updated_by) VALUES (?,?,?,?,?)').bind(nid, 'tasks', JSON.stringify(next), actor, actor).run();
+  await env.DB.prepare('UPDATE records SET data = ? WHERE id = ?').bind(JSON.stringify({ ...after, next_id: nid }), id).run();
+  after.next_id = nid;
+  await audit(env, actor, 'automation', 'tasks', nid, `Added the next “${titleOf('tasks', next)}” (repeats ${after.recurrence})`);
+  const d = new Date(next.due.length <= 10 ? next.due + 'T12:00:00' : next.due);
+  return `Done. The next one is due ${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/London' })}`;
+}
+
 // one record change, with the same permission check, history and automations wherever it comes from
 async function updateRecord(c: any, collection: string, id: string, input: Record<string, any>) {
   const u = c.get('user');
@@ -901,7 +923,8 @@ async function updateRecord(c: any, collection: string, id: string, input: Recor
   const names = Object.keys(changes).map(k => def.fields.find(f => f.key === k)?.label.toLowerCase() || k).join(', ');
   await audit(c.env, u.id, 'update', def.key, row.id, `Changed ${names} on “${titleOf(def.key, after)}”`, changes, ip(c));
   await notifyAssignee(c, def, row.id, before, after);
-  const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after) || await camp.syncTouchTask(c.env, u.id, def.key, row.id, before, after);
+  const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after) || await camp.syncTouchTask(c.env, u.id, def.key, row.id, before, after)
+    || await repeatTask(c.env, u.id, def.key, row.id, before, after);
   return { status: 200, body: { ...rowOut({ ...row, data: JSON.stringify(after), updated_by: u.id, updated_at: now() }), _automation: automation } };
 }
 // Brand Library folders, inside a category. Files keep their folder on themselves; removing a folder moves its files to the top.
@@ -1139,7 +1162,18 @@ app.get('/calendar', async c => {
         start: when, allDay: String(when).length <= 10, status: def.statusField ? d[def.statusField] : null,
         category: d.reminder ? 'reminder' : d.category || def.calendarCategory || 'admin', assignee: d.assignee || d.owner || null, priority: d.priority || null,
         done: ['completed', 'published', 'sent', 'launched'].includes(d.status),
+        ...(r.collection === 'tasks' ? { project: d.project || null, recurrence: d.recurrence || null, subtasks: Array.isArray(d.subtasks) ? [d.subtasks.filter((x: any) => x.done).length, d.subtasks.length] : null } : {}),
+        ...(r.collection === 'projects' ? { kind: 'deadline' } : {}),
       });
+    }
+    // project milestones sit on the calendar too, on their own day
+    if (cols.some(d => d.key === 'projects')) for (const r of results.filter(r => r.collection === 'projects')) {
+      const d = JSON.parse(r.data);
+      for (const m of Array.isArray(d.milestones) ? d.milestones : []) {
+        if (!m.date || m.date < from.slice(0, 10) || m.date > to.slice(0, 10)) continue;
+        items.push({ id: `${r.id}~${m.id}`, record: r.id, milestone: m.id, collection: 'projects', source: 'hq', kind: 'milestone', title: m.title, sub: d.name,
+          start: m.date, allDay: true, status: m.done ? 'reached' : null, category: d.category || 'admin', assignee: d.owner || null, done: !!m.done });
+      }
     }
   }
   const g = await calendarEvents(c.env, u.id, from, to);
@@ -1148,16 +1182,47 @@ app.get('/calendar', async c => {
   return c.json({ items, google: { connected: g.connected, available: g.available, error: (g as any).error || null } });
 });
 
+// Google Calendar events: created, read, changed and deleted in the person's own calendar (see _lib/gcal.ts)
+const gcalError = (c: any, e: any) => c.json({ error: e.message }, (e.status === 404 || e.status === 410 ? 404 : e.status === 403 ? 403 : 400) as any);
 app.post('/calendar/events', async c => {
   const u = c.get('user');
   if (!may(c, 'planner', 'create')) return forbid(c);
-  const body = await c.req.json<any>();
+  const body = await c.req.json<any>().catch(() => ({}));
   if (!body.title || !body.start) return c.json({ error: 'Add a title and a start time.' }, 400);
   try {
     const ev = await createCalendarEvent(c.env, u.id, body);
     await audit(c.env, u.id, 'create', 'calendar_event', ev.id, `Added Google Calendar event “${String(body.title).slice(0, 80)}”`, null, ip(c));
     return c.json(ev);
-  } catch (e: any) { return c.json({ error: e.message }, 400); }
+  } catch (e: any) { return gcalError(c, e); }
+});
+app.get('/calendar/events/:id', async c => {
+  if (!may(c, 'planner')) return forbid(c);
+  try { return c.json(await getCalendarEvent(c.env, c.get('user').id, c.req.param('id'))); } catch (e: any) { return gcalError(c, e); }
+});
+app.patch('/calendar/events/:id', async c => {
+  const u = c.get('user');
+  if (!may(c, 'planner', 'create')) return forbid(c);
+  const body = await c.req.json<any>().catch(() => ({}));
+  const keys = ['title', 'start', 'end', 'allDay', 'location', 'description', 'guests', 'addMeet', 'reminders', 'attachments', 'notes', 'response'];
+  const input = Object.fromEntries(Object.entries(body).filter(([k]) => keys.includes(k)));
+  if (!Object.keys(input).length) return c.json({ error: 'Nothing to change.' }, 400);
+  if (input.start !== undefined && input.allDay === undefined) return c.json({ error: 'Say whether it is all day.' }, 400);
+  try {
+    const ev = await updateCalendarEvent(c.env, u.id, c.req.param('id'), input);
+    const what = input.response ? `Replied “${input.response}” to` : input.start && Object.keys(input).length <= 3 ? 'Moved' : 'Changed';
+    await audit(c.env, u.id, 'update', 'calendar_event', ev.id, `${what} Google Calendar event “${ev.title.slice(0, 80)}”`, null, ip(c));
+    return c.json(ev);
+  } catch (e: any) { return gcalError(c, e); }
+});
+app.delete('/calendar/events/:id', async c => {
+  const u = c.get('user');
+  if (!may(c, 'planner', 'create')) return forbid(c);
+  try {
+    const ev = await getCalendarEvent(c.env, u.id, c.req.param('id'));
+    await deleteCalendarEvent(c.env, u.id, ev.id);
+    await audit(c.env, u.id, 'delete', 'calendar_event', ev.id, `Deleted Google Calendar event “${ev.title.slice(0, 80)}”`, null, ip(c));
+    return c.json({ ok: true });
+  } catch (e: any) { return gcalError(c, e); }
 });
 
 // ═════════════════════════ search ═════════════════════════

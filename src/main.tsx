@@ -17,7 +17,7 @@ import Marketing from './pages/Marketing';
 import { CampaignWorkspace } from './pages/Campaigns';
 import Commerce from './pages/Commerce';
 import Products from './pages/Products';
-import Planner from './pages/Planner';
+import Planner, { ProjectOverview } from './pages/Planner';
 import Finance from './pages/Finance';
 import Settings from './pages/Settings';
 
@@ -207,6 +207,7 @@ function App() {
           <Route path="/marketing/:sub?" element={<SectionRoute section="marketing"><Marketing /></SectionRoute>} />
           <Route path="/commerce/:sub?" element={<SectionRoute section="commerce"><Commerce /></SectionRoute>} />
           <Route path="/products/:sub?" element={<SectionRoute section="products"><Products /></SectionRoute>} />
+          <Route path="/planner/projects/:id" element={<Guard section="planner"><ProjectOverview /></Guard>} />
           <Route path="/planner/:sub?" element={<SectionRoute section="planner"><Planner /></SectionRoute>} />
           <Route path="/finance/:sub?" element={<SectionRoute section="finance"><Finance /></SectionRoute>} />
           <Route path="/settings" element={<Settings />} />

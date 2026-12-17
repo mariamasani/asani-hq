@@ -27,10 +27,9 @@ export const SUBPAGES: Record<string, SubPage[]> = {
     { key: 'manufacturers', label: 'Manufacturers', about: 'Contacts, MOQs, lead times and quotes.' },
   ],
   planner: [
-    { key: 'today', label: 'Today', about: 'What’s due and on today.' },
-    { key: 'calendar', label: 'Calendar', about: 'Everything with a date, plus Google Calendar.' },
-    { key: 'tasks', label: 'Tasks', about: 'Everyone’s tasks.' },
-    { key: 'projects', label: 'Projects', about: 'Projects and their progress.' },
+    { key: 'calendar', label: 'Calendar', about: 'Meetings, tasks, milestones, content and launches in one place, with today alongside.' },
+    { key: 'tasks', label: 'Tasks', about: 'Tasks by when they’re due, with subtasks, repeats and a board.' },
+    { key: 'projects', label: 'Projects', about: 'Projects with their tasks, milestones, deadline and progress.' },
   ],
   finance: [
     { key: 'overview', label: 'Overview', about: 'Spending against budget.' },
@@ -44,6 +43,8 @@ const MOVED: Record<string, Record<string, { to: string; tab?: string }>> = {
   marketing: { grid: { to: 'content', tab: 'calendar' }, ideas: { to: 'content', tab: 'ideas' } },
   // orders are managed in Shopify; the Sales page shows the latest ones with a link there
   commerce: { orders: { to: 'sales' } },
+  // Today now sits inside the calendar
+  planner: { today: { to: 'calendar' } },
 };
 
 export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean }): SubPage[] {
