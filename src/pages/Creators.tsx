@@ -34,13 +34,10 @@ export default function Creators() {
       if (x == null || x === '') return 1; if (y == null || y === '') return -1;
       return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y))) * sort.dir;
     }), [all, q, status, platform, sort]);
-  const counts = Object.fromEntries(CREATOR_STATUS.map(s => [s, all.filter(r => r.status === s).length]));
   const Th = ({ k, children, r }: { k: SortKey; children: ReactNode; r?: boolean }) => <th className={r ? 'r' : ''} aria-sort={sort.key === k ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}>
     <button className="th-sort" onClick={() => setSort({ key: k, dir: sort.key === k ? (sort.dir === 1 ? -1 : 1) : (k === 'audience' || k === 'engagement' ? -1 : 1) })}>{children}{sort.key === k && (sort.dir === 1 ? I.up : I.down)}</button></th>;
 
   return <div className="stack creators" style={{ gap: 16 }}>
-    <div className="crm-pipeline" aria-label="Relationships by status">{CREATOR_STATUS.map(s => <button key={s} className={'crm-stage ' + (STATUS_TONE[s] || 'neutral') + (status === s ? ' on' : '')} onClick={() => setStatus(status === s ? '' : s)}>
-      <b className="num">{counts[s]}</b><span>{optionLabel(s)}</span></button>)}</div>
     <div className="row">
       <input className="input" style={{ maxWidth: 260 }} placeholder="Search names, handles, notes" aria-label="Search contacts" value={q} onChange={e => setQ(e.target.value)} />
       <label className="mini-select">Status<select value={status} onChange={e => setStatus(e.target.value)} aria-label="Status filter"><option value="">All</option>{CREATOR_STATUS.map(s => <option key={s} value={s}>{optionLabel(s)}</option>)}</select></label>

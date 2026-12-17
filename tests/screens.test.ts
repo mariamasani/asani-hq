@@ -144,8 +144,15 @@ describe('layout', () => {
   it('the sidebar folds away to make the page wider, and stays that way', async () => {
     await visit('/marketing/content?tab=calendar', '.studio-split');
     const before = (await page.locator('main .content, .main .content').first().boundingBox())!.width;
+    // the full logo shows, no "Headquarters" under it; folded, the favicon takes its place
+    expect(await page.isVisible('.side .brand .brand-logo')).toBe(true);
+    expect(await page.isVisible('.side .brand .brand-icon')).toBe(false);
+    expect(await page.textContent('.side .brand')).not.toContain('Headquarters');
+    expect(await page.getAttribute('.side .brand .brand-icon', 'src')).toMatch(/^\/api\/brand\/logo\/favicon/);
     await page.click('button[aria-label="Collapse sidebar"]');
     await page.waitForTimeout(300);
+    expect(await page.isVisible('.side .brand .brand-logo')).toBe(false);
+    expect(await page.isVisible('.side .brand .brand-icon')).toBe(true);
     const after = (await page.locator('.main .content').first().boundingBox())!.width;
     expect(after).toBeGreaterThan(before + 120);
     expect(await page.isVisible('.nav a .lbl')).toBe(false);
@@ -154,6 +161,16 @@ describe('layout', () => {
     await page.reload(); await page.waitForSelector('.shell.collapsed');
     await page.click('button[aria-label="Expand sidebar"]');
     await page.waitForSelector('.shell:not(.collapsed)');
+  });
+  it('Home: named Home in the sidebar, with a live clock; no coloured dots after page names', async () => {
+    await visit('/', '.home-clock');
+    expect(await page.textContent('.nav > a[href="/"]')).toContain('Home');
+    const t1 = await page.textContent('.home-clock');
+    expect(t1).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    await expect.poll(() => page.textContent('.home-clock'), { timeout: 3000 }).not.toBe(t1);   // it ticks
+    await visit('/finance/overview', '.page-head h1');
+    expect(await page.$eval('.page-head h1', e => getComputedStyle(e, '::after').content)).toMatch(/^(none|normal)$/);
+    expect(errors).toEqual([]);
   });
   it('the Overview greeting has room to breathe', async () => {
     await visit('/', 'h1.title-xl');
@@ -246,7 +263,8 @@ describe('Content Studio', () => {
     const plan = (await page.locator('.planner').boundingBox())!, box = (await page.locator('.feed-frame').boundingBox())!;
     expect(box.x).toBeGreaterThan(plan.x + plan.width - 1);
     expect(Math.abs(box.y - plan.y)).toBeLessThan(5);
-    expect(box.width).toBeLessThan(plan.width / 1.6);
+    expect(box.width).toBeGreaterThanOrEqual(399);   // a little larger than before
+    expect(box.width).toBeLessThan(plan.width);
     await expect.poll(() => tiles().count()).toBe(2);
     expect(await feed().locator(`#grid .t[data-id="${ids['Launch teaser']}"]`).count()).toBe(1);
     expect(await feed().locator(`#grid .t[data-id="${ids['Founder story']}"]`).count()).toBe(1);
@@ -660,7 +678,7 @@ describe('Campaigns', () => {
     await page.waitForSelector('.cw-head h1');
     expect(await page.textContent('.cw-head h1')).toBe('Holiday gift sets');
     expect(page.url()).toMatch(/\/marketing\/campaigns\/camp_/);
-    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Touchpoints', 'Timeline', 'Results']);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Touchpoints', 'Timeline', 'Results', 'Reporting']);
     // the New menu and old links open the same form
     await visit('/marketing/campaigns?new=1', '.camp-form');
     expect(errors).toEqual([]);
@@ -741,6 +759,23 @@ describe('Campaigns', () => {
     expect(errors).toEqual([]);
   });
 
+  it('Reporting gathers each piece of the campaign with its live link', async () => {
+    const mk = (col: string, b: any) => call(env, `/records/${col}`, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+    const gal = await (await mk('creators', { name: 'Glow Gal', status: 'posted', gifting: 'Body oil', content_link: 'https://instagram.com/p/glowgal', campaign: camp })).json() as any;
+    await mk('crm', { name: 'Spring email', channel: 'email', campaign: camp, creative: 'https://www.figma.com/design/xyz/Spring', live_link: 'https://view.example.com/spring' });
+    await visit(`/marketing/campaigns/${camp}/reporting`, '.camp-report .rep-sum');
+    expect(await page.textContent('.tabs button.on')).toBe('Reporting');
+    const inf = page.locator('.rep-sec[data-sec="influencers"] tr:has-text("Glow Gal")');
+    expect(await inf.textContent()).toContain('Body oil');
+    expect(await inf.locator('a.crm-link').getAttribute('href')).toBe('https://instagram.com/p/glowgal');
+    expect(await page.textContent('.rep-sec[data-sec="content"]')).toContain('Launch reel');
+    const em = page.locator('.rep-sec[data-sec="emails"] tr:has-text("Spring email")');
+    expect(await em.locator('a.crm-link').evaluateAll(a => a.map(x => x.getAttribute('href')))).toEqual(['https://www.figma.com/design/xyz/Spring', 'https://view.example.com/spring']);
+    expect(await em.textContent()).toContain('Add its Klaviyo campaign ID');
+    await call(env, `/records/creators/${gal.id}`, { method: 'DELETE', cookie: adminCookie });   // leaves the Influencer & PR list as the later test expects
+    expect(errors).toEqual([]);
+  });
+
   it('a campaign task in the Planner links back to its campaign', async () => {
     const t = (await data(camp)) && await env.DB.prepare("SELECT id FROM records WHERE collection = 'tasks' AND json_extract(data, '$.campaign') = ?").bind(camp).first<{ id: string }>();
     await visit('/planner/tasks', 'h1');
@@ -782,8 +817,23 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     await visit('/marketing/email', '.email-sms');
     expect(await page.textContent('.email-sms')).toContain('Klaviyo isn’t connected');
     expect(await page.locator('.report-bar .seg button').allTextContents()).toEqual(['7 days', '30 days', '90 days', 'This month', 'Last month', 'Custom']);
+    // the send plan opens on a calendar like Content Studio's; the board and table are still there
+    const when = new Date(); when.setHours(10, 0, 0, 0);
+    const send = await (await call(env, '/records/crm', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Gift guide email', channel: 'email', status: 'design', send_at: when.toISOString(), creative: 'https://www.figma.com/design/abc/Gift-guide' }) })).json() as any;
     await page.click('.seg button:has-text("Send plan")');
+    await page.waitForSelector('.send-plan .cal');
+    expect(await page.textContent('.send-plan .icon-seg button.on')).toContain('Calendar');
+    const card = page.locator(`.send-plan .ev-card[data-id="crm:${send.id}"]`);
+    expect(await card.textContent()).toContain('Email · Design');
+    await card.click();
+    await page.waitForSelector('.drawer h2:has-text("Gift guide email")');
+    expect(await page.inputValue('.drawer .media-field input.input[placeholder^="Paste the Figma link"]')).toContain('figma.com');
+    await page.click('.drawer [aria-label=Close]');
+    await page.click('.send-plan .icon-seg button:has-text("Board")');
     await page.waitForSelector('.board');
+    await page.click('.send-plan .icon-seg button:has-text("Calendar")');
+    await page.waitForSelector('.send-plan .cal');
     expect(errors).toEqual([]);
   });
   it('Email & SMS with Klaviyo connected but nothing sent yet: clean zeros, no errors', async () => {
@@ -837,14 +887,17 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     await page.selectOption('select[aria-label="Platform filter"]', 'press');
     expect(await names()).toEqual(['Bea Press']);
     await page.selectOption('select[aria-label="Platform filter"]', '');
-    await page.click('.crm-stage:has-text("Shortlist")');
+    expect(await page.$('.crm-pipeline')).toBeNull();   // no status counts along the top
+    await page.selectOption('select[aria-label="Status filter"]', 'shortlist');
     expect(await names()).toEqual(['Cleo Clips']);
-    await page.click('.crm-stage:has-text("Shortlist")');
+    await page.selectOption('select[aria-label="Status filter"]', '');
     await page.click('.icon-seg button:has-text("Board")');
     await page.waitForSelector('.board .tile');
     await page.click('.icon-seg button:has-text("Table")');
     await page.click('tr:has-text("Ada Glow")');
     await page.waitForSelector('.drawer h2:has-text("Ada Glow")');
+    expect(await page.textContent('.drawer')).toContain('Product gifted');
+    expect(await page.textContent('.drawer')).not.toContain('Gifting (what');
     await page.click('.drawer [aria-label=Close]');
     expect(errors).toEqual([]);
   });
@@ -852,9 +905,10 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     const mk = (b: any) => call(env, '/records/library', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
     await mk({ title: 'Brand guidelines 2026', type: 'brand guidelines', link: '/api/files/f1/guidelines.pdf', notes: 'The full rulebook' });
     await mk({ title: 'Logo pack', type: 'logo files', link: 'https://drive.google.com/drive/folders/abc' });
+    await mk({ title: 'Loose brand file', type: 'branding', link: 'https://example.com/brand' });
     await visit('/marketing/library', '.lib-list');
     expect(await page.textContent('h1')).toBe('Brand Library');
-    expect(await page.$$eval('.lib-cat', b => b.map(x => x.childNodes[0].textContent))).toEqual(['All ', 'Brand Strategy', 'Brand Guidelines', 'Logos', 'Typography', 'Colour Palette', 'Brand Messaging', 'Photography', 'Packaging', 'Creative Assets', 'Other']);
+    expect(await page.$$eval('.lib-cat', b => b.map(x => x.childNodes[0].textContent))).toEqual(['All ', 'Brand Strategy', 'Branding', 'Brand Messaging', 'Photography', 'Packaging', 'Creative Assets', 'Other']);
     const row = page.locator('.lib-row:has-text("Brand guidelines 2026")');
     expect(await row.textContent()).toContain('PDF');
     expect(await row.locator('a[download]').count()).toBe(1);
@@ -863,13 +917,31 @@ describe('Email & SMS, Influencer & PR, Brand Library', () => {
     await page.fill('input[aria-label="Search the library"]', 'rulebook');
     expect(await page.locator('.lib-row').count()).toBe(1);
     await page.fill('input[aria-label="Search the library"]', '');
-    await page.click('.lib-cat:has-text("Logos")');
-    expect(await page.locator('.lib-row').count()).toBe(1);
-    await page.click('.lib-cat:has-text("Logos")');
+    expect(await page.textContent('.lib-row:has-text("Logo pack") .lib-catname')).toBe('Branding › Logos');
+    // inside a category: its folders, then the files at the top level
+    await page.click('.lib-cat:has-text("Branding")');
+    await page.waitForSelector('.lib-folder[data-folder="Logos"]');
+    expect(await page.$$eval('.lib-row .lib-name', b => b.map(x => x.textContent)).then(n => n.sort())).toEqual(['Brand guidelines 2026', 'Loose brand file']);
+    await page.click('.lib-folder[data-folder="Logos"]');
+    await page.waitForSelector('.lib-crumbs b:has-text("Logos")');
+    expect(await page.$$eval('.lib-row .lib-name', b => b.map(x => x.textContent))).toEqual(['Logo pack']);
+    await page.click('.lib-crumbs .linkish');
+    // a new folder, and a file moved into it
+    await page.click('button:has-text("New folder")');
+    await page.fill('.folder-dialog input[aria-label="Folder name"]', 'Guidelines');
+    await page.click('.folder-dialog button[type=submit]');
+    await page.waitForSelector('.lib-folder[data-folder="Guidelines"]');
+    await page.locator('.lib-row:has-text("Brand guidelines 2026") .more-btn').click();
+    await page.click('.more-pop button:has-text("Move to folder")');
+    await page.selectOption('.folder-dialog select', 'Guidelines');
+    await page.click('.folder-dialog button[type=submit]');
+    await page.waitForSelector('.lib-row:has-text("Brand guidelines 2026")', { state: 'detached' });
+    expect(await page.textContent('.lib-folder[data-folder="Guidelines"]')).toContain('1 file');
+    await page.click('.lib-cat:has-text("Branding")');
     await page.click('.icon-seg button:has-text("Cards")');
     await page.waitForSelector('.lib-card');
     await page.locator('.lib-card .more-btn').first().click();
-    expect(await page.$$eval('.more-pop button', b => b.map(x => x.textContent))).toEqual(['Edit details', 'Remove']);
+    expect(await page.$$eval('.more-pop button', b => b.map(x => x.textContent))).toEqual(['Edit details', 'Move to folder', 'Remove']);
     await page.keyboard.press('Escape');
     await page.click('.icon-seg button:has-text("List")');
     expect(errors).toEqual([]);

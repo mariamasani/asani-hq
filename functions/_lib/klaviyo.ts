@@ -213,7 +213,9 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
       const s = f.cur;
       return {
         id, name: meta.name || 'Flow', status: meta.status || null, trigger: meta.trigger_type || null, channels: [...f.channel],
-        recipients: s.recipients ?? null, delivered: s.delivered ?? null,
+        recipients: s.recipients ?? null, delivered: s.delivered ?? null, email_delivered: f.channel.has('email') ? s.email_delivered ?? null : null,
+        // the counts behind the rates, for the hover on open and click rate
+        opens: f.channel.has('email') && has(flow.stats, 'opens_unique') ? s.opens_unique ?? null : null, clicks: has(flow.stats, 'clicks_unique') ? s.clicks_unique ?? null : null,
         open_rate: f.channel.has('email') && has(flow.stats, 'opens_unique') ? ratio(s.opens_unique ?? null, s.email_delivered ?? null) : null,
         click_rate: has(flow.stats, 'clicks_unique') ? ratio(s.clicks_unique ?? null, s.delivered ?? null) : null,
         unsubscribe_rate: has(flow.stats, 'unsubscribes') ? ratio(s.unsubscribes ?? null, s.delivered ?? null) : null,
@@ -240,6 +242,10 @@ export async function emailSmsReport(env: Env, from: string, to: string, force =
         delivered: total(campOk || flowOk, [delivered]),
         open_rate: has(camp.stats, 'opens_unique') || has(flow.stats, 'opens_unique') ? ratio(sum([...emailCs.map(c => c.opens), ...emailFl.map(f => f.s.opens_unique ?? null)]), emailDelivered) : null,
         click_rate: has(camp.stats, 'clicks_unique') ? ratio(sum([...cs.map(c => c.clicks), ...fl.map(f => f.s.clicks_unique ?? null)]), delivered) : null,
+        // the counts behind the rates: who received it and who acted
+        email_delivered: total(campOk || flowOk, [emailDelivered]),
+        opens: has(camp.stats, 'opens_unique') || has(flow.stats, 'opens_unique') ? sum([...emailCs.map(c => c.opens), ...emailFl.map(f => f.s.opens_unique ?? null)]) ?? 0 : null,
+        clicks: has(camp.stats, 'clicks_unique') ? sum([...cs.map(c => c.clicks), ...fl.map(f => f.s.clicks_unique ?? null)]) ?? 0 : null,
       };
     };
     const flowCur = [...perFlow.values()].map(f => ({ s: f.cur, channels: [...f.channel] })), flowPrev = [...perFlow.values()].map(f => ({ s: f.prev, channels: [...f.channel] }));

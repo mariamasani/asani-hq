@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { optionLabel } from '../shared/collections';
 import { Link } from 'react-router-dom';
@@ -271,4 +271,14 @@ export function CountUp({ value, format = (n: number) => String(Math.round(n)), 
     return () => cancelAnimationFrame(raf);
   }, [value]);
   return <span className="count-up" data-value={value}>{format(Number.isInteger(value) ? Math.round(shown) : shown)}</span>;
+}
+
+// the received / acted counts behind a rate, shown on hover or focus (kept on screen even inside scrolling tables)
+export function RateTip({ tip, children }: { tip: string | null; children: ReactNode }) {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  if (!tip) return <>{children}</>;
+  const show = (e: SyntheticEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.left + r.width / 2, y: r.top }); };
+  return <span className="rate-tip" tabIndex={0} aria-label={tip} onMouseEnter={show} onFocus={show} onMouseLeave={() => setAt(null)} onBlur={() => setAt(null)}>
+    {children}{at && <span className="rate-bubble" role="tooltip" style={{ left: at.x, top: at.y }}>{tip.split(' · ').map(t => <span key={t}>{t}</span>)}</span>}
+  </span>;
 }

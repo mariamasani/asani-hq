@@ -5,6 +5,7 @@
 export const LOGO_SLOTS = {
   main: { label: 'Main logo', default: '/brand/logo-gold.png' },
   light: { label: 'Sign-in page logo', default: '/brand/logo-white.png' },
+  favicon: { label: 'Favicon', default: '/favicon.png' },
 } as const;
 export type LogoSlot = keyof typeof LOGO_SLOTS;
 export const isLogoSlot = (s: string): s is LogoSlot => Object.prototype.hasOwnProperty.call(LOGO_SLOTS, s);

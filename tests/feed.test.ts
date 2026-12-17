@@ -56,6 +56,25 @@ describe('feed data comes from our posts', () => {
     const photo = toFeedPost({ id: 'x', data: { format: 'static', asset: 'https://example.com/a.jpg', pinned: true } }, []);
     expect(photo).toMatchObject({ format: 'Photo', cover: { src: 'https://example.com/a.jpg' }, pinned: true, video: null });
   });
+  it('is a preview of the plan only: not synced with the real Instagram account', async () => {
+    const { ensureTables } = await import('../functions/_lib/instagram');
+    await ensureTables(env);
+    // a connected account and a real post that isn't in the plan
+    await env.DB.prepare("INSERT INTO app_settings (key, value) VALUES ('instagram_account', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(JSON.stringify({ user_id: '1', username: 'realaccount', name: 'Real Name', picture: 'https://cdn.example.com/me.jpg' })).run();
+    await env.DB.prepare("INSERT INTO ig_media (id, post_id, caption, media_type, product_type, media_url, permalink, timestamp, updated_at) VALUES ('real1', NULL, 'A real post', 'IMAGE', 'FEED', 'https://cdn.example.com/1.jpg', 'https://instagram.com/p/real1', '2026-11-01T10:00:00Z', '2026-11-02')").run();
+    const f = await feed();
+    expect(f.posts.some((p: any) => String(p.id).startsWith('ig:') || p.readOnly)).toBe(false);
+    expect(f.profile.handle).not.toBe('realaccount');
+    expect(f.profile.name).not.toBe('Real Name');
+    expect(JSON.stringify(f.profile)).not.toContain('cdn.example.com');
+    // the profile in the feed's own settings still shows
+    await env.DB.prepare("INSERT INTO app_settings (key, value) VALUES ('feed', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(JSON.stringify({ profile: { name: 'Aṣani', handle: 'asani.plan', bio: '', website: '', image: '' }, highlights: [] })).run();
+    expect((await feed()).profile).toMatchObject({ handle: 'asani.plan', name: 'Aṣani' });
+    await env.DB.prepare("DELETE FROM app_settings WHERE key IN ('instagram_account', 'feed')").run();
+    await env.DB.prepare("DELETE FROM ig_media WHERE id = 'real1'").run();
+  });
   it('needs Brand & Marketing access', async () => {
     const outsider = await makeUser(env, 'viewer');
     expect((await call(env, '/feed', { cookie: outsider.cookie })).status).toBe(403);

@@ -366,6 +366,7 @@ type LogoInfo = { label: string; custom: boolean; name: string | null; size: num
 const LOGO_HELP: Record<string, string> = {
   main: 'Shown at the top of the sidebar and while Aṣani HQ loads. Use a logo that reads well on a light background.',
   light: 'Shown on the sign-in page over the brand colour. A white or light logo works best.',
+  favicon: 'The small icon in the browser tab, and in the sidebar when it’s folded to icons. A square image, at least 64 × 64, works best.',
 };
 function Brand() {
   const s = useApi<Record<string, LogoInfo>>('/admin/brand');
@@ -382,25 +383,25 @@ function Brand() {
     if (!file) return;
     if (file.size > 2_000_000) { toast('The logo must be under 2 MB.'); return; }
     const form = new FormData(); form.append('file', file);
-    run(slot, () => api(`/admin/brand/logo/${slot}`, { method: 'PUT', form }), 'Logo updated');
+    run(slot, () => api(`/admin/brand/logo/${slot}`, { method: 'PUT', form }), slot === 'favicon' ? 'Favicon updated' : 'Logo updated');
   };
   if (s.error) return <p className="small muted">{s.error}</p>;
   if (!s.data) return <p className="small muted">Loading…</p>;
   return <div className="stack" style={{ gap: 22 }}>
     <ThemeEditor />
-    <h2 style={{ marginTop: 8 }}>Logo</h2>
+    <h2 style={{ marginTop: 8 }}>Logo and favicon</h2>
     <div className="grid g2 top">
     {Object.entries(s.data).map(([slot, l]) => <div key={slot} className="card" data-logo-slot={slot}>
       <div className="card-head"><h2>{l.label}</h2>{l.custom ? <span className="badge good">Uploaded</span> : <span className="badge">Original</span>}</div>
       <div style={{ background: slot === 'light' ? 'var(--powder, #9BBFE2)' : 'var(--powder-50, #F4F8FC)', borderRadius: 10, padding: 24, display: 'grid', placeItems: 'center', minHeight: 120 }}>
-        <img src={`${l.url}?v=${v}`} alt={`Current ${l.label.toLowerCase()}`} style={{ maxHeight: 72, maxWidth: '80%' }} />
+        <img src={`${l.url}?v=${v}`} alt={`Current ${l.label.toLowerCase()}`} style={slot === 'favicon' ? { width: 64, height: 64, objectFit: 'contain', borderRadius: 12 } : { maxHeight: 72, maxWidth: '80%' }} />
       </div>
       <p className="small soft" style={{ marginTop: 10 }}>{LOGO_HELP[slot]}</p>
       {l.custom && <p className="tiny muted">{l.name} · uploaded {ago(l.updated_at!)}</p>}
       <div className="row" style={{ marginTop: 12 }}>
-        <label className={'btn sm' + (busy ? ' disabled' : '')}>{busy === slot ? 'Uploading…' : 'Upload new logo'}
+        <label className={'btn sm' + (busy ? ' disabled' : '')}>{busy === slot ? 'Uploading…' : slot === 'favicon' ? 'Upload favicon' : 'Upload new logo'}
           <input type="file" accept="image/png,image/jpeg,image/webp" hidden disabled={!!busy} onChange={e => { upload(slot, e.target.files?.[0]); e.target.value = ''; }} /></label>
-        {l.custom && <button className="btn ghost sm" disabled={!!busy} onClick={() => { if (confirm('Go back to the original logo?')) run(slot, () => api(`/admin/brand/logo/${slot}`, { method: 'DELETE' }), 'Original logo restored'); }}>Use original</button>}
+        {l.custom && <button className="btn ghost sm" disabled={!!busy} onClick={() => { if (confirm(slot === 'favicon' ? 'Go back to the original favicon?' : 'Go back to the original logo?')) run(slot, () => api(`/admin/brand/logo/${slot}`, { method: 'DELETE' }), 'Original logo restored'); }}>Use original</button>}
       </div>
       <p className="tiny muted" style={{ marginTop: 8 }}>PNG, JPG or WebP, under 2 MB. A transparent PNG looks best.</p>
     </div>)}
@@ -479,7 +480,7 @@ function ThemePreview() {
   const [seg, setSeg] = useState('two');
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   return <div className="tp">
-    <div className="tp-side"><div className="logo">Aṣani</div><span>Overview</span><span className="on">Brand &amp; Marketing</span><span>Commerce</span><span>Products</span><span>Planner</span></div>
+    <div className="tp-side"><div className="logo">Aṣani</div><span>Home</span><span className="on">Brand &amp; Marketing</span><span>Commerce</span><span>Products</span><span>Planner</span></div>
     <div className="tp-main">
       <div className="row nowrap"><h1>Content Studio</h1><span className="spacer" /><button className="btn sm" tabIndex={-1}>{I.plus} New post</button></div>
       <div className="seg" style={{ alignSelf: 'flex-start' }}>{[['week', 'This week'], ['two', 'Next 2 weeks'], ['month', 'Month']].map(([k, l]) =>

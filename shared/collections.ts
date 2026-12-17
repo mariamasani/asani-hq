@@ -40,7 +40,7 @@ export interface Collection {
 export type SectionKey = 'overview' | 'marketing' | 'commerce' | 'products' | 'planner' | 'finance';
 
 export const SECTIONS: { key: SectionKey; label: string; path: string }[] = [
-  { key: 'overview', label: 'Overview', path: '/' },
+  { key: 'overview', label: 'Home', path: '/' },
   { key: 'marketing', label: 'Brand & Marketing', path: '/marketing' },
   { key: 'commerce', label: 'Commerce', path: '/commerce' },
   { key: 'products', label: 'Products', path: '/products' },
@@ -52,9 +52,19 @@ export const TASK_STATUS = ['not started', 'in progress', 'awaiting approval', '
 // an influencer or PR contact, from first look to content
 export const CREATOR_STATUS = ['shortlist', 'contacted', 'agreed', 'gifted', 'posted', 'no post', 'paid collab'];
 // Brand Library categories; two older names read as the new ones
-export const LIBRARY_CATEGORIES = ['brand strategy', 'brand guidelines', 'logos', 'typography', 'colour palette', 'brand messaging', 'photography', 'packaging', 'creative assets', 'other'];
-const LEGACY_LIBRARY: Record<string, string> = { 'logo files': 'logos', 'packaging designs': 'packaging' };
+export const LIBRARY_CATEGORIES = ['brand strategy', 'branding', 'brand messaging', 'photography', 'packaging', 'creative assets', 'other'];
+// older categories read as the current ones. Logos, typography and colour palette now live in Branding,
+// each in a folder of its own name, so nothing that was filed there gets lost in the move.
+const LEGACY_LIBRARY: Record<string, string> = { 'brand guidelines': 'branding', logos: 'branding', 'logo files': 'branding', typography: 'branding', 'colour palette': 'branding', 'packaging designs': 'packaging' };
+const LEGACY_FOLDER: Record<string, string> = { logos: 'Logos', 'logo files': 'Logos', typography: 'Typography', 'colour palette': 'Colour palette' };
 export const libraryCategory = (t?: string | null) => (t ? LEGACY_LIBRARY[t] || t : null);
+// a library item as it reads now: its current category, and its folder (the old category's name, for items filed under one)
+export function libraryItem<T extends { type?: string | null; folder?: string | null }>(d: T): T {
+  if (!d.type) return d;
+  const folder = cleanFolder(d.folder) || LEGACY_FOLDER[d.type] || null;
+  return { ...d, type: libraryCategory(d.type), ...(folder ? { folder } : {}) };
+}
+export const cleanFolder = (s?: unknown) => (typeof s === 'string' ? s.replace(/[\s/\\]+/g, ' ').trim().slice(0, 60) : '') || null;
 export const CAMPAIGN_STAGES = ['planning', 'upcoming', 'active', 'completed'];
 export const TOUCH_STATUS = ['planned', 'in progress', 'scheduled', 'completed'];
 
@@ -115,6 +125,7 @@ export const COLLECTIONS: Collection[] = [
     fields: [
       { key: 'title', label: 'File name', type: 'text', required: true },
       { key: 'type', label: 'Category', type: 'select', options: LIBRARY_CATEGORIES },
+      { key: 'folder', label: 'Folder', type: 'text', help: 'Optional. A folder inside its category; leave empty to keep it at the top.' },
       { key: 'link', label: 'File or Drive link', type: 'media', accept: '*/*', help: 'Upload any file (PDF, image, video, font, zip…) or paste a Google Drive, Docs, Figma or Canva link.' },
       { key: 'thumb', label: 'Preview image', type: 'image', help: 'Optional. Shown when the file itself can’t be previewed.' },
       { key: 'notes', label: 'Description', type: 'longtext', wide: true },
@@ -232,6 +243,8 @@ export const COLLECTIONS: Collection[] = [
       { key: 'segment', label: 'Audience / segment', type: 'text' },
       { key: 'goal', label: 'Goal', type: 'select', options: ['sales', 'launch hype', 'education', 'retention', 'win back', 'reviews'] },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
+      { key: 'creative', label: 'Creative', type: 'media', accept: '*/*', placeholder: 'Paste the Figma link, or upload', help: 'Paste the Figma link to the design, or upload the file (an image, PDF or export).' },
+      { key: 'live_link', label: 'Live link', type: 'url', help: 'Optional. The “view in browser” link once it’s sent, for campaign reporting.' },
       { key: 'klaviyo_id', label: 'Klaviyo campaign ID', type: 'text', help: 'Paste it once the send is built in Klaviyo and its results appear here.' },
       { key: 'message', label: 'Key message + subject line ideas', type: 'longtext', wide: true },
     ],
@@ -250,7 +263,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'contacted_on', label: 'Contacted on', type: 'date' },
       { key: 'agreed', label: 'Agreed to send products', type: 'checkbox' },
       { key: 'products_sent', label: 'Products sent', type: 'relations', relation: 'products' },
-      { key: 'gifting', label: 'Gifting (what + date sent)', type: 'text' },
+      { key: 'gifting', label: 'Product gifted', type: 'text' },
       { key: 'delivered_on', label: 'Delivery date', type: 'date' },
       { key: 'content_link', label: 'Content link', type: 'url', placeholder: 'Their post, Reel or article' },
       { key: 'deliverables', label: 'Deliverables', type: 'text' },

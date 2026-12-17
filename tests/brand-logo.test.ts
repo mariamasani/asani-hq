@@ -17,7 +17,7 @@ beforeAll(async () => {
 afterAll(async () => { await dispose?.(); });
 // every test starts with the original logos
 beforeEach(async () => {
-  for (const slot of ['main', 'light']) await call(env, `/admin/brand/logo/${slot}`, { method: 'DELETE', cookie: superAdmin.cookie });
+  for (const slot of ['main', 'light', 'favicon']) await call(env, `/admin/brand/logo/${slot}`, { method: 'DELETE', cookie: superAdmin.cookie });
 });
 
 const brandSetting = async () => {
@@ -50,6 +50,22 @@ describe('logo shown on the site', () => {
     expect(main.headers.get('location')).toBe('/brand/logo-gold.png');
     const light = await call(env, '/brand/logo/light');
     expect(light.headers.get('location')).toBe('/brand/logo-white.png');
+  });
+  it('the favicon: the one that ships with the code until a super admin uploads their own', async () => {
+    const r = await call(env, '/brand/logo/favicon', { csrf: false });
+    expect(r.status).toBe(302);
+    expect(r.headers.get('location')).toBe('/favicon.png');
+    // only a super admin can change it
+    expect((await call(env, '/admin/brand/logo/favicon', { method: 'PUT', body: upload(PNG()), cookie: admin.cookie })).status).toBe(403);
+    const put = await call(env, '/admin/brand/logo/favicon', { method: 'PUT', body: upload(PNG(), 'icon.png'), cookie: superAdmin.cookie });
+    expect(put.status).toBe(200);
+    const now = await call(env, '/brand/logo/favicon', { csrf: false });
+    expect(now.status).toBe(200);
+    expect(now.headers.get('content-type')).toBe('image/png');
+    // the main logo is untouched
+    expect((await call(env, '/brand/logo/main')).headers.get('location')).toBe('/brand/logo-gold.png');
+    // and the browser tab asks the site for it
+    expect(readFileSync('index.html', 'utf8')).toContain('<link rel="icon" href="/api/brand/logo/favicon" />');
   });
   it('is public, because the sign-in page shows it before anyone signs in', async () => {
     const r = await call(env, '/brand/logo/light', { csrf: false });
@@ -126,7 +142,8 @@ describe('super admin changes the logo in Settings', () => {
     const r = await call(env, '/admin/brand', { cookie: superAdmin.cookie });
     expect(r.status).toBe(200);
     const body = await r.json() as any;
-    expect(Object.keys(body)).toEqual(['main', 'light']);
+    expect(Object.keys(body)).toEqual(['main', 'light', 'favicon']);
+    expect(body.favicon).toMatchObject({ label: 'Favicon', custom: false, url: '/api/brand/logo/favicon' });
     expect(body.main).toMatchObject({ label: 'Main logo', custom: false, url: '/api/brand/logo/main' });
   });
 });

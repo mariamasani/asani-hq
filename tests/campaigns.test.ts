@@ -271,4 +271,27 @@ describe('campaigns API', () => {
     const nodates = await make('campaigns', { name: 'No dates' });
     expect((await get(`/campaigns/${nodates.id}/results`)).shopify.needsDates).toBe(true);
   });
+
+  it('Reporting gathers each piece of the campaign: influencer collabs, posts and sends, with their live links', async () => {
+    const camp = await make('campaigns', { name: 'Reporting', start: '2026-02-01', end: '2026-02-28' });
+    const p = await make('posts', { title: 'Feb reel', status: 'published', campaign: camp.id });
+    await make('creators', { name: 'Ada Glow', status: 'posted', gifting: 'Body oil', content_link: 'https://instagram.com/p/ada', cost: 120, campaign: camp.id, results: '1 reel, 3 stories' });
+    await make('crm', { name: 'Feb email', channel: 'email', campaign: camp.id, creative: 'https://www.figma.com/design/abc/Feb', live_link: 'https://view.example.com/feb' });
+    // a send linked only through a touchpoint still counts
+    const other = await make('crm', { name: 'Texted from a touchpoint', channel: 'sms' });
+    await make('touchpoints', { title: 'SMS', campaign: camp.id, send: other.id });
+    await call(env, '/instagram/status', { cookie: admin.cookie });
+    await env.DB.prepare("INSERT INTO ig_media (id, post_id, media_type, permalink, timestamp, like_count, comments_count, insights, updated_at) VALUES ('ig_feb', ?, 'VIDEO', 'https://instagram.com/p/feb', '2026-02-05T10:00:00Z', 40, 4, ?, '2026-02-06')")
+      .bind(p.id, JSON.stringify({ reach: 800, views: 1500, shares: 6, saved: 5, total_interactions: 60 })).run();
+    const r = await get(`/campaigns/${camp.id}/reporting`);
+    expect(r.influencers).toEqual([expect.objectContaining({ name: 'Ada Glow', gifted: 'Body oil', live: 'https://instagram.com/p/ada', cost: 120, results: '1 reel, 3 stories' })]);
+    expect(r.content).toEqual([expect.objectContaining({ title: 'Feb reel', live: 'https://instagram.com/p/feb', reach: 800, likes: 40, shares: 6, saves: 5 })]);
+    expect(r.emails.map((e: any) => e.name).sort()).toEqual(['Feb email', 'Texted from a touchpoint']);
+    expect(r.emails.find((e: any) => e.name === 'Feb email')).toMatchObject({ creative: 'https://www.figma.com/design/abc/Feb', live: 'https://view.example.com/feb', recipients: null, open_rate: null });
+    expect(r.connected.klaviyo).toBe(false);   // not connected in tests: no figures made up
+    expect(r.totals).toMatchObject({ pieces: 4, influencer_live: 1, reach: 800, recipients: null });
+    const outsider = await makeUser(env, 'contributor');
+    expect((await call(env, `/campaigns/${camp.id}/reporting`, { cookie: outsider.cookie })).status).toBe(403);
+    expect((await call(env, '/campaigns/nope/reporting', { cookie: admin.cookie })).status).toBe(404);
+  });
 });

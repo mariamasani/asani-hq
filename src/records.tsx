@@ -105,7 +105,7 @@ export function FieldInput({ f, value, onChange }: { f: Field; value: any; onCha
       {v && !embedUrl(v) && <img src={v} alt="" style={{ maxWidth: 120, borderRadius: 6 }} />}
     </div>;
     case 'media': return <div className="stack media-field">
-      <div className="row nowrap"><input className="input" value={v} placeholder="Paste a Google Drive link, or upload" onChange={e => onChange(e.target.value)} />
+      <div className="row nowrap"><input className="input" value={v} placeholder={f.placeholder || 'Paste a Google Drive link, or upload'} onChange={e => onChange(e.target.value)} />
         <label className="btn ghost sm">{busy ? 'Uploading…' : f.accept ? 'Upload a file' : 'Upload image or video'}<input hidden type="file" accept={f.accept || 'image/*,video/*'} disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) upload(file, true); }} /></label>
         {v && <button type="button" className="btn ghost sm" onClick={() => onChange('')}>Remove</button>}</div>
       {v && <MediaPreview src={v} />}

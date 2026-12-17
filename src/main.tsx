@@ -128,7 +128,7 @@ function Shell({ children }: { children: ReactNode }) {
     if (home && home !== '/' && loc.pathname === '/' && !seen) go(home, { replace: true });
   }, []);
   const sections = SECTIONS.filter(s => me.access[s.key]?.includes('view'));
-  const logo = useLogo('main');
+  const logo = useLogo('main'), favicon = useLogo('favicon');
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem(SIDEBAR_KEY) === 'collapsed'; } catch { return false; } });
   // one section's menu is open at a time: the one you're in, or the one you last opened
   const here = sectionOf(loc.pathname);
@@ -143,7 +143,7 @@ function Shell({ children }: { children: ReactNode }) {
   return <div className={'shell' + (collapsed ? ' collapsed' : '')}>
     {nav && <div className="scrim" onClick={() => setNav(false)} />}
     <nav className={'side' + (nav ? ' open' : '')} aria-label="Main">
-      <div className="side-top"><Link to="/" className="brand"><img src={logo} alt="Aṣani" /><span>Headquarters</span></Link>
+      <div className="side-top"><Link to="/" className="brand"><img className="brand-logo" src={logo} alt="Aṣani" /><img className="brand-icon" src={favicon} alt="Aṣani" /></Link>
         <button className="icon-btn side-toggle desk-only" onClick={toggleSide} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!collapsed}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>{collapsed ? I.right : I.left}</button></div>
       <div className="nav">{sections.map(s => !SUBPAGES[s.key]

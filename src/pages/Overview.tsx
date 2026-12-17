@@ -27,6 +27,14 @@ const DEFAULT: W[] = WIDGETS.map(w => ({ id: w.id, on: !['reminders'].includes(w
 
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
 
+// the time now, to the second
+export const clockText = (d: Date) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
+  return <time className="home-clock num" dateTime={now.toISOString()} aria-label="Current time">{clockText(now)}</time>;
+}
+
 export default function Overview() {
   const { me, refresh, can, toast } = useSession();
   const { create, open, newEvent, version } = useActions();
@@ -104,7 +112,7 @@ export default function Overview() {
   return <div className="home">
     <div className="page-head hero home-hero">
       <div>
-        <div className="eyebrow home-date"><span className="home-dot" />{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
+        <div className="eyebrow home-date"><span className="home-dot" />{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}<Clock /></div>
         <h1 className="title-xl">{greeting()}{me.user.name ? <>, <span className="home-name">{me.user.name.split(' ')[0]}</span></> : ''}</h1>
         {d && <div className="home-summary">{facts(d).map(f => <span key={f.text} className={'fact ' + f.tone}>{f.text}</span>)}</div>}
       </div>

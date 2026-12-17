@@ -117,10 +117,14 @@ export function loadTheme() {
 }
 
 // After an upload, bumpLogo() gives every logo on the page a fresh URL so it updates at once.
-export type LogoSlot = 'main' | 'light';
+export type LogoSlot = 'main' | 'light' | 'favicon';
 let logoVersion = 0;
 const logoListeners = new Set<() => void>();
-export function bumpLogo() { logoVersion++; logoListeners.forEach(f => f()); }
+export function bumpLogo() {
+  logoVersion++; logoListeners.forEach(f => f());
+  // the browser tab's icon follows the uploaded favicon at once
+  document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]').forEach(l => { l.href = logoSrc('favicon'); });
+}
 export const logoSrc = (slot: LogoSlot, v = logoVersion) => `/api/brand/logo/${slot}${v ? `?v=${v}` : ''}`;
 export function useLogo(slot: LogoSlot) {
   const v = useSyncExternalStore(f => { logoListeners.add(f); return () => logoListeners.delete(f); }, () => logoVersion);

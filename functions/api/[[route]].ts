@@ -16,7 +16,9 @@ import * as ig from '../_lib/instagram';
 import * as camp from '../_lib/campaigns';
 import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
-import { LISTS, POST_FORMATS, campaignStage, duplicateData, libraryCategory, placePostStatus } from '../../shared/collections';
+import { LISTS, POST_FORMATS, campaignStage, cleanFolder, duplicateData, libraryCategory, libraryItem, placePostStatus } from '../../shared/collections';
+import { campaignReport } from '../../shared/campaigns';
+import { checkFolder, createFolder, libraryFolders, removeFolder, renameFolder } from '../_lib/library';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import type { Pillar } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
@@ -789,9 +791,12 @@ function cleanData(collection: string, input: Record<string, any>) {
     if (v !== null && f.type === 'list') v = String(v).replace(/\s+/g, ' ').trim().slice(0, 60) || null;
     if (v !== null && collection === 'campaigns' && f.key === 'status') v = campaignStage(String(v));
     if (v !== null && collection === 'library' && f.key === 'type') v = libraryCategory(String(v));
+    if (v !== null && collection === 'library' && f.key === 'folder') v = cleanFolder(v);
     if (typeof v === 'string') v = v.slice(0, 20000);
     out[f.key] = v;
   }
+  // a file saved under one of the old categories (logos, typography, colour palette) goes into a folder of that name
+  if (collection === 'library' && typeof input.type === 'string' && !out.folder) { const li = libraryItem<{ type: string; folder?: string | null }>({ type: input.type }); if (li.folder) out.folder = li.folder; }
   return out;
 }
 // a post marked Published gets its publication date, unless one was given: the scheduled time if that has passed, otherwise now
@@ -806,7 +811,7 @@ export function stampPublished(collection: string, before: any, after: any) {
   const planned = after.date ? new Date(after.date) : null;
   return { ...after, published_at: planned && !isNaN(+planned) && planned.getTime() <= Date.now() ? planned.toISOString() : new Date().toISOString() };
 }
-const normaliseRow = (col: string, d: any) => col === 'campaigns' ? camp.normaliseCampaign(d) : col === 'library' && d.type ? { ...d, type: libraryCategory(d.type) } : d;
+const normaliseRow = (col: string, d: any) => col === 'campaigns' ? camp.normaliseCampaign(d) : col === 'library' ? libraryItem(d) : d;
 const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...normaliseRow(r.collection, JSON.parse(r.data)), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
 const titleOf = (col: string, d: any) => d[COLLECTION_MAP[col].titleField] || COLLECTION_MAP[col].singular;
 
@@ -900,6 +905,39 @@ async function updateRecord(c: any, collection: string, id: string, input: Recor
   const automation = await afterUpdate(c.env, u.id, def.key, row.id, before, after) || await camp.syncTouchTask(c.env, u.id, def.key, row.id, before, after);
   return { status: 200, body: { ...rowOut({ ...row, data: JSON.stringify(after), updated_by: u.id, updated_at: now() }), _automation: automation } };
 }
+// Brand Library folders, inside a category. Files keep their folder on themselves; removing a folder moves its files to the top.
+app.get('/library/folders', async c => {
+  if (!may(c, 'marketing', 'view')) return forbid(c);
+  return c.json({ folders: await libraryFolders(c.env) });
+});
+app.post('/library/folders', async c => {
+  if (!may(c, 'marketing', 'create')) return forbid(c, 'You need access to add to the Brand Library.');
+  const f = checkFolder(await c.req.json<any>().catch(() => ({})));
+  if (typeof f === 'string') return c.json({ error: f }, 400);
+  const err = await createFolder(c.env, f);
+  if (err) return c.json({ error: err }, 400);
+  await audit(c.env, c.get('user').id, 'create', 'library_folder', null, `Added the folder “${f.name}” to ${f.category}`, null, ip(c));
+  return c.json({ folders: await libraryFolders(c.env) });
+});
+app.patch('/library/folders', async c => {
+  if (!may(c, 'marketing', 'edit')) return forbid(c, 'You need edit access to Brand & Marketing to rename folders.');
+  const body = await c.req.json<any>().catch(() => ({}));
+  const f = checkFolder(body);
+  if (typeof f === 'string') return c.json({ error: f }, 400);
+  const err = await renameFolder(c.env, f, body.to, c.get('user').id);
+  if (err) return c.json({ error: err }, 400);
+  await audit(c.env, c.get('user').id, 'update', 'library_folder', null, `Renamed the folder “${f.name}” to “${cleanFolder(body.to)}”`, null, ip(c));
+  return c.json({ folders: await libraryFolders(c.env) });
+});
+app.delete('/library/folders', async c => {
+  if (!may(c, 'marketing', 'delete')) return forbid(c, 'Ask someone with delete access.');
+  const f = checkFolder(await c.req.json<any>().catch(() => ({})));
+  if (typeof f === 'string') return c.json({ error: f }, 400);
+  const moved = await removeFolder(c.env, f, c.get('user').id);
+  await audit(c.env, c.get('user').id, 'delete', 'library_folder', null, `Removed the folder “${f.name}” from ${f.category}; ${moved} file(s) moved to the top`, null, ip(c));
+  return c.json({ folders: await libraryFolders(c.env), moved });
+});
+
 app.patch('/records/:collection/:id', async c => {
   const r = await updateRecord(c, c.req.param('collection'), c.req.param('id'), await c.req.json<any>());
   return c.json(r.body, r.status as any);
@@ -1081,6 +1119,24 @@ app.get('/campaigns/:id/results', async c => {
       totals: { reach: sum('reach'), views: sum('views'), interactions: sum('interactions') } };
   });
   return c.json({ period: { from: d.start || null, to: d.end || null }, shopify, klaviyo, instagram });
+});
+
+// Campaign › Reporting: each piece of content in the campaign (influencer collabs, posts, emails and texts), with its live link and results
+app.get('/campaigns/:id/reporting', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  const w = await camp.workspace(c.env, c.req.param('id'), s => may(c, s as SectionKey));
+  if (!w) return c.json({ error: 'Not found' }, 404);
+  const notes: string[] = [];
+  let media: any[] = [], igConnected = false;
+  try { igConnected = !!(await ig.status(c.env)).connected; media = await ig.mediaForPosts(c.env, w.posts.map((p: any) => p.id)); }
+  catch (e: any) { notes.push(`Instagram insights couldn’t be loaded: ${e.message}`); }
+  let klaviyo: any[] | null = null;
+  const kConnected = klaviyoConfigured(c.env);
+  if (kConnected && w.sends.some((s: any) => s.klaviyo_id)) {
+    try { const k: any = await klaviyoSummary(c.env); klaviyo = k.campaigns || []; if (k.reportError) notes.push(`Klaviyo: ${k.reportError}`); }
+    catch (e: any) { notes.push(`Klaviyo results couldn’t be loaded: ${e.message}`); }
+  }
+  return c.json({ ...campaignReport({ posts: w.posts, sends: w.sends, creators: w.creators, media, klaviyo, igConnected, klaviyoConnected: kConnected }), notes });
 });
 
 // ═════════════════════════ planner feed ═════════════════════════

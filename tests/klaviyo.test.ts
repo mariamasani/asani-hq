@@ -156,6 +156,13 @@ describe('Email & SMS API', () => {
     expect(d.totals.flow_revenue).toBe(1500);
     expect(d.totals.revenue).toBe(2350);
     expect(d.totals.sent).toBe(2100 + 690);
+    // the counts behind the rates, for the hover: who received it and who opened or clicked
+    expect(e1).toMatchObject({ opens: 490, clicks: 49 });
+    expect(d.totals.opens).toBeGreaterThanOrEqual(490 + 320);
+    expect(d.totals.open_rate).toBeCloseTo(d.totals.opens / d.totals.email_delivered);
+    expect(d.totals.click_rate).toBeCloseTo(d.totals.clicks / d.totals.delivered);
+    expect(d.totals.email_delivered).toBeLessThan(d.totals.delivered);   // texts aren't opened
+    for (const f of d.flows) expect(f).toHaveProperty('opens');
     expect(d.previous.campaign_revenue).toBe(400);
     expect(d.comparable).toBe(true);
     expect(d.channels.sms).toMatchObject({ sent: 300, revenue: 150, open_rate: null });

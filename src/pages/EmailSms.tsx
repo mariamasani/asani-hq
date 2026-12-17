@@ -1,11 +1,14 @@
 // Brand & Marketing › Email & SMS. Klaviyo performance for the chosen dates (every card, chart and table moves
 // together), and the send plan for organising campaigns that are built and sent in Klaviyo.
 // Only figures Klaviyo returns are shown; anything it can't report says so instead of showing a zero.
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { optionLabel } from '../../shared/collections';
-import { ago, fmtDate, int, money, pct, useApi, useStored } from '../lib';
-import { CollectionView } from '../records';
-import { CountUp, I, NotConnected, Seg, Status } from '../ui';
+import { ago, fmtDate, int, money, pct, useApi, useSession, useStored } from '../lib';
+import { RecordBoard, RecordTable, useRecords } from '../records';
+import { useActions } from '../actions';
+import { Calendar, CalNav, moveItem, type CalItem } from '../calendar';
+import { CHANNEL_COLOUR, rateTip, sendItems } from '../sends';
+import { CountUp, I, NotConnected, RateTip, Seg, Status } from '../ui';
 import { Sparkline, StackedBars, TrendChart } from '../charts';
 import { periodBounds, change } from '../studio';
 
@@ -21,14 +24,62 @@ export default function EmailSms() {
   </div>;
 }
 
-// ── the send plan: the same planner as before, with tidier cards
+// ── the send plan: a calendar like Content Studio's (the default), with the table and board still there
+type PlanView = 'calendar' | 'table' | 'board';
+type PlanRange = 'thisweek' | 'twoweeks' | 'month';
 function SendPlan() {
-  return <CollectionView collection="crm" board defaults={{ status: 'planning', channel: 'email' }}
-    intro="Plan upcoming emails and texts here and keep track of where each one is. They’re designed and sent in Klaviyo; paste a send’s Klaviyo campaign ID on it to pull its results."
-    render={r => <div className="send-tile">
-      <span className={'chan-tag ' + (r.channel === 'sms' ? 'sms' : 'email')}>{r.channel === 'sms' ? 'SMS' : 'Email'}</span>
-      <span className="small muted">{r.send_at ? fmtDate(r.send_at, true) : 'No date yet'}</span>
-    </div>} />;
+  const { can, toast } = useSession();
+  const { open, create, version } = useActions();
+  const { rows, error, reload } = useRecords('crm');
+  const [view, setView] = useStored<PlanView>('asani.email.planview', 'calendar');
+  const [range, setRange] = useStored<PlanRange>('asani.email.planrange', 'month');
+  const [anchor, setAnchor] = useState(new Date());
+  useEffect(() => { reload(); }, [version]);
+  const items = useMemo(() => sendItems(rows || []), [rows]);
+  const undated = (rows || []).filter(r => !r.send_at);
+  const canCreate = can('marketing', 'create');
+  const fresh = (extra: Record<string, any> = {}) => create('crm', { status: 'planning', channel: 'email', ...extra });
+  const slot = (day: string, hour?: number) => { if (!canCreate) return; const d = new Date(day + 'T00:00:00'); d.setHours(hour ?? 10, 0, 0, 0); fresh({ send_at: d.toISOString() }); };
+  const move = async (i: CalItem, day: string, hour?: number) => {
+    if (i.locked) { toast('Sent emails and texts stay on the day they went out.'); return; }
+    await moveItem(i, day, hour); toast('Moved'); await reload();
+  };
+  return <div className="stack" style={{ gap: 14 }}>
+    <div className="soft small" style={{ maxWidth: 680 }}>Plan upcoming emails and texts here and keep track of where each one is. They’re designed and sent in Klaviyo; add the creative (a Figma link or an upload) and paste the send’s Klaviyo campaign ID on it to pull its results.</div>
+    {error && <div className="error">{error}</div>}
+    <section className="card planner send-plan">
+      <div className="planner-bar">
+        {view === 'calendar' && <CalNav view={range} anchor={anchor} setAnchor={setAnchor} />}
+        <span className="spacer" />
+        <div className="seg icon-seg" role="group" aria-label="View">
+          <button className={view === 'calendar' ? 'on' : ''} onClick={() => setView('calendar')}>{I.grid} Calendar</button>
+          <button className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>{I.list} Table</button>
+          <button className={view === 'board' ? 'on' : ''} onClick={() => setView('board')}>Board</button>
+        </div>
+        {canCreate && <button className="btn" onClick={() => fresh()}>{I.plus} New send</button>}
+      </div>
+      {view === 'calendar' && <div className="planner-filters">
+        <Seg value={range} onChange={setRange} items={[{ key: 'thisweek', label: 'Week' }, { key: 'twoweeks', label: '2 weeks' }, { key: 'month', label: 'Month' }]} />
+        <span className="legend small"><i style={{ background: CHANNEL_COLOUR.email }} />Email<i style={{ background: CHANNEL_COLOUR.sms }} />SMS</span>
+      </div>}
+      {!rows ? <div className="muted small">Loading…</div>
+        : view === 'calendar' ? <>
+          <Calendar view={range} anchor={anchor} items={items} onItem={i => open('crm', i.id)} onSlot={slot} onMove={move}
+            onMore={day => { setRange('thisweek'); setAnchor(new Date(day + 'T12:00:00')); }} />
+          {undated.length > 0 && <div className="send-undated">
+            <div className="eyebrow">No send date yet</div>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>{undated.map(r => <button key={r.id} className="send-chip" onClick={() => open('crm', r.id)}>
+              <span className={'chan-tag ' + (r.channel === 'sms' ? 'sms' : 'email')}>{r.channel === 'sms' ? 'SMS' : 'Email'}</span>{r.name || 'Untitled send'}</button>)}</div>
+          </div>}
+        </>
+        : view === 'board' ? <RecordBoard collection="crm" rows={rows} onOpen={r => open('crm', r.id)} onMoved={reload}
+          render={r => <div className="send-tile">
+            <span className={'chan-tag ' + (r.channel === 'sms' ? 'sms' : 'email')}>{r.channel === 'sms' ? 'SMS' : 'Email'}</span>
+            <span className="small muted">{r.send_at ? fmtDate(r.send_at, true) : 'No date yet'}</span>
+          </div>} />
+        : <RecordTable collection="crm" rows={rows} onOpen={r => open('crm', r.id)} />}
+    </section>
+  </div>;
 }
 
 function Performance() {
@@ -81,8 +132,8 @@ function Report({ d }: { d: any }) {
         <KCard k="campaign_revenue" label="Campaign revenue" tint="var(--powder-100)" accent={BLUE} value={t.campaign_revenue} fmt={n => money(n)} c={c('campaign_revenue')} cl={label} spark={chart.campaign} />
         <KCard k="flow_revenue" label="Flow revenue" tint="var(--sage-100)" accent={SAGE} value={t.flow_revenue} fmt={n => money(n)} c={c('flow_revenue')} cl={label} spark={chart.flow} />
         <KCard k="sent" label="Messages sent" tint="var(--butter-100)" accent={VIOLET} value={t.sent} fmt={int} c={c('sent')} cl={label} empty={answered ? undefined : 'Klaviyo didn’t return this'} />
-        <KCard k="open_rate" label="Open rate (email)" tint="var(--powder-100)" accent={BLUE} value={t.open_rate} fmt={n => pct(n)} c={c('open_rate')} cl={label} empty={noRate} />
-        <KCard k="click_rate" label="Click rate" tint="var(--blush-100)" accent={PINK} value={t.click_rate} fmt={n => pct(n)} c={c('click_rate')} cl={label} empty={noRate} />
+        <KCard k="open_rate" label="Open rate (email)" tint="var(--powder-100)" accent={BLUE} value={t.open_rate} fmt={n => pct(n)} c={c('open_rate')} cl={label} empty={noRate} tip={rateTip({ ...t, channel: 'email' }, 'open')} />
+        <KCard k="click_rate" label="Click rate" tint="var(--blush-100)" accent={PINK} value={t.click_rate} fmt={n => pct(n)} c={c('click_rate')} cl={label} empty={noRate} tip={rateTip(t, 'click')} />
       </div>
     </section>
 
@@ -110,7 +161,7 @@ function Report({ d }: { d: any }) {
 }
 
 // value null: "Not available" (Klaviyo didn't provide it) unless `empty` says why there's nothing to show
-function KCard({ k, label, tint, accent, value, fmt, c, cl, sub, spark, empty }: { k: string; label: string; tint: string; accent: string; value: number | null; fmt: (n: number) => string; c: number | null; cl: string; sub?: string; spark?: (number | null)[] | null; empty?: string }) {
+function KCard({ k, label, tint, accent, value, fmt, c, cl, sub, spark, empty, tip }: { k: string; label: string; tint: string; accent: string; value: number | null; fmt: (n: number) => string; c: number | null; cl: string; sub?: string; spark?: (number | null)[] | null; empty?: string; tip?: string | null }) {
   if (value == null && empty) return <div className="pmetric" data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
     <div className="pm-label"><span className="pm-dot" />{label}</div>
     <div className="pm-value"><span className="muted">—</span></div>
@@ -118,7 +169,7 @@ function KCard({ k, label, tint, accent, value, fmt, c, cl, sub, spark, empty }:
   </div>;
   return <div className="pmetric" data-metric={k} style={{ ['--tint' as any]: tint, ['--accent' as any]: accent }}>
     <div className="pm-label"><span className="pm-dot" />{label}</div>
-    <div className="pm-value">{value == null ? <span className="na" title="Klaviyo doesn’t return this for your account">Not available</span> : <CountUp value={value} format={fmt} />}</div>
+    <div className="pm-value">{value == null ? <span className="na" title="Klaviyo doesn’t return this for your account">Not available</span> : <RateTip tip={tip ?? null}><CountUp value={value} format={fmt} /></RateTip>}</div>
     {sub && <div className="tiny muted">{sub}</div>}
     <div className="pm-foot">{value == null ? <span className="chg none">Not reported by Klaviyo</span> : c == null ? <span className="chg none" title={cl}>No earlier data to compare</span>
       : <span className={'chg ' + (Math.abs(c) < 0.005 ? 'flat' : c > 0 ? 'up' : 'down')} title={cl}>{Math.abs(c) < 0.005 ? '→' : c > 0 ? '↑' : '↓'} {Math.abs(c * 100).toFixed(0)}%<span className="chg-vs"> vs previous</span></span>}
@@ -202,8 +253,8 @@ function Campaigns({ campaigns, failed }: { campaigns: any[]; failed?: boolean }
         <td><b>{c.name}</b></td><td><span className={'chan-tag ' + c.channel}>{c.channel === 'sms' ? 'SMS' : 'Email'}</span></td>
         <td className="nowrap small">{c.send_time ? fmtDate(c.send_time, true) : '–'}</td>
         <td className="r num">{c.recipients == null ? <span className="muted">—</span> : int(c.recipients)}</td>
-        <td className="r num">{c.channel === 'sms' ? <span className="muted" title="SMS has no opens">n/a</span> : c.open_rate == null ? <span className="muted">—</span> : pct(c.open_rate)}</td>
-        <td className="r num">{c.click_rate == null ? <span className="muted">—</span> : pct(c.click_rate)}</td>
+        <td className="r num">{c.channel === 'sms' ? <span className="muted" title="SMS has no opens">n/a</span> : c.open_rate == null ? <span className="muted">—</span> : <RateTip tip={rateTip(c, 'open')}>{pct(c.open_rate)}</RateTip>}</td>
+        <td className="r num">{c.click_rate == null ? <span className="muted">—</span> : <RateTip tip={rateTip(c, 'click')}>{pct(c.click_rate)}</RateTip>}</td>
         <td className="r num">{c.revenue == null ? <span className="muted" title="Not available from Klaviyo">—</span> : money(c.revenue, 2)}</td>
         <td><Status v={String(c.status || '').toLowerCase() || null} /></td>
       </tr>)}</tbody></table></div>}</div>
@@ -245,8 +296,8 @@ function Flows({ flows, failed }: { flows: any[]; failed?: boolean }) {
         <div className="flow-figs">
           <div><span className="tiny muted">Revenue</span><b className="num">{f.revenue == null ? '—' : money(f.revenue)}</b></div>
           <div><span className="tiny muted">Recipients</span><b className="num">{f.recipients == null ? '—' : int(f.recipients)}</b></div>
-          <div><span className="tiny muted">Open rate</span><b className="num">{f.open_rate == null ? '—' : pct(f.open_rate)}</b></div>
-          <div><span className="tiny muted">Click rate</span><b className="num">{f.click_rate == null ? '—' : pct(f.click_rate)}</b></div>
+          <div><span className="tiny muted">Open rate</span><b className="num">{f.open_rate == null ? '—' : <RateTip tip={rateTip(f, 'open')}>{pct(f.open_rate)}</RateTip>}</b></div>
+          <div><span className="tiny muted">Click rate</span><b className="num">{f.click_rate == null ? '—' : <RateTip tip={rateTip(f, 'click')}>{pct(f.click_rate)}</RateTip>}</b></div>
         </div>
         {f.trigger && <div className="tiny muted">{optionLabel(String(f.trigger).toLowerCase())} trigger · {f.channels.map((x: string) => x === 'sms' ? 'SMS' : 'Email').join(' & ')}</div>}
       </article>)}</div>}
