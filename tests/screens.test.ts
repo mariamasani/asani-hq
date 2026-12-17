@@ -1011,7 +1011,14 @@ describe('Commerce with Shopify connected', () => {
     expect(await page.textContent('.live-badge')).toContain('Live');
     const hero = (await page.locator('.rev-hero').boundingBox())!, feed = (await page.locator('.com-live').boundingBox())!;
     expect(feed.y).toBeGreaterThan(hero.y + hero.height - 1);     // beneath the chart
-    expect(feed.height).toBeLessThan(hero.height / 2);              // and smaller
+    // a dashboard card, not a banner: figures on the left, the line on the right, on one row
+    expect(hero.height).toBeLessThan(340);
+    const left = (await page.locator('.rev-left').boundingBox())!, right = (await page.locator('.rev-chart').boundingBox())!;
+    expect(right.x).toBeGreaterThan(left.x + left.width - 1);
+    expect(Math.abs(right.y - left.y)).toBeLessThan(80);
+    expect(await page.locator('.rev-left .rev-stat').count()).toBe(3);
+    const views = (await page.locator('.rev-views').boundingBox())!;
+    expect(views.y).toBeLessThan(right.y);                          // the views sit above the line
     // orders already there when the page opens are not news
     expect(await page.locator('.live-list li.arrive').count()).toBe(0);
     expect(await page.locator('.com-kpi.bump').count()).toBe(0);

@@ -130,37 +130,37 @@ function Sales() {
   const views = [...(d?.views?.hour ? ['hour'] : []), ...CHART_VIEWS];
   return <div className="stack" style={{ gap: 18 }}>
     <section className={'rev-hero' + (flash ? ' bumped' : '')} aria-label="Revenue">
-      <div className="rev-head">
-        <div className="rev-total">
-          <span className="rev-eyebrow">Total revenue <span className="rev-sep">·</span> <span className="rev-range-name">{SALES_RANGES.find(r => r.key === range)?.label}</span></span>
-          <div className="rev-figure" data-metric="total">{c ? <CountUp value={c.totalSales} format={n => money(n, 2)} ms={1100} /> : <span className="rev-placeholder" />}
-            {gain != null && gain > 0 && <span className="rev-gain" key={bump}>+{money(gain, 2)}</span>}</div>
-          {c && <div className="rev-compare">{p.totalSales ? <><Change now={c.totalSales} before={p.totalSales} label="" />
-            <span className="small soft">vs {previousLabel(range)} · <b className="num">{money(p.totalSales, 2)}</b></span></>
-            : <span className="small soft">No sales in {previousLabel(range)} to compare with</span>}</div>}
-        </div>
-        <div className="rev-controls">
-          <div className="row nowrap" style={{ gap: 8, justifyContent: 'flex-end' }}><LiveBadge live={live} />
-            {ok(s) && <button className="btn ghost sm rev-refresh" onClick={() => { s.reload('&refresh=1'); setChVersion(x => x + 1); }} disabled={s.loading} aria-label="Refresh">{I.refresh} {s.loading ? 'Refreshing…' : 'Refresh'}</button>}</div>
+      <div className="rev-left">
+        <span className="rev-eyebrow">Total revenue <span className="rev-sep">·</span> <span className="rev-range-name">{SALES_RANGES.find(r => r.key === range)?.label}</span></span>
+        <div className="rev-figure" data-metric="total">{c && ok(s) ? <CountUp value={c.totalSales} format={n => money(n, 2)} ms={1100} /> : <span className="rev-placeholder" />}
+          {gain != null && gain > 0 && <span className="rev-gain" key={bump}>+{money(gain, 2)}</span>}</div>
+        {c && ok(s) && <div className="rev-compare">{p.totalSales ? <><Change now={c.totalSales} before={p.totalSales} label="" />
+          <span className="tiny soft">vs {previousLabel(range)} · <b className="num">{money(p.totalSales, 2)}</b></span></>
+          : <span className="tiny soft">No sales in {previousLabel(range)} to compare with</span>}</div>}
+        {c && ok(s) && <div className="rev-stats">
+          <RevStat k="net" label="Net revenue" value={c.netSales} fmt={n => money(n, 2)} before={p.netSales} flash={flash} />
+          <RevStat k="orders" label="Orders" value={c.orders} fmt={int} before={p.orders} sub={`${int(c.units)} units`} flash={flash} />
+          <RevStat k="aov" label="Average order" value={c.aov} fmt={n => money(n, 2)} before={p.orders ? p.aov : null} />
+        </div>}
+      </div>
+      <div className="rev-right">
+        <div className="rev-bar">
+          {ok(s) && <div className="seg rev-views" role="tablist" aria-label="Chart view">{views.map(k => <button key={k} role="tab" aria-selected={v === k} className={v === k ? 'on' : ''} onClick={() => choose(k)}>{VIEW_LABEL[k]}</button>)}</div>}
+          <span className="spacer" />
+          <LiveBadge live={live} />
+          {ok(s) && <button className="icon-btn rev-refresh" onClick={() => { s.reload('&refresh=1'); setChVersion(x => x + 1); }} disabled={s.loading} aria-label="Refresh" title={s.loading ? 'Refreshing…' : 'Refresh from Shopify'}>{I.refresh}</button>}
           {picker}
         </div>
+        {!ready ? <p className="small muted">Pick a start and end date.</p> : <Gate s={s}>{ok(s) && <>
+          {d.truncated && <div className="notice small">Showing the most recent {int(d.limit || 2000)} orders in this period.</div>}
+          {!hasSales ? <EmptyState icon={CHART} title="No sales in this period yet">{rangeIsLive(range, to) ? 'The line fills in as orders come in.' : 'Try a longer or more recent period.'}</EmptyState>
+            : chart ? <>
+              <RevenueChart labels={chart.labels} series={chart.series} previous={chart.previous} orders={chart.orders} pulse={bump} height={196}
+                fmt={n => money(n, 2)} fmtAxis={n => moneyShort(n, money(0).replace(/[\d.,\s]/g, '') || '£')} compareLabel={cap(previousLabel(range))} />
+              <div className="rev-legend tiny"><span><i className="solid" />This period</span><span><i className="dash" />{cap(previousLabel(range))}</span></div>
+            </> : <EmptyState icon={CHART} title="Not enough of this period for a chart">Choose a longer period to see revenue over time.</EmptyState>}
+        </>}</Gate>}
       </div>
-      {!ready ? <p className="small muted">Pick a start and end date.</p> : <Gate s={s}>{ok(s) && <>
-        <div className="rev-stats">
-          <RevStat k="net" label="Net revenue" value={c.netSales} fmt={n => money(n)} before={p.netSales} sub="After discounts and refunds" bump={bump} flash={flash} />
-          <RevStat k="orders" label="Orders" value={c.orders} fmt={int} before={p.orders} sub={`${int(c.units)} units`} bump={bump} flash={flash} />
-          <RevStat k="aov" label="Average order" value={c.aov} fmt={n => money(n, 2)} before={p.orders ? p.aov : null} />
-          <span className="spacer" />
-          <div className="seg rev-views" role="tablist" aria-label="Chart view">{views.map(k => <button key={k} role="tab" aria-selected={v === k} className={v === k ? 'on' : ''} onClick={() => choose(k)}>{VIEW_LABEL[k]}</button>)}</div>
-        </div>
-        {d.truncated && <div className="notice small">Showing the most recent {int(d.limit || 2000)} orders in this period.</div>}
-        {!hasSales ? <EmptyState icon={CHART} title="No sales in this period yet">{rangeIsLive(range, to) ? 'The line fills in as orders come in.' : 'Try a longer or more recent period.'}</EmptyState>
-          : chart ? <>
-            <RevenueChart labels={chart.labels} series={chart.series} previous={chart.previous} orders={chart.orders} pulse={bump}
-              fmt={n => money(n, 2)} fmtAxis={n => moneyShort(n, money(0).replace(/[\d.,\s]/g, '') || '£')} compareLabel={cap(previousLabel(range))} />
-            <div className="rev-legend tiny"><span><i className="solid" />This period</span><span><i className="dash" />{cap(previousLabel(range))}</span></div>
-          </> : <EmptyState icon={CHART} title="Not enough of this period for a chart">Choose a longer period to see revenue over time.</EmptyState>}
-      </>}</Gate>}
     </section>
 
     <LiveFeed live={live} ordersLink={d?.ordersLink} />
@@ -197,11 +197,12 @@ function Sales() {
 }
 const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 
-function RevStat({ k, label, value, fmt, before, sub, bump, flash }: { k: string; label: string; value: number; fmt: (n: number) => string; before: number | null; sub?: string; bump?: number; flash?: boolean }) {
+// one line each: the label (with a quiet note), the figure, and its change
+function RevStat({ k, label, value, fmt, before, sub, flash }: { k: string; label: string; value: number; fmt: (n: number) => string; before: number | null; sub?: string; flash?: boolean }) {
   return <div className={'rev-stat com-kpi' + (flash ? ' bump' : '')} data-metric={k}>
-    <span className="pm-label">{label}</span>
+    <span className="rev-stat-l"><span className="pm-label">{label}</span>{sub && <span className="tiny muted">{sub}</span>}</span>
     <b className="pm-value num"><CountUp value={value} format={fmt} /></b>
-    <span className="rev-stat-foot">{before ? <Change now={value} before={before} label="" /> : null}{sub && <span className="tiny muted">{sub}</span>}</span>
+    <span className="rev-stat-c">{before ? <Change now={value} before={before} label="" /> : null}</span>
   </div>;
 }
 
