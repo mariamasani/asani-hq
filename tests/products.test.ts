@@ -1,8 +1,8 @@
-// Products: statuses, the development pipeline and log, compliance checklists, suppliers, launches and the costing calculator.
+// Products: statuses, the development stage and log, document folders, categories, suppliers, launches and the costing calculator.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { COLLECTION_MAP } from '../shared/collections';
 import {
-  COMPLIANCE_CORE, COSTING_BLANK, DEV_PIPELINE, PRODUCT_STATUS, cleanLog, complianceChecklist, complianceStatus, costing, devStage, launchProgress,
+  COSTING_BLANK, DEV_PIPELINE, PRODUCT_STATUS, cleanLog, complianceStatus, documentFolders, costing, devStage, launchProgress,
   pricesFrom, productStatus, scenarioInputs, sortLog, statusForStage, supplierKind, suppliesProduct,
 } from '../shared/products';
 import { LAUNCH_STEPS } from '../functions/_lib/automations';
@@ -71,20 +71,12 @@ describe('compliance', () => {
     expect(complianceStatus(undefined)).toBe('not started');
   });
 
-  it('a checklist shows the six core documents even before they exist, plus any others, with review dates', () => {
-    const docs = [
-      { id: 'd1', type: 'CPSR', status: 'in place', review: '2026-01-05' },
-      { id: 'd2', type: 'INCI list', status: 'complete' },
-      { id: 'd3', type: 'Stability testing', status: 'not applicable' },
-      { id: 'd4', type: 'Other', name: 'Vegan certificate', status: 'requested', review: '2026-02-20' },
-    ];
-    const c = complianceChecklist(docs, '2026-02-01');
-    expect(c.items.map(i => i.label)).toEqual([...COMPLIANCE_CORE, 'Vegan certificate']);
-    expect(c.items[0]).toMatchObject({ status: 'complete', overdue: true, core: true });
-    expect(c.items.find(i => i.label === 'Vegan certificate')).toMatchObject({ status: 'in progress', soon: true, overdue: false, core: false });
-    expect(c.items.find(i => i.type === 'PIF')).toMatchObject({ status: 'not started', doc: null });
-    expect(c).toMatchObject({ done: 2, total: 6 }); // stability isn't applicable, so it doesn't count
-    expect(c.progress).toBeCloseTo(2 / 6);
+  it('documents sit in the folders you make, with loose ones first; no set template', () => {
+    const docs = [{ id: 'a', name: 'Stability report', folder: 'Testing' }, { id: 'b', name: 'Toxicologist CV', folder: 'pif' }, { id: 'c', name: 'Artwork v3' },
+      { id: 'd', name: 'Batch records', folder: 'PIF' }];
+    const f = documentFolders(docs, ['PIF', 'Labels']);
+    expect(f.map(x => [x.name, x.docs.map(d => d.id)])).toEqual([[null, ['c']], ['Labels', []], ['PIF', ['d', 'b']], ['Testing', ['a']]]);
+    expect(documentFolders([], null)).toEqual([]);
   });
 });
 
@@ -164,15 +156,16 @@ describe('products API', () => {
     const boxes = await post('manufacturers', { name: 'Box Co', kind: 'packaging' });
     expect(boxes.kind).toBe('packaging supplier');
     const p = await post('products', { name: 'Good Gloss', category: 'Lips', status: 'concept', manufacturer: maker.id, suppliers: [boxes.id] });
-    await post('compliance', { product: p.id, type: 'CPSR', status: 'complete' });
-    await post('compliance', { product: p.id, type: 'PIF', status: 'missing' });
+    await post('compliance', { product: p.id, name: 'Safety assessment', folder: 'CPSR', status: 'complete' });
+    await post('compliance', { product: p.id, type: 'PIF', status: 'missing' });   // saved before folders: named after its kind
     const s = await post('costings', { name: 'Gloss at £18', product: p.id, inputs: JSON.stringify({ ...COSTING_BLANK, manufacturing: 3, retail: 18 }) });
     expect((await patch('products', p.id, { ...pricesFrom(scenarioInputs(s.inputs), s.id) })).status).toBe(200);
 
     const w = await get(`/products/${p.id}/workspace`);
     expect(w.product).toMatchObject({ name: 'Good Gloss', status: 'concept', dev_stage: 'in development', costing: s.id, rrp: 18, unit_cost: 3 });
-    expect(w.compliance).toMatchObject({ done: 1, total: 6 });
-    expect(w.compliance.items.find((i: any) => i.type === 'PIF').status).toBe('not started');
+    expect(w.documents.count).toBe(2);
+    expect(w.documents.folders.map((f: any) => [f.name, f.docs.map((d: any) => d.name)])).toEqual([[null, ['PIF']], ['CPSR', ['Safety assessment']]]);
+    expect(w.documents.folders[0].docs[0].status).toBe('not started');
     expect(w.costings.map((x: any) => x.id)).toEqual([s.id]);
     expect(w.launch).toBeNull();
     expect(w.suppliers.map((x: any) => x.name)).toEqual(expect.arrayContaining(['Box Co', 'Lumi Labs']));
@@ -184,28 +177,45 @@ describe('products API', () => {
     expect(sups.find((x: any) => x.id === boxes.id).products).toEqual([expect.objectContaining({ id: p.id, role: 'supplier' })]);
   });
 
-  it('the development log and stage are saved on the product; the pipeline shows the latest entry', async () => {
+  it('the development log and stage are saved on the product', async () => {
     const p = await post('products', { name: 'Body Oil', status: 'development' });
     expect((await patch('products', p.id, { dev_stage: 'awaiting samples', status: statusForStage('awaiting samples', 'development'),
       dev_log: [{ id: 'x1', kind: 'sample request', date: '2026-02-01', text: 'Asked for 3 shades' }, { id: 'x2', kind: 'sample feedback', date: '2026-02-12', text: 'Shade 2 is the one' }] })).status).toBe(200);
     expect((await patch('products', p.id, { dev_stage: 'flying' })).status).toBe(200);
-    const row = (await get('/products/pipeline')).find((x: any) => x.id === p.id);
-    expect(row).toMatchObject({ dev_stage: 'awaiting samples', status: 'sampling', samples: 1, feedback: 1, latest: { text: 'Shade 2 is the one' } });
-    // live products leave the pipeline
-    await patch('products', p.id, { status: 'live' });
-    expect((await get('/products/pipeline')).some((x: any) => x.id === p.id)).toBe(false);
+    expect(await get(`/records/products/${p.id}`)).toMatchObject({ dev_stage: 'awaiting samples', status: 'sampling', dev_log: [expect.objectContaining({ id: 'x1' }), expect.objectContaining({ id: 'x2' })] });
   });
 
-  it('the compliance overview gives each product its progress and lists reviews coming up', async () => {
+  it('folders and documents: add, rename by moving, remove a document without losing it from the record history', async () => {
     const p = await post('products', { name: 'Lip Mask', status: 'sampling' });
-    await post('compliance', { product: p.id, type: 'INCI list', status: 'complete', review: day(20) });
-    await post('compliance', { product: p.id, type: 'CPSR', status: 'in progress', review: day(-3) });
-    const o = await get('/products/compliance');
-    const row = o.rows.find((r: any) => r.id === p.id);
-    expect(row).toMatchObject({ done: 1, total: 6 });
-    expect(row.items.filter((i: any) => i.core).map((i: any) => i.status)).toEqual(['in progress', 'not started', 'not started', 'complete', 'not started', 'not started']);
-    const mine = o.reviews.filter((r: any) => r.product === p.id);
-    expect(mine.map((r: any) => [r.type, r.overdue])).toEqual([['CPSR', true], ['INCI list', false]]);
+    expect((await (await patch('products', p.id, { doc_folders: ['PIF', ' pif ', 'Testing  results', ''] })).json() as any).doc_folders).toEqual(['PIF', 'Testing results']);   // the first spelling wins
+    const d1 = await post('compliance', { product: p.id, name: 'Toxicologist report', folder: '  pif ', status: 'complete', drive: 'drive.google.com/file/d/x' });
+    expect(d1).toMatchObject({ folder: 'pif', drive: 'https://drive.google.com/file/d/x' });
+    const d2 = await post('compliance', { product: p.id, name: 'Old artwork' });
+    let w = await get(`/products/${p.id}/workspace`);
+    expect(w.documents.folders.map((f: any) => [f.name, f.docs.length])).toEqual([[null, 1], ['PIF', 1], ['Testing results', 0]]);
+    expect((await call(env, `/records/compliance/${d2.id}`, { method: 'DELETE', cookie: admin.cookie })).status).toBe(200);
+    w = await get(`/products/${p.id}/workspace`);
+    expect(w.documents.count).toBe(1);
+    expect((await env.DB.prepare('SELECT archived FROM records WHERE id = ?').bind(d2.id).first<any>()).archived).toBe(1);   // kept, just archived
+  });
+
+  it('product categories are an editable list; renaming one renames it on the products', async () => {
+    const p = await post('products', { name: 'Mist One', category: 'mist' });
+    const items = [{ from: 'Mist', name: 'Face mist', colour: '#E6D5EE' }, { from: null, name: 'Lip care', colour: '#F3C6D0' }];
+    const r = await call(env, '/marketing/lists/product_categories', { method: 'PUT', cookie: admin.cookie, ...j({ items }) });
+    expect(r.status).toBe(200);
+    expect((await get(`/records/products/${p.id}`)).category).toBe('Face mist');
+    expect((await get('/me')).lists.product_categories.map((x: any) => x.name)).toEqual(['Face mist', 'Lip care']);
+    expect(COLLECTION_MAP.products.fields.find(f => f.key === 'category')).toMatchObject({ type: 'list', list: 'product_categories' });
+    // someone who can't edit Products can't change it
+    const viewer = await makeUser(env, 'viewer');
+    expect((await call(env, '/marketing/lists/product_categories', { method: 'PUT', cookie: viewer.cookie, ...j({ items }) })).status).toBe(403);
+  });
+
+  it('suppliers no longer show manufacturing costs; what was saved is kept', async () => {
+    expect(COLLECTION_MAP.manufacturers.fields.find(f => f.key === 'costs')!.hidden).toBe(true);
+    const s = await post('manufacturers', { name: 'Old Quote Ltd', costs: '£2.10/unit' });
+    expect((await get(`/records/manufacturers/${s.id}`)).costs).toBe('£2.10/unit');
   });
 
   it('planning a launch adds the tasks to the Planner; moving the date moves them', async () => {
@@ -226,8 +236,6 @@ describe('products API', () => {
     expect(due('Launch day')).toBe(day(127));
     expect(due('Email campaign')).toBe(new Date(Date.parse(day(127)) - 10 * 86400000).toISOString().slice(0, 10));
     expect(w.launch.progress).toMatchObject({ done: 1, total: 9 });
-    const ls = await get('/products/launches');
-    expect(ls.find((x: any) => x.id === l.id)).toMatchObject({ productName: 'Glow Drops', next: { title: 'Approve packaging' } });
   });
 
   it('the generic product form leaves the product page’s own fields alone', async () => {
@@ -241,7 +249,7 @@ describe('products API', () => {
   });
 
   it('only people who can see Products get these pages', async () => {
-    const r = await call(env, '/products/pipeline', {});
-    expect(r.status).toBe(401);
+    expect((await call(env, '/products/suppliers', {})).status).toBe(401);
+    for (const gone of ['pipeline', 'compliance', 'launches']) expect((await call(env, `/products/${gone}`, { cookie: admin.cookie })).status).toBe(404);
   });
 });

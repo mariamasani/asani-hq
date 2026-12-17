@@ -20,9 +20,6 @@ export const SUBPAGES: Record<string, SubPage[]> = {
   ],
   products: [
     { key: 'products', label: 'Products', about: 'Every product, from concept to live.' },
-    { key: 'development', label: 'Development', about: 'Formulation and samples, stage by stage.' },
-    { key: 'compliance', label: 'Compliance', about: 'Safety assessments, PIFs and other documents.' },
-    { key: 'launches', label: 'Launches', about: 'Launch dates and the tasks that lead up to them.' },
     { key: 'costing', label: 'Costing', about: 'Unit costs and margins.' },
     { key: 'manufacturers', label: 'Manufacturers', about: 'Contacts, MOQs, lead times and quotes.' },
   ],
@@ -45,6 +42,8 @@ const MOVED: Record<string, Record<string, { to: string; tab?: string }>> = {
   commerce: { orders: { to: 'sales' } },
   // Today now sits inside the calendar
   planner: { today: { to: 'calendar' } },
+  // development, documents and launches live on each product's own page
+  products: { development: { to: 'products' }, compliance: { to: 'products' }, launches: { to: 'products' } },
 };
 
 export function settingsPages(perms: { manageUsers: boolean; superAdmin: boolean }): SubPage[] {

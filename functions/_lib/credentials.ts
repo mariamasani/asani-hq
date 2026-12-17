@@ -20,6 +20,13 @@ export const PROVIDERS = {
     name: 'Klaviyo',
     fields: [{ key: 'KLAVIYO_PRIVATE_KEY', label: 'Private API key', placeholder: 'pk_…', secret: true, required: true }],
   },
+  meta: {
+    name: 'Meta Ads',
+    fields: [
+      { key: 'META_AD_ACCOUNT_ID', label: 'Ad account ID', placeholder: 'act_1234567890 (Ads Manager › account menu)', secret: false, required: true },
+      { key: 'META_ADS_TOKEN', label: 'Access token (ads_read)', placeholder: 'A system user token from Meta Business Settings', secret: true, required: true },
+    ],
+  },
   drive: {
     name: 'Google Drive',
     fields: [{ key: 'GOOGLE_API_KEY', label: 'Google API key (Drive API turned on)', placeholder: 'AIza…', secret: true, required: true }],

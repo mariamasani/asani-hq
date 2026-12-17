@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useSub } from '../nav';
 import { COLLECTION_MAP, optionLabel, type Field } from '../../shared/collections';
-import { COSTING_BLANK, DEV_PIPELINE, PRODUCT_STATUS, SUPPLIER_KINDS, costing, pricesFrom, scenarioInputs, statusForStage, type CostInputs } from '../../shared/products';
-import { api, fmtDate, money, useApi, useSession } from '../lib';
+import { COSTING_BLANK, PRODUCT_STATUS, SUPPLIER_KINDS, costing, pricesFrom, scenarioInputs, type CostInputs } from '../../shared/products';
+import { api, money, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
+import { ListEditor } from './Campaigns';
 import { FieldInput, bust, useRecords, type Rec } from '../records';
 import { Empty, I, Media, PageHead } from '../ui';
 
@@ -69,11 +70,10 @@ export function NewProduct({ defaults, onClose, onSaved }: { defaults?: Record<s
 
 export const SUPPLIER_GROUPS = [
   { title: 'Company', keys: ['name', 'kind'] }, { title: 'Contact', keys: ['contact', 'email', 'phone'] },
-  { title: 'Costs and terms', keys: ['costs', 'moq', 'lead', 'terms'] }, { title: 'Quotes, documents and notes', keys: ['quotes', 'docs', 'notes'] },
+  { title: 'Terms', keys: ['moq', 'lead', 'terms'] }, { title: 'Quotes, documents and notes', keys: ['quotes', 'docs', 'notes'] },
 ];
 
 export const DISCLAIMER = 'This organises your compliance paperwork. It doesn’t judge whether a product is legally compliant; your safety assessor and Responsible Person do that.';
-export const CM_TONE: Record<string, string> = { 'not started': 'todo', 'in progress': 'doing', complete: 'done', 'not applicable': 'na' };
 // ─────────────── the section ───────────────
 export default function Products() {
   const sub = useSub('products');
@@ -82,9 +82,6 @@ export default function Products() {
   return <div className="products">
     <PageHead title={sub.label} />
     {tab === 'products' && <ProductCards />}
-    {tab === 'development' && <Development />}
-    {tab === 'compliance' && <Compliance />}
-    {tab === 'launches' && <Launches />}
     {tab === 'costing' && <Costing />}
     {tab === 'manufacturers' && <Suppliers />}
   </div>;
@@ -97,7 +94,7 @@ function ProductCards() {
   const go = useNavigate();
   const { rows, reload } = useRecords('products');
   const sups = useRecords('manufacturers');
-  const [filter, setFilter] = useState('all'), [q, setQ] = useState('');
+  const [filter, setFilter] = useState('all'), [q, setQ] = useState(''), [cats, setCats] = useState(false);
   useEffect(() => { reload(); sups.reload(); }, [version]);
   if (!rows) return <p className="small muted">Loading…</p>;
   const present = PRODUCT_STATUS.filter(s => rows.some(r => r.status === s));
@@ -112,8 +109,10 @@ function ProductCards() {
       </div>}
       <span className="spacer" />
       {rows.length > 6 && <input className="input pd-search" placeholder="Search products" value={q} onChange={e => setQ(e.target.value)} aria-label="Search products" />}
+      {can('products', 'edit') && <button className="btn ghost sm" onClick={() => setCats(true)}>Edit categories</button>}
       {can('products', 'create') && <button className="btn" onClick={() => create('products')}>{I.plus} New product</button>}
     </div>
+    {cats && <ListEditor keys={['product_categories']} onClose={() => { setCats(false); reload(); }} />}
     {!rows.length ? <div className="pd-empty"><Empty title="Your products live here">Add your first product: a name and a picture is enough to start. Development notes, packaging, compliance and the launch all hang off it.</Empty></div>
       : !shown.length ? <p className="small muted">Nothing matches.</p>
       : <div className="pc-grid">{shown.map(p => <button key={p.id} className="pc-card" onClick={() => go(productPath(p.id))}>
@@ -126,112 +125,6 @@ function ProductCards() {
         </span>
       </button>)}</div>}
   </>;
-}
-
-// ─────────────── Development: the pipeline ───────────────
-function Development() {
-  const { version } = useActions();
-  const { can, toast } = useSession();
-  const go = useNavigate();
-  const list = useApi<any[]>('/products/pipeline', [version]);
-  const [over, setOver] = useState<string | null>(null);
-  if (!list.data) return <p className="small muted">Loading…</p>;
-  const move = async (id: string, stage: string) => {
-    const p = list.data!.find(x => x.id === id); if (!p || p.dev_stage === stage) return;
-    list.setData(list.data!.map(x => x.id === id ? { ...x, dev_stage: stage } : x));
-    try { await api(`/records/products/${id}`, { method: 'PATCH', body: { dev_stage: stage, status: statusForStage(stage, p.status) } }); bust('products'); list.reload(); }
-    catch (e: any) { toast(e.message); list.reload(); }
-  };
-  const canMove = can('products', 'edit');
-  return <>
-    <p className="pd-intro">Products still in the works, by stage. Drag one along as it moves; notes, samples and conversations live on the product itself.</p>
-    {!list.data.length ? <div className="pd-empty"><Empty title="Nothing in development">New products appear here until they’re live.</Empty></div>
-      : <div className="dp-board">{DEV_PIPELINE.map(s => { const items = list.data!.filter(p => p.dev_stage === s);
-        return <section key={s} className={'dp-col' + (over === s ? ' over' : '')} aria-label={optionLabel(s)}
-          onDragOver={e => { if (canMove) { e.preventDefault(); setOver(s); } }} onDragLeave={() => setOver(null)}
-          onDrop={e => { e.preventDefault(); setOver(null); const id = e.dataTransfer.getData('text/plain'); if (id) move(id, s); }}>
-          <h2>{optionLabel(s)} <span className="muted">{items.length || ''}</span></h2>
-          {items.map(p => <article key={p.id} className="dp-card" draggable={canMove} onDragStart={e => e.dataTransfer.setData('text/plain', p.id)} onClick={() => go(productPath(p.id, 'development'))}>
-            <div className="dp-card-top"><ProductImage src={p.image} name={p.name} className="dp-thumb" /><div><div className="strong">{p.name}</div>{p.manufacturer && <div className="tiny soft">{p.manufacturer}</div>}</div></div>
-            {p.latest && <p className="dp-latest"><span className="tiny muted">{fmtDate(p.latest.date)}</span> {p.latest.text.length > 110 ? p.latest.text.slice(0, 110) + '…' : p.latest.text}</p>}
-            {(p.samples > 0 || p.feedback > 0) && <div className="tiny soft">{[p.samples && `${p.samples} sample request${p.samples > 1 ? 's' : ''}`, p.feedback && `${p.feedback} feedback`].filter(Boolean).join(' · ')}</div>}
-          </article>)}
-        </section>; })}</div>}
-  </>;
-}
-
-// ─────────────── Compliance: progress across products ───────────────
-function Compliance() {
-  const { version } = useActions();
-  const go = useNavigate();
-  const o = useApi<{ rows: any[]; reviews: any[] }>('/products/compliance', [version]);
-  if (!o.data) return <p className="small muted">Loading…</p>;
-  const { rows, reviews } = o.data;
-  return <div className="pd-narrow wide">
-    <p className="notice">{DISCLAIMER}</p>
-    {!rows.length ? <div className="pd-empty"><Empty title="Add a product first">Each product gets its own checklist: CPSR, PIF, label approval, INCI list, stability and compatibility testing.</Empty></div> : <>
-      <div className="cm-legend tiny soft"><span><i className="cm-dot done" /> Complete</span><span><i className="cm-dot doing" /> In progress</span><span><i className="cm-dot todo" /> Not started</span><span><i className="cm-dot na" /> Not applicable</span></div>
-      <ul className="cm-rows">{rows.map(r => <li key={r.id}><button onClick={() => go(productPath(r.id, 'compliance'))}>
-        <ProductImage src={r.image} name={r.name} className="cm-thumb" />
-        <span className="cm-name"><span className="strong">{r.name}</span><span className="tiny soft">{r.done} of {r.total} complete</span></span>
-        <Bar value={r.progress} label={`${r.name} compliance`} />
-        <span className="cm-dots">{r.items.filter((i: any) => i.core).map((i: any) => <i key={i.type} className={'cm-dot ' + CM_TONE[i.status] + (i.overdue ? ' late' : '')} title={`${i.label}: ${optionLabel(i.status)}`} />)}</span>
-      </button></li>)}</ul>
-      <section className="pd-block"><div className="pd-block-head"><h2>Coming up for review</h2></div>
-        {!reviews.length ? <p className="muted small">No review dates in the next 60 days.</p> : <ul className="pd-plain">{reviews.map(r =>
-          <li key={r.product + r.type + r.review} className="cm-review"><button className="btn link sm" onClick={() => go(productPath(r.product, 'compliance'))}>{r.label} · {r.productName}</button>
-            <span className={'small ' + (r.overdue ? 'down' : 'soft')}>{r.overdue ? 'Overdue · ' : ''}{fmtDate(r.review)}</span></li>)}</ul>}
-      </section>
-    </>}
-  </div>;
-}
-
-// ─────────────── Launches ───────────────
-function Launches() {
-  const { version, open } = useActions();
-  const { can } = useSession();
-  const go = useNavigate();
-  const ls = useApi<any[]>('/products/launches', [version]);
-  const [planning, setPlanning] = useState(false);
-  if (!ls.data) return <p className="small muted">Loading…</p>;
-  const past = ls.data.filter(l => l.status === 'launched' || (l.target && l.target < today()));
-  const upcoming = ls.data.filter(l => !past.includes(l));
-  const row = (l: any) => { const d = l.target ? new Date(l.target + 'T00:00:00') : null; const days = daysUntil(l.target);
-    return <li key={l.id}><button onClick={() => l.product ? go(productPath(l.product, 'launch')) : open('launches', l.id)}>
-      <span className="ln-date">{d ? <><b>{d.getDate()}</b><span>{d.toLocaleDateString('en-GB', { month: 'short' })}</span></> : '–'}</span>
-      <ProductImage src={l.image} name={l.productName || l.name} className="cm-thumb" />
-      <span className="ln-name"><span className="strong">{l.productName || l.name}</span>
-        <span className="tiny soft">{l.status === 'launched' ? 'Launched' : days == null ? '' : days > 0 ? `in ${days} days` : days === 0 ? 'today' : `${-days} days ago`}{l.next ? ` · next: ${l.next.title}` : ''}</span></span>
-      {l.progress.total > 0 ? <span className="ln-prog"><Bar value={l.progress.progress} label={`${l.productName || l.name} launch progress`} /><span className="tiny soft">{l.progress.done}/{l.progress.total}</span></span> : <span />}
-    </button></li>; };
-  return <>
-    <div className="pd-toolbar"><p className="pd-intro" style={{ margin: 0 }}>Set a date and the launch tasks appear in the Planner, dated backwards from launch day. Move the date and they move too.</p><span className="spacer" />
-      {can('products', 'create') && <button className="btn" onClick={() => setPlanning(true)}>{I.plus} Plan a launch</button>}</div>
-    {!upcoming.length ? <div className="pd-empty"><Empty title="No launches coming up">Plan one from here or from a product’s Launch tab.</Empty></div> : <ul className="ln-rows">{upcoming.map(row)}</ul>}
-    {past.length > 0 && <details className="pd-more"><summary>Past launches · {past.length}</summary><ul className="ln-rows">{[...past].reverse().map(row)}</ul></details>}
-    {planning && <PlanLaunch onClose={() => setPlanning(false)} onSaved={productId => productId ? go(productPath(productId, 'launch')) : ls.reload()} />}
-  </>;
-}
-function PlanLaunch({ onClose, onSaved }: { onClose: () => void; onSaved: (productId: string | null) => void }) {
-  const { toast } = useSession();
-  const products = useRecords('products');
-  const [product, setProduct] = useState(''), [date, setDate] = useState('');
-  useEffect(() => { products.reload(); }, []);
-  const chosen = products.rows?.find(p => p.id === product);
-  useEffect(() => { if (chosen?.launch_date && !date) setDate(chosen.launch_date); }, [product]);
-  return <div className="modal-scrim" onClick={onClose}><form className="modal pd-modal" onClick={e => e.stopPropagation()} role="dialog" aria-label="Plan a launch" onSubmit={async e => {
-    e.preventDefault(); if (!chosen || !date) return;
-    try { await api('/records/launches', { body: { name: `${chosen.name} launch`, product: chosen.id, target: date, status: 'planning' } }); bust('launches'); toast('Launch planned, tasks added to the Planner'); onClose(); onSaved(chosen.id); }
-    catch (x: any) { toast(x.message); }
-  }}>
-    <div className="pd-modal-head"><h2>Plan a launch</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>{I.x}</button></div>
-    <div className="pd-modal-body"><div className="form-grid">
-      <label className="field">Product<select className="select input" value={product} onChange={e => setProduct(e.target.value)} required><option value="">Choose…</option>
-        {(products.rows || []).filter(p => p.status !== 'discontinued').map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-      <label className="field">Launch date<input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} required /></label>
-    </div><p className="pd-note">Nine tasks go into the Planner: finalise formulation, approve packaging, product photography, website listing, gifting and PR, email, SMS, social content and launch day.</p></div>
-    <div className="pd-modal-foot"><span className="spacer" /><button type="button" className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={!product || !date}>Plan the launch</button></div>
-  </form></div>;
 }
 
 // ─────────────── Costing: the calculator ───────────────

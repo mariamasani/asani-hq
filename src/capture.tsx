@@ -29,7 +29,7 @@ export function parseCapture(text: string, categories: { id: string; label: stri
   return { title: title ? title[0].toUpperCase() + title.slice(1) : '', due, priority, category, reminder, hasTime: hour != null };
 }
 
-export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task, e.g. “call Anne fri 3pm #product”', defaults }: { onDone?: () => void; autoFocus?: boolean; placeholder?: string; defaults?: Record<string, any> }) {
+export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task…', defaults }: { onDone?: () => void; autoFocus?: boolean; placeholder?: string; defaults?: Record<string, any> }) {
   const { me, toast, can } = useSession();
   const [text, setText] = useState('');
   const p = useMemo(() => parseCapture(text, me.categories), [text, me.categories]);

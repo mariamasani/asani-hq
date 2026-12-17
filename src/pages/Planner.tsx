@@ -206,13 +206,16 @@ function MiniMonth({ anchor, onPick, marks }: { anchor: Date; onPick: (d: Date) 
   const start = addDays(month, -((month.getDay() + 6) % 7));
   const days = Array.from({ length: 42 }, (_, n) => addDays(start, n));
   const today = dayKey(new Date()), sel = dayKey(anchor);
+  // a dot under every day of the month shown that has something on, not only the days the main view has loaded
+  const monthCal = useCalendar('month', month);
+  const has = useMemo(() => new Set([...marks, ...(monthCal.data?.items || []).map(i => itemDay(i.start))]), [marks, monthCal.data]);
   return <section className="pl-card mini" aria-label="Month">
     <header><h3>{month.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h3>
       <span className="row nowrap" style={{ gap: 2 }}><button className="icon-btn sm" aria-label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>{I.left}</button>
         <button className="icon-btn sm" aria-label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>{I.right}</button></span></header>
     <div className="mini-grid">
       {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, n) => <span key={n} className="mini-dow">{d}</span>)}
-      {days.map(d => { const k = dayKey(d); return <button key={k} className={'mini-day' + (d.getMonth() !== month.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (k === sel ? ' sel' : '') + (marks.has(k) ? ' has' : '')}
+      {days.map(d => { const k = dayKey(d); return <button key={k} className={'mini-day' + (d.getMonth() !== month.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (k === sel ? ' sel' : '') + (has.has(k) ? ' has' : '')}
         aria-label={d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} onClick={() => onPick(d)}>{d.getDate()}</button>; })}
     </div>
   </section>;
@@ -248,7 +251,7 @@ function TodayPanel({ cal, tasks, onTick, onItem }: { cal: CalItem[] | null; tas
       <span className="pl-ell" onClick={() => onItem({ id: t.id, collection: 'tasks', source: 'hq' } as CalItem)}>{t.title}</span>
       {bucketOf(t) === 'overdue' && <span className="late tiny">late</span>}</li>)}</ul>}
     {tasks && !overdue.length && !due.length && <p className="pl-quiet">Nothing due today.</p>}
-    <QuickCapture onDone={onTick} placeholder="Add a task… “call Anne fri 3pm”" />
+    <QuickCapture onDone={onTick} placeholder="Add a task…" />
   </section>;
 }
 
@@ -398,7 +401,7 @@ function Tasks() {
       {!tasks.rows ? <Shimmer rows={5} /> : layout === 'list'
         ? <TaskList rows={rows} projects={projects.rows || []} onChanged={tasks.reload}
           empty={<div className="pl-empty"><span className="pl-empty-ic">{I.check}</span><b>{filtered ? 'No tasks match' : all.length ? 'All clear' : 'No tasks yet'}</b>
-            <span className="small muted">{filtered ? 'Try clearing a filter.' : all.length ? 'Everything open is done. Add the next thing above.' : 'Type one above, e.g. “order samples fri 3pm #product !”.'}</span></div>} />
+            <span className="small muted">{filtered ? 'Try clearing a filter.' : all.length ? 'Everything open is done. Add the next thing above.' : 'Type one above.'}</span></div>} />
         : <Board rows={rows} projects={projects.rows || []} onStatus={setStatusOf} />}
     </div>
   </div>;

@@ -842,6 +842,9 @@ describe('Campaigns', () => {
   it('shows results as a dashboard, keeps attributed revenue apart from the store, and saves what you enter', async () => {
     await visit(`/marketing/campaigns/${camp}/results`, '.res-kpis');
     await page.waitForSelector('.res-rev:has-text("Shopify isn’t connected")');
+    expect(await page.textContent('.res-kpi[data-metric=store]')).toContain('Shopify isn’t connected');
+    expect(await page.textContent('.res-ch[data-channel=paid]')).toContain('Connect Meta Ads');
+    expect(await page.textContent('.res-rev')).not.toContain('discount');
     expect(await page.textContent('.res-kpi[data-metric=spend]')).toContain('£95');
     expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('–');
     expect(await page.textContent('.res-channels')).toContain('Email & SMS');
@@ -1258,6 +1261,54 @@ describe('Commerce with Shopify connected', () => {
     await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
+  it('Campaign results: store revenue for the dates, tracked revenue apart from it, and Meta Ads linked from the card', async () => {
+    const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+    state.orders.push({ id: 'gid://shopify/Order/2005', name: '#2005', createdAt: ago(30), total: 45, customer: 'Eve', lines: [{ title: 'Glow body oil', qty: 1, price: 45, productId: P(2) }],
+      visit: { utmParameters: { source: 'instagram', medium: 'paid', campaign: 'summer-glow' }, landingPage: '/?fbclid=abc' } });
+    // Meta's Graph API, for this test only
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const u = new URL(typeof input === 'string' ? input : input.url ?? input.href);
+      if (u.hostname !== 'graph.facebook.com') return inner(input, init);
+      const ok = (d: any) => new Response(JSON.stringify(d), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u.pathname.endsWith('/campaigns')) return ok({ data: [{ id: '555', name: 'Summer Glow – Reels', effective_status: 'ACTIVE', start_time: new Date().toISOString() }, { id: '556', name: 'Evergreen', effective_status: 'PAUSED' }] });
+      if (u.pathname.endsWith('/insights')) return ok({ data: [{ campaign_id: '555', spend: '30', impressions: '9000', clicks: '210', actions: [{ action_type: 'omni_purchase', value: '2' }], action_values: [{ action_type: 'omni_purchase', value: '90' }] }] });
+      return ok({});
+    }) as any;
+    try {
+      const camp = await (await call(env, '/records/campaigns', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Summer Glow', start: day(-2), end: day(3), status: 'active' }) })).json() as any;
+      await visit(`/marketing/campaigns/${camp.id}/results`, '.res-kpis');
+      await page.waitForSelector('.res-kpi[data-metric=store]:has-text("£")');
+      const inDates = state.orders.filter(o => Date.now() - +new Date(o.createdAt) < 2 * 86400000);   // every order in the dates, tracked or not
+      expect(await page.textContent('.res-kpi[data-metric=store]')).toContain(`£${inDates.reduce((a, o) => a + o.total, 0).toFixed(2)}`);
+      expect(await page.textContent('.res-kpi[data-metric=store]')).toContain(`${inDates.length} orders`);     // every order in the dates
+      expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('£45.00');    // only the one from a summer-glow link
+      expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('Tracked links');
+      expect(await page.textContent('.res-intro')).toContain('utm_campaign=summer-glow');
+      expect(await page.$$eval('.res-source .small', l => l.map(x => x.textContent))).toEqual(expect.arrayContaining(['Paid advertising', 'Email & SMS', 'Organic social']));
+      expect(await page.textContent('.res-ch[data-channel=paid]')).toContain('Connect Meta Ads');
+      // connect Meta Ads and link an ad campaign
+      await call(env, '/admin/integrations/meta/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { META_AD_ACCOUNT_ID: '321', META_ADS_TOKEN: 'EAAscreen' } }) });
+      await visit(`/marketing/campaigns/${camp.id}/results`, '.res-ch[data-channel=paid] button:has-text("Link ad campaigns")');
+      await page.click('.res-ch[data-channel=paid] button:has-text("Link ad campaigns")');
+      await page.check('.meta-item:has-text("Summer Glow – Reels") input');
+      await page.click('.meta-modal button:has-text("Save")');
+      await page.waitForSelector('.res-ch[data-channel=paid] .meta-figs');
+      expect(await page.textContent('.meta-figs [data-metric="ad spend"]')).toContain('£30.00');
+      expect(await page.textContent('.meta-figs [data-metric=impressions]')).toContain('9,000');
+      expect(await page.textContent('.meta-figs [data-metric="ad revenue"]')).toContain('3× ROAS');
+      // Meta spend joins the campaign spend; Meta's revenue is not added to the tracked revenue
+      expect(await page.textContent('.res-kpi[data-metric=spend]')).toContain('Meta Ads');
+      expect(await page.textContent('.res-kpi[data-metric=revenue]')).toContain('£45.00');
+      await page.screenshot({ path: `${shots}/campaign-results-connected.png`, fullPage: true });
+      expect(errors).toEqual([]);
+    } finally {
+      globalThis.fetch = inner;
+      state.orders.pop();
+      await call(env, '/admin/integrations/meta/keys', { method: 'DELETE', cookie: adminCookie });
+    }
+  });
 });
 
 describe('Planner: one calendar for meetings, tasks, milestones and content', () => {
@@ -1515,6 +1566,22 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     expect(await page.locator('.drawer .checklist .cl-row:not(.add)').count()).toBe(2);
     await page.keyboard.press('Escape');
   });
+  it('the mini calendar dots every day of the month with something on, and add-task boxes carry no example', async () => {
+    const now = new Date(), far = new Date(now.getFullYear(), now.getMonth(), now.getDate() > 14 ? 3 : 25, 12);
+    const key = `${far.getFullYear()}-${String(far.getMonth() + 1).padStart(2, '0')}-${String(far.getDate()).padStart(2, '0')}`;
+    await post('/records/tasks', { title: 'Far-off filing', status: 'not started', due: far.toISOString(), category: 'admin' });
+    await visit('/planner/calendar', '.pl-hub');
+    await page.click('.pl-toolbar .seg button:has-text("Week")');
+    const label = far.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    await page.waitForSelector(`.mini-day.has[aria-label="${label}"]`);
+    expect(key).toBeTruthy();
+    const holders = await page.$$eval('input[placeholder], textarea[placeholder]', i => i.map(x => x.getAttribute('placeholder')!).filter(p => /^add/i.test(p)));
+    expect(holders.length).toBeGreaterThan(0);
+    for (const h of holders) expect(h).not.toMatch(/e\.g\.|“|"/);
+    await visit('/planner/tasks', '.tk-groups');
+    for (const h of await page.$$eval('input[placeholder]', i => i.map(x => x.getAttribute('placeholder')!).filter(p => /^add/i.test(p)))) expect(h).toBe('Add a task…');
+    expect(errors).toEqual([]);
+  });
 });
 
 describe('Products', () => {
@@ -1555,7 +1622,7 @@ describe('Products', () => {
     await gloss.click();
     await page.waitForSelector('.pd-head h1');
     expect(new URL(page.url()).pathname).toMatch(/^\/products\/products\/prod_/);
-    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent!.replace(/ \d+\/\d+$/, '')))).toEqual(['Overview', 'Development', 'Packaging', 'Compliance', 'Launch']);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent!.replace(/ \d+\/\d+$/, '')))).toEqual(['Overview', 'Development', 'Packaging', 'Documents', 'Launch']);
     expect(errors).toEqual([]);
   });
 
@@ -1608,16 +1675,31 @@ describe('Products', () => {
     await expect.poll(async () => (await data(balm)).pack_materials).toBe('Recycled PP jar, aluminium lid');
     expect((await data(balm)).dev_log).toHaveLength(1);   // saving one part never wipes another
 
-    // compliance: the six core documents, with the disclaimer
-    await page.click('.tabs button:has-text("Compliance")');
-    await page.waitForSelector('.pd-cm li');
+    // documents: no set template; folders made as needed, documents added and removed
+    await page.click('.tabs button:has-text("Documents")');
+    await page.waitForSelector('.pd-empty');
     expect(await page.textContent('.notice')).toContain('doesn’t judge whether a product is legally compliant');
-    expect(await page.$$eval('.pd-cm-name', n => n.map(x => x.textContent))).toEqual(['CPSR', 'PIF', 'Product label approval', 'INCI list', 'Stability testing', 'Compatibility testing']);
-    await page.selectOption('select[aria-label="CPSR status"]', 'complete');
-    await page.waitForSelector('.pd-cm-summary:has-text("1 of 6")');
-    const doc = await env.DB.prepare("SELECT data FROM records WHERE collection = 'compliance' AND json_extract(data, '$.product') = ?").bind(balm).first<{ data: string }>();
-    expect(JSON.parse(doc!.data)).toMatchObject({ type: 'CPSR', status: 'complete' });
-    await page.screenshot({ path: `${shots}/products-compliance-tab.png`, fullPage: true });
+    expect(await page.$('.pd-cm')).toBeNull();
+    await page.click('button:has-text("New folder")');
+    await page.fill('input[aria-label="Folder name"]', 'PIF');
+    await page.click('.doc-naming button:has-text("Add folder")');
+    await page.waitForSelector('.doc-folder-name:text-is("PIF")');
+    await expect.poll(async () => (await data(balm)).doc_folders).toEqual(['PIF']);
+    for (const name of ['CPSR', 'Stability report']) {
+      await page.click('.doc-folder:has(.doc-folder-name:text-is("PIF")) button:has-text("Add")');
+      await page.fill('.pd-modal label.field:has-text("Document name") input', name);
+      expect(await page.inputValue('.pd-modal label.field:has-text("Folder") select')).toBe('PIF');
+      await page.click('.pd-modal button:has-text("Add")');
+      await page.waitForSelector(`.doc-name:text-is("${name}")`);
+    }
+    expect(await page.textContent('.doc-folder:has(.doc-folder-name:text-is("PIF")) summary')).toContain('2 documents');
+    page.once('dialog', d => d.accept());
+    await page.click('button[aria-label="Stability report options"]');
+    await page.click('.more-pop button:has-text("Remove")');
+    await page.waitForSelector('.doc-name:text-is("Stability report")', { state: 'detached' });
+    const docs = await env.DB.prepare("SELECT data, archived FROM records WHERE collection = 'compliance' AND json_extract(data, '$.product') = ? ORDER BY json_extract(data, '$.name')").bind(balm).all<{ data: string; archived: number }>();
+    expect(docs.results.map(r => [JSON.parse(r.data).name, r.archived])).toEqual([['CPSR', 0], ['Stability report', 1]]);
+    await page.screenshot({ path: `${shots}/products-documents.png`, fullPage: true });
 
     // launch: plan it, and the Planner tasks appear
     await page.click('.tabs button:has-text("Launch")');
@@ -1633,35 +1715,29 @@ describe('Products', () => {
     expect(errors).toEqual([]);
   });
 
-  it('Development is a five-stage pipeline you drag products along', async () => {
-    await visit('/products/development', '.dp-board');
-    expect(await page.$$eval('.dp-col h2', h => h.map(x => x.childNodes[0].textContent!.trim()))).toEqual(['In development', 'Awaiting samples', 'Reviewing samples', 'Approved', 'Complete']);
-    expect(await page.textContent('.dp-col[aria-label="Approved"]')).toContain('Cloud Balm');
-    expect(await page.textContent('.dp-col[aria-label="Approved"] .dp-card')).toContain('Shade 2 is perfect');
-    expect(await page.textContent('.dp-board')).not.toContain('Body Oil');   // live products have left the pipeline
-    await page.screenshot({ path: `${shots}/products-pipeline.png`, fullPage: true });
-    await drag('.dp-col[aria-label="Approved"] .dp-card', '.dp-col[aria-label="Complete"]');
-    await expect.poll(async () => (await data(balm)).dev_stage).toBe('complete');
-    expect((await data(balm)).status).toBe('ready to launch');
-    await page.waitForSelector('.dp-col[aria-label="Complete"] .dp-card:has-text("Cloud Balm")');
+  it('Development, Compliance and Launches are no longer separate pages; old links land on Products', async () => {
+    for (const old of ['development', 'compliance', 'launches']) {
+      await visit(`/products/${old}`, '.pc-card');
+      expect(new URL(page.url()).pathname).toBe('/products/products');
+    }
+    expect(await page.$$eval('.subnav a', a => a.map(x => x.textContent!.trim()))).toEqual(['Products', 'Costing', 'Manufacturers']);
+    // cards are small
+    const w = await page.$eval('.pc-card', e => e.getBoundingClientRect().width);
+    expect(w).toBeLessThanOrEqual(170);
     expect(errors).toEqual([]);
   });
 
-  it('Compliance and Launches give an overview across products', async () => {
-    await visit('/products/compliance', '.cm-rows li');
-    expect(await page.textContent('.notice')).toContain('Responsible Person');
-    const row = page.locator('.cm-rows li', { hasText: 'Cloud Balm' });
-    expect(await row.textContent()).toContain('1 of 6 complete');
-    expect(await row.locator('.cm-dot.done').count()).toBe(1);
-    await page.screenshot({ path: `${shots}/products-compliance.png`, fullPage: true });
-    await row.locator('button').click();
-    await page.waitForSelector('.pd-cm');
-    expect(new URL(page.url()).pathname).toBe(`/products/products/${balm}/compliance`);
-
-    await visit('/products/launches', '.ln-rows li');
-    expect(await page.textContent('.ln-rows li')).toContain('Cloud Balm');
-    expect(await page.textContent('.ln-rows li')).toContain('next: Approve packaging');
-    await page.screenshot({ path: `${shots}/products-launches.png`, fullPage: true });
+  it('product categories can be edited, and a rename carries to the products', async () => {
+    await visit('/products/products', '.pc-card');
+    await page.click('.pd-toolbar button:has-text("Edit categories")');
+    await page.waitForSelector('[aria-label="Edit lists"]');
+    expect(await page.$$eval('input[aria-label="Product categories name"]', i => i.map(x => (x as HTMLInputElement).value))).toContain('Body oil');
+    await page.click('[aria-label="Edit lists"] button:has-text("Add")');
+    await page.fill('input[aria-label="Product categories name"] >> nth=-1', 'Lip care');
+    await page.click('[aria-label="Edit lists"] button:has-text("Save")');
+    await page.waitForSelector('[aria-label="Edit lists"]', { state: 'detached' });
+    await page.click('.pd-toolbar button:has-text("New product")');
+    expect(await page.$$eval('.pd-modal label.field:has-text("Category") option', o => o.map(x => x.textContent))).toContain('Lip care');
     expect(errors).toEqual([]);
   });
 
@@ -1703,8 +1779,10 @@ describe('Products', () => {
     expect(await page.textContent('.sp-rows li')).toContain('Lumi Labs');
     expect(await page.textContent('.sp-rows li')).toContain('Manufacturer · Ines');
     expect(await page.textContent('.sp-rows li')).toContain('1 product');
+    expect(await page.$eval('.sp-rows li > button', e => getComputedStyle(e).borderTopStyle)).toBe('solid');
     await page.click('.pd-toolbar button:has-text("Add supplier")');
-    expect(await page.$$eval('.pd-modal legend', l => l.map(x => x.textContent))).toEqual(['Company', 'Contact', 'Costs and terms', 'Quotes, documents and notes']);
+    expect(await page.$$eval('.pd-modal legend', l => l.map(x => x.textContent))).toEqual(['Company', 'Contact', 'Terms', 'Quotes, documents and notes']);
+    expect(await page.textContent('.pd-modal')).not.toContain('Manufacturing costs');
     await page.fill('.pd-modal label.field:has-text("Company name") input', 'Jar & Co');
     await page.selectOption('.pd-modal label.field:has-text("Type") select', 'packaging supplier');
     await page.click('.pd-modal button:has-text("Add")');

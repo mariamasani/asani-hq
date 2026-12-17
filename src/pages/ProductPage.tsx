@@ -1,28 +1,29 @@
-// A product's own page (overview, development, packaging, compliance, launch) and a supplier's page.
+// A product's own page (overview, development, packaging, documents, launch) and a supplier's page.
 // Everything stays a record of its own: compliance documents, launch plans, Planner tasks, scenarios and suppliers are linked, not copied.
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { optionLabel } from '../../shared/collections';
-import { COMPLIANCE_OTHER, COMPLIANCE_STATUS, DEV_PIPELINE, LOG_KINDS, PRODUCT_STATUS, costing, scenarioInputs, sortLog, statusForStage, type LogEntry } from '../../shared/products';
+import { COMPLIANCE_OTHER, COMPLIANCE_STATUS, DEV_PIPELINE, LOG_KINDS, PRODUCT_STATUS, costing, scenarioInputs, sortLog, statusForStage, type LogEntry, type DocFolder } from '../../shared/products';
 import { api, fmtDate, money, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { FieldInput, bust, useRecords, type Rec } from '../records';
 import { Empty, I, MoreMenu, Tabs } from '../ui';
-import { Bar, CM_TONE, DISCLAIMER, FormModal, ProductImage, STATUS_TONE, SUPPLIER_GROUPS, daysUntil, field, pctOf, productPath, today } from './Products';
+import { Bar, DISCLAIMER, FormModal, ProductImage, STATUS_TONE, SUPPLIER_GROUPS, daysUntil, field, pctOf, productPath, today } from './Products';
 
 // ─────────────── a product's own page ───────────────
 type Workspace = {
-  product: Rec; suppliers: Rec[]; compliance: { docs: Rec[]; items: any[]; done: number; total: number; progress: number | null };
+  product: Rec; suppliers: Rec[]; documents: { count: number; folders: DocFolder[] };
   launches: any[]; launch: any | null; launchDate: string | null; costings: Rec[]; canTasks: boolean;
 };
 const VIEWS = [{ key: 'overview', label: 'Overview' }, { key: 'development', label: 'Development' }, { key: 'packaging', label: 'Packaging' },
-  { key: 'compliance', label: 'Compliance' }, { key: 'launch', label: 'Launch' }] as const;
+  { key: 'documents', label: 'Documents' }, { key: 'launch', label: 'Launch' }] as const;
 type View = typeof VIEWS[number]['key'];
 type PCtx = { w: Workspace; p: Rec; canEdit: boolean; patch: (body: Record<string, any>, msg?: string) => Promise<void>; reload: () => void; go: (v: View) => void };
 
 export function ProductPage() {
   const { id = '', view: raw } = useParams();
-  const view: View = VIEWS.some(v => v.key === raw) ? raw as View : 'overview';
+  const want = raw === 'compliance' ? 'documents' : raw;   // old links to the Compliance tab
+  const view: View = VIEWS.some(v => v.key === want) ? want as View : 'overview';
   const nav = useNavigate();
   const { can, toast } = useSession();
   const { version, bump } = useActions();
@@ -40,11 +41,11 @@ export function ProductPage() {
     catch (e: any) { toast(e.message); ws.reload(); }
   };
   const remove = async () => {
-    if (!confirm(`Delete “${p.name}”? Its compliance documents, launch plans and scenarios are kept.`)) return;
+    if (!confirm(`Delete “${p.name}”? Its documents, launch plans and scenarios are kept.`)) return;
     try { await api(`/records/products/${p.id}`, { method: 'DELETE' }); bust('products'); toast('Product deleted'); nav('/products/products'); } catch (e: any) { toast(e.message); }
   };
   const ctx: PCtx = { w, p, canEdit, patch, reload: () => ws.reload(), go: v => nav(productPath(p.id, v)) };
-  const counts: Partial<Record<View, string>> = { compliance: w.compliance.total ? ` ${w.compliance.done}/${w.compliance.total}` : '' };
+  const counts: Partial<Record<View, string>> = { documents: w.documents.count ? ` ${w.documents.count}` : '' };
   return <div className="products pd-page">
     {back}
     <header className="pd-head">
@@ -68,7 +69,7 @@ export function ProductPage() {
       {view === 'overview' && <OverviewTab {...ctx} />}
       {view === 'development' && <DevelopmentTab {...ctx} />}
       {view === 'packaging' && <PackagingTab {...ctx} />}
-      {view === 'compliance' && <ComplianceTab {...ctx} />}
+      {view === 'documents' && <DocumentsTab {...ctx} />}
       {view === 'launch' && <LaunchTab {...ctx} />}
     </div>
     {editing && <FormModal title="Edit product" collection="products" record={p} onClose={() => setEditing(false)} onSaved={() => { bump(); }}
@@ -135,8 +136,9 @@ function OverviewTab({ w, p, canEdit, patch, go }: PCtx) {
     <aside className="pd-side">
       <button className="pd-glance" onClick={() => go('development')}><span className="pd-glance-l">Development</span><span>{optionLabel(p.dev_stage)}</span>
         {maker && <span className="small soft">with {maker.name}</span>}</button>
-      <button className="pd-glance" onClick={() => go('compliance')}><span className="pd-glance-l">Compliance</span>
-        <span>{w.compliance.done} of {w.compliance.total} complete</span><Bar value={w.compliance.progress} label="Compliance progress" /></button>
+      <button className="pd-glance" onClick={() => go('documents')}><span className="pd-glance-l">Documents</span>
+        <span>{w.documents.count ? `${w.documents.count} document${w.documents.count === 1 ? '' : 's'}` : 'None yet'}</span>
+        {w.documents.folders.some(f => f.name) && <span className="small soft">{w.documents.folders.filter(f => f.name).map(f => f.name).join(' · ')}</span>}</button>
       <button className="pd-glance" onClick={() => go('launch')}><span className="pd-glance-l">Launch</span>
         <span>{w.launchDate ? fmtDate(w.launchDate) : 'No date yet'}{launchIn != null && launchIn >= 0 && w.launch?.status !== 'launched' ? <span className="soft"> · {launchIn === 0 ? 'today' : `in ${launchIn} days`}</span> : ''}</span>
         {w.launch && w.launch.progress.total > 0 && <><Bar value={w.launch.progress.progress} label="Launch progress" /><span className="small soft">{w.launch.progress.done} of {w.launch.progress.total} tasks done</span></>}</button>
@@ -234,49 +236,93 @@ function PackagingTab({ w, p, canEdit, patch }: PCtx) {
   </div>;
 }
 
-// ── Compliance ──
-function ComplianceTab({ w, p, canEdit, reload }: PCtx) {
-  const { open } = useActions();
+// ── Documents: folders you make, with the documents you need in them (a PIF is a folder that keeps growing) ──
+const DOC_TONE: Record<string, string> = { 'not started': 'todo', 'in progress': 'doing', complete: 'done', 'not applicable': 'na' };
+type DocDraft = { folder?: string | null; record?: Rec | null } | null;
+function DocumentsTab({ w, p, canEdit, patch, reload }: PCtx) {
   const { toast } = useSession();
-  const [adding, setAdding] = useState(false);
-  const c = w.compliance;
-  const set = async (item: any, body: Record<string, any>) => {
-    try {
-      if (item.doc) await api(`/records/compliance/${item.doc.id}`, { method: 'PATCH', body });
-      else await api('/records/compliance', { body: { product: p.id, type: item.type, status: 'not started', ...body } });
-      bust('compliance'); reload();
-    } catch (e: any) { toast(e.message); }
+  const [draft, setDraft] = useState<DocDraft>(null);
+  const [naming, setNaming] = useState<{ from: string | null; name: string } | null>(null);
+  const folders = w.documents.folders;
+  const names = folders.map(f => f.name).filter(Boolean) as string[];
+  const own: string[] = Array.isArray(p.doc_folders) ? p.doc_folders : [];
+  const run = async (f: () => Promise<any>, msg: string) => { try { await f(); bust('compliance'); toast(msg); reload(); } catch (e: any) { toast(e.message); } };
+  const saveFolder = async () => {
+    if (!naming) return;
+    const name = naming.name.replace(/\s+/g, ' ').trim();
+    if (!name) return setNaming(null);
+    if (names.some(n => n.toLowerCase() === name.toLowerCase() && n !== naming.from)) return toast('There’s already a folder with that name');
+    setNaming(null);
+    if (!naming.from) return patch({ doc_folders: [...own, name] }, 'Folder added');
+    // renaming moves its documents with it
+    const docs = folders.find(f => f.name === naming.from)?.docs || [];
+    await run(async () => {
+      for (const d of docs) await api(`/records/compliance/${d.id}`, { method: 'PATCH', body: { folder: name } });
+      await api(`/records/products/${p.id}`, { method: 'PATCH', body: { doc_folders: [...own.filter(f => f !== naming.from), name] } });
+    }, 'Folder renamed');
   };
-  return <div className="pd-narrow">
+  const removeFolder = (f: DocFolder) => {
+    if (!confirm(f.docs.length ? `Remove the folder “${f.name}”? Its ${f.docs.length} document${f.docs.length > 1 ? 's' : ''} stay, outside any folder.` : `Remove the folder “${f.name}”?`)) return;
+    run(async () => {
+      for (const d of f.docs) await api(`/records/compliance/${d.id}`, { method: 'PATCH', body: { folder: null } });
+      await api(`/records/products/${p.id}`, { method: 'PATCH', body: { doc_folders: own.filter(x => x.toLowerCase() !== f.name!.toLowerCase()) } });
+    }, 'Folder removed');
+  };
+  const removeDoc = (d: Rec) => confirm(`Remove “${d.name}”?`) && run(() => api(`/records/compliance/${d.id}`, { method: 'DELETE' }), 'Document removed');
+  return <div className="pd-narrow wide">
     <p className="notice">{DISCLAIMER}</p>
-    <div className="pd-cm-summary"><span className="display">{c.done} of {c.total}</span><span className="soft small">documents complete</span><Bar value={c.progress} label="Compliance progress" /></div>
-    <ul className="pd-cm">{c.items.map(i => <li key={i.doc?.id || i.type} className={i.overdue ? 'late' : ''}>
-      <i className={'cm-dot ' + CM_TONE[i.status]} aria-hidden="true" />
-      <span className="pd-cm-name">{i.label}{!i.core && i.type !== 'Other' && <span className="tiny muted"> · additional</span>}</span>
-      <span className="pd-cm-review">{i.review ? <span className={i.overdue ? 'down' : i.soon ? 'warn-text' : 'soft'}>{i.overdue ? 'Review was due ' : 'Review '}{fmtDate(i.review)}</span> : ''}</span>
-      {i.doc?.drive ? <a className="icon-btn" href={i.doc.drive} target="_blank" rel="noreferrer" aria-label={`Open ${i.label} in Drive`}>{I.ext}</a> : <span className="icon-btn ghost-slot" />}
-      <select className="pd-cm-status" aria-label={`${i.label} status`} value={i.status} disabled={!canEdit} onChange={e => set(i, { status: e.target.value })}>
-        {COMPLIANCE_STATUS.map(s => <option key={s} value={s}>{optionLabel(s)}</option>)}</select>
-      {canEdit && <button className="btn link sm" onClick={async () => {
-        if (i.doc) return open('compliance', i.doc.id);
-        try { const r = await api<Rec>('/records/compliance', { body: { product: p.id, type: i.type, status: 'not started' } }); bust('compliance'); reload(); open('compliance', r.id); } catch (e: any) { toast(e.message); }
-      }}>Details</button>}
-    </li>)}</ul>
-    {canEdit && (adding ? <AddDoc existing={c.items.map(i => i.type)} onCancel={() => setAdding(false)} onAdd={async (type, name) => {
-      setAdding(false);
-      try { await api('/records/compliance', { body: { product: p.id, type, name: name || null, status: 'not started' } }); bust('compliance'); reload(); } catch (e: any) { toast(e.message); }
-    }} /> : <button className="btn ghost sm" onClick={() => setAdding(true)}>{I.plus} Another document</button>)}
-    <p className="pd-note">Details holds the issue date, review date, Drive link, an uploaded copy and notes.</p>
+    {canEdit && <div className="row" style={{ gap: 8 }}>
+      <button className="btn sm" onClick={() => setDraft({ folder: null })}>{I.plus} Add document</button>
+      <button className="btn ghost sm" onClick={() => setNaming({ from: null, name: '' })}>New folder</button></div>}
+    {naming && <form className="row doc-naming" onSubmit={e => { e.preventDefault(); saveFolder(); }}>
+      <input className="input" autoFocus value={naming.name} onChange={e => setNaming({ ...naming, name: e.target.value })} placeholder="Folder name, e.g. PIF" aria-label="Folder name" />
+      <button className="btn sm">{naming.from ? 'Rename' : 'Add folder'}</button><button type="button" className="btn ghost sm" onClick={() => setNaming(null)}>Cancel</button></form>}
+    {!folders.length ? <div className="pd-empty"><Empty title="No documents yet">Make folders for what this product needs (PIF, CPSR, testing, labels…) and add documents as they come in: a Drive link or an uploaded copy.</Empty></div>
+      : <div className="doc-folders">{folders.map(f => <details key={f.name || '·'} className="doc-folder" open>
+        <summary><span className="doc-folder-name">{f.name || 'Not in a folder'}</span><span className="tiny muted">{f.docs.length} document{f.docs.length === 1 ? '' : 's'}</span>
+          <span className="spacer" />
+          {canEdit && f.name && <span className="row nowrap" style={{ gap: 2 }} onClick={e => e.preventDefault()}>
+            <button className="btn link sm" onClick={() => setDraft({ folder: f.name })}>{I.plus} Add</button>
+            <MoreMenu label={`${f.name} folder options`} items={[{ label: 'Rename folder', onClick: () => setNaming({ from: f.name, name: f.name! }) }, { label: 'Remove folder', danger: true, onClick: () => removeFolder(f) }]} /></span>}
+        </summary>
+        {!f.docs.length ? <p className="tiny muted doc-empty">Empty. Add the first document.</p> : <ul className="doc-list">{f.docs.map(d => <li key={d.id}>
+          <i className={'cm-dot ' + DOC_TONE[d.status]} title={optionLabel(d.status)} aria-hidden="true" />
+          <button className="doc-name" onClick={() => canEdit && setDraft({ record: d })}>{d.name}</button>
+          <span className="small soft doc-meta">{[d.status !== 'not started' && optionLabel(d.status), d.review && `Review ${fmtDate(d.review)}`].filter(Boolean).join(' · ')}</span>
+          {d.drive && <a className="icon-btn" href={d.drive} target="_blank" rel="noreferrer" aria-label={`Open ${d.name}`}>{I.ext}</a>}
+          {d.file && <a className="icon-btn" href={`/api/files/${d.file}`} target="_blank" rel="noreferrer" aria-label={`Open the uploaded copy of ${d.name}`}>{I.clip}</a>}
+          {canEdit && <MoreMenu label={`${d.name} options`} items={[{ label: 'Edit', onClick: () => setDraft({ record: d }) }, { label: 'Remove', danger: true, onClick: () => removeDoc(d) }]} />}
+        </li>)}</ul>}
+      </details>)}</div>}
+    {draft && <DocForm product={p.id} folders={names} draft={draft} onClose={() => setDraft(null)} onSaved={() => { bust('compliance'); reload(); }} />}
   </div>;
 }
-function AddDoc({ existing, onAdd, onCancel }: { existing: string[]; onAdd: (type: string, name: string) => void; onCancel: () => void }) {
-  const options = COMPLIANCE_OTHER.filter(t => t === 'Other' || !existing.includes(t));
-  const [type, setType] = useState(options[0]), [name, setName] = useState('');
-  return <form className="row pd-adddoc" onSubmit={e => { e.preventDefault(); onAdd(type, name); }}>
-    <select className="select input" value={type} onChange={e => setType(e.target.value)} aria-label="Document">{options.map(t => <option key={t}>{t}</option>)}</select>
-    {type === 'Other' && <input className="input" value={name} onChange={e => setName(e.target.value)} placeholder="Name the document" aria-label="Document name" />}
-    <button className="btn sm">Add</button><button type="button" className="btn ghost sm" onClick={onCancel}>Cancel</button>
-  </form>;
+function DocForm({ product, folders, draft, onClose, onSaved }: { product: string; folders: string[]; draft: NonNullable<DocDraft>; onClose: () => void; onSaved: () => void }) {
+  const { toast } = useSession();
+  const rec = draft.record || null;
+  const keys = ['drive', 'file', 'status', 'issued', 'review', 'notes'];
+  const [form, setForm] = useState<Record<string, any>>(() => rec ? { ...rec } : { name: '', folder: draft.folder || '', status: 'in progress' });
+  const [busy, setBusy] = useState(false);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); if (!String(form.name || '').trim()) return toast('Name the document');
+    setBusy(true);
+    const body: Record<string, any> = Object.fromEntries(['name', 'folder', ...keys].map(k => [k, form[k] === '' ? null : form[k] ?? null]));
+    try {
+      if (rec) await api(`/records/compliance/${rec.id}`, { method: 'PATCH', body }); else await api('/records/compliance', { body: { ...body, product } });
+      toast(rec ? 'Document saved' : 'Document added'); onSaved(); onClose();
+    } catch (x: any) { toast(x.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-scrim" onClick={onClose}><form className="modal pd-modal" onClick={e => e.stopPropagation()} onSubmit={save} role="dialog" aria-label={rec ? 'Edit document' : 'Add document'}>
+    <div className="pd-modal-head"><h2>{rec ? 'Document' : 'Add a document'}</h2><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>{I.x}</button></div>
+    <div className="pd-modal-body"><div className="form-grid">
+      <label className="field wide">Document name<input className="input" autoFocus value={form.name || ''} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="e.g. Stability report, March batch" /></label>
+      <label className="field">Folder<select className="select input" value={form.folder || ''} onChange={e => setForm({ ...form, folder: e.target.value })}>
+        <option value="">Not in a folder</option>{[...new Set([...folders, ...(form.folder ? [form.folder] : [])])].map(f => <option key={f} value={f}>{f}</option>)}</select></label>
+      {keys.map(k => { const f = field('compliance', k);
+        return <label key={k} className={'field' + (k === 'notes' || k === 'drive' ? ' wide' : '')}>{k === 'status' ? 'Status' : f.label}<FieldInput f={f} value={form[k]} onChange={v => setForm(s => ({ ...s, [k]: v }))} /></label>; })}
+    </div></div>
+    <div className="pd-modal-foot"><span className="spacer" /><button type="button" className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" disabled={busy}>{busy ? 'Saving…' : rec ? 'Save' : 'Add'}</button></div>
+  </form></div>;
 }
 
 // ── Launch ──
@@ -367,8 +413,8 @@ export function SupplierPage() {
     </header>
     <div className="pd-split">
       <div className="pd-main">
-        <section className="pd-block"><div className="pd-block-head"><h2>Costs and terms</h2></div>
-          <Facts rows={[['Manufacturing costs', s.costs], ['MOQ', s.moq], ['Lead time', s.lead], ['Payment terms', s.terms]]} /></section>
+        <section className="pd-block"><div className="pd-block-head"><h2>Terms</h2></div>
+          <Facts rows={[['MOQ', s.moq], ['Lead time', s.lead], ['Payment terms', s.terms]]} /></section>
         <section className="pd-block"><div className="pd-block-head"><h2>Communication notes</h2></div>
           {s.notes ? <p className="pd-prose">{s.notes}</p> : <p className="muted small">Nothing noted yet. Conversations about a specific product can also go in that product’s development log.</p>}</section>
       </div>

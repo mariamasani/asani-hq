@@ -8,6 +8,8 @@ export type FieldType =
   | 'text' | 'longtext' | 'number' | 'money' | 'date' | 'datetime'
   | 'select' | 'multiselect' | 'url' | 'user' | 'team' | 'relation' | 'relations' | 'checkbox'
   | 'file' | 'category' | 'image'
+  | 'names'                    // a short list of names, e.g. a product's document folders
+  | 'idlist'                   // a list of IDs from another service, e.g. linked Meta ad campaigns
   | 'media'                    // upload an image or video, or paste a Drive / web link (previews inline)
   | 'pillar'                   // a content pillar, from the list edited in Brand & Marketing › Content Studio › Ideas
   | 'list'                     // a value from an editable list (campaign types, campaign channels): see LISTS
@@ -80,7 +82,7 @@ const LEGACY_STAGE: Record<string, string> = { 'in production': 'upcoming', live
 export const campaignStage = (s?: string | null) => (s && (LEGACY_STAGE[s] || (CAMPAIGN_STAGES.includes(s) ? s : null))) || 'planning';
 
 // lists a Brand & Marketing editor can change; values are stored by name
-export type ListKey = 'campaign_types' | 'campaign_channels';
+export type ListKey = 'campaign_types' | 'campaign_channels' | 'product_categories';
 export type ListItem = { name: string; colour: string };
 export const LISTS: Record<ListKey, { label: string; defaults: ListItem[] }> = {
   campaign_types: { label: 'Campaign types', defaults: [
@@ -91,6 +93,10 @@ export const LISTS: Record<ListKey, { label: string; defaults: ListItem[] }> = {
     { name: 'Social media', colour: '#F3C6D0' }, { name: 'Email marketing', colour: '#CFE0F3' }, { name: 'SMS marketing', colour: '#D8E6F0' },
     { name: 'Influencer & PR', colour: '#E6D5EE' }, { name: 'Events & activations', colour: '#D3E8DA' }, { name: 'Website & Shopify', colour: '#E8D9B5' },
     { name: 'Paid advertising', colour: '#F9E0C7' }, { name: 'Other', colour: '#E4DFD8' },
+  ] },
+  product_categories: { label: 'Product categories', defaults: [
+    { name: 'Body cream', colour: '#F3C6D0' }, { name: 'Body oil', colour: '#F9E0C7' }, { name: 'Body butter', colour: '#E8D9B5' }, { name: 'Body wash', colour: '#CFE0F3' },
+    { name: 'Mist', colour: '#E6D5EE' }, { name: 'Set', colour: '#D3E8DA' }, { name: 'Lifestyle', colour: '#EDE9E3' },
   ] },
 };
 export const POST_STATUS = ['idea', 'unscheduled', 'planned', 'in progress', 'awaiting approval', 'scheduled', 'published'];
@@ -190,7 +196,9 @@ export const COLLECTIONS: Collection[] = [
       { key: 'audience', label: 'Target audience', type: 'text', wide: true },
       { key: 'messaging', label: 'Key messaging', type: 'longtext', wide: true },
       { key: 'budget', label: 'Budget', type: 'money' },
-      { key: 'discount_codes', label: 'Discount codes', type: 'text', placeholder: 'e.g. GLOW15, VIP20', help: 'Shopify orders that used these codes are counted as attributed to this campaign.' },
+      { key: 'utm_campaign', label: 'Tracking tag (utm_campaign)', type: 'text', placeholder: 'e.g. spring-glow', help: 'Add ?utm_campaign= with this tag to the links you share. Shopify orders from those links count as this campaign’s. Left empty, the campaign name is used.' },
+      { key: 'discount_codes', label: 'Discount codes', type: 'text', hidden: true },
+      { key: 'meta_campaigns', label: 'Meta ad campaigns', type: 'idlist', hidden: true },
       { key: 'cover', label: 'Cover image', type: 'media', help: 'Optional. Upload an image or paste a Drive link.' },
       { key: 'drive', label: 'Google Drive folder', type: 'url', placeholder: 'https://drive.google.com/…' },
       { key: 'products', label: 'Products involved', type: 'relations', relation: 'products' },
@@ -291,7 +299,7 @@ export const COLLECTIONS: Collection[] = [
     dateField: 'launch_date', calendarCategory: 'product',
     fields: [
       { key: 'name', label: 'Product name', type: 'text', required: true },
-      { key: 'category', label: 'Category', type: 'select', options: ['body cream', 'body oil', 'body butter', 'body wash', 'mist', 'set', 'lifestyle'] },
+      { key: 'category', label: 'Category', type: 'list', list: 'product_categories' },
       { key: 'status', label: 'Status', type: 'select', options: PRODUCT_STATUS },
       { key: 'image', label: 'Product image', type: 'image' },
       { key: 'description', label: 'Description', type: 'longtext', wide: true },
@@ -315,6 +323,8 @@ export const COLLECTIONS: Collection[] = [
       { key: 'pack_dimensions', label: 'Dimensions', type: 'text', hidden: true },
       { key: 'suppliers', label: 'Packaging and other suppliers', type: 'relations', relation: 'manufacturers', hidden: true },
       { key: 'pack_drive', label: 'Packaging files (Drive link)', type: 'url', hidden: true },
+      // documents
+      { key: 'doc_folders', label: 'Document folders', type: 'names', hidden: true },
       // costing
       { key: 'costing', label: 'Costing scenario in use', type: 'relation', relation: 'costings', hidden: true },
     ],
@@ -328,7 +338,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'contact', label: 'Contact name', type: 'text' },
       { key: 'email', label: 'Email', type: 'text' },
       { key: 'phone', label: 'Phone', type: 'text' },
-      { key: 'costs', label: 'Manufacturing costs', type: 'text' },
+      { key: 'costs', label: 'Manufacturing costs', type: 'text', hidden: true },
       { key: 'moq', label: 'MOQ', type: 'text' },
       { key: 'lead', label: 'Lead time', type: 'text' },
       { key: 'terms', label: 'Payment terms', type: 'text' },
@@ -339,11 +349,12 @@ export const COLLECTIONS: Collection[] = [
     listFields: ['name', 'kind', 'contact', 'moq', 'lead'],
   },
   {
-    key: 'compliance', section: 'products', label: 'Compliance documents', singular: 'document', titleField: 'type',
+    key: 'compliance', section: 'products', label: 'Product documents', singular: 'document', titleField: 'name',
     statusField: 'status', dateField: 'review', calendarCategory: 'product',
     fields: [
-      { key: 'type', label: 'Document', type: 'select', options: COMPLIANCE_TYPES, required: true },
-      { key: 'name', label: 'Name (for other documents)', type: 'text' },
+      { key: 'name', label: 'Document name', type: 'text' },
+      { key: 'folder', label: 'Folder', type: 'text' },
+      { key: 'type', label: 'Kind', type: 'select', options: COMPLIANCE_TYPES, hidden: true },
       { key: 'product', label: 'Product', type: 'relation', relation: 'products', required: true },
       { key: 'status', label: 'Status', type: 'select', options: COMPLIANCE_STATUS },
       { key: 'issued', label: 'Issued', type: 'date' },

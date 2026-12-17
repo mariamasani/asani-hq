@@ -1,8 +1,8 @@
-// Products: one product with everything that belongs to it, and the overviews for the Development, Compliance and Launches pages.
+// Products: one product with everything that belongs to it, and the suppliers directory.
 // Nothing is copied: compliance documents, launch plans, Planner tasks, costing scenarios and suppliers stay records of their own.
 import type { Env } from './core';
 import { LAUNCH_STEPS } from './automations';
-import { complianceChecklist, launchProgress, normaliseCompliance, normaliseProduct, normaliseSupplier, suppliesProduct } from '../../shared/products';
+import { documentFolders, launchProgress, normaliseCompliance, normaliseProduct, normaliseSupplier, suppliesProduct } from '../../shared/products';
 
 const out = (r: any) => ({ id: r.id, ...JSON.parse(r.data), _created_by: r.created_by, _updated_at: r.updated_at, _created_at: r.created_at });
 const all = async (env: Env, col: string) => (await env.DB.prepare('SELECT * FROM records WHERE collection = ? AND archived = 0').bind(col).all<any>()).results.map(out);
@@ -27,7 +27,7 @@ export async function workspace(env: Env, id: string, canTasks: boolean) {
   return {
     product,
     suppliers: suppliers.map(normaliseSupplier).sort((a, b) => String(a.name).localeCompare(String(b.name))),
-    compliance: { docs: myDocs, ...complianceChecklist(myDocs) },
+    documents: { count: myDocs.length, folders: documentFolders(myDocs, product.doc_folders) },
     launches: myLaunches,
     launch,
     // the date the product launches: its launch plan's target, else the date on the product
@@ -35,41 +35,6 @@ export async function workspace(env: Env, id: string, canTasks: boolean) {
     costings: costings.filter(s => s.product === id).sort((a, b) => String(b._updated_at).localeCompare(String(a._updated_at))),
     canTasks,
   };
-}
-
-// the Development page: each product in the pipeline, with its latest log entry
-export async function pipeline(env: Env) {
-  const [products, suppliers] = await Promise.all([all(env, 'products'), all(env, 'manufacturers')]);
-  return products.map(normaliseProduct).filter(p => p.status !== 'live' && p.status !== 'discontinued').map(p => {
-    const log = Array.isArray(p.dev_log) ? [...p.dev_log].sort((a: any, b: any) => String(b.date).localeCompare(String(a.date))) : [];
-    return { id: p.id, name: p.name, image: p.image || null, category: p.category || null, status: p.status, dev_stage: p.dev_stage, _updated_at: p._updated_at,
-      manufacturer: suppliers.find(s => s.id === p.manufacturer)?.name || null,
-      latest: log[0] || null, samples: log.filter((e: any) => e.kind === 'sample request').length, feedback: log.filter((e: any) => e.kind === 'sample feedback').length };
-  });
-}
-
-// the Compliance page: each product's checklist progress, and review dates coming up
-export async function complianceOverview(env: Env) {
-  const [products, docs] = await Promise.all([all(env, 'products'), all(env, 'compliance')]);
-  const today = new Date().toISOString().slice(0, 10);
-  const list = products.map(normaliseProduct).filter(p => p.status !== 'discontinued').sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  const rows = list.map(p => { const c = complianceChecklist(docs.filter(d => d.product === p.id).map(normaliseCompliance), today);
-    return { id: p.id, name: p.name, image: p.image || null, status: p.status, done: c.done, total: c.total, progress: c.progress,
-      items: c.items.map(i => ({ type: i.type, label: i.label, status: i.status, review: i.review, overdue: i.overdue, soon: i.soon, core: i.core, doc: i.doc?.id || null })) }; });
-  const reviews = rows.flatMap(r => r.items.filter(i => i.overdue || i.soon).map(i => ({ ...i, product: r.id, productName: r.name })))
-    .sort((a, b) => String(a.review).localeCompare(String(b.review)));
-  return { rows, reviews };
-}
-
-// the Launches page: every launch plan with its product and progress
-export async function launches(env: Env, canTasks: boolean) {
-  const [ls, products, tasks] = await Promise.all([all(env, 'launches'), all(env, 'products'), all(env, 'tasks')]);
-  return ls.map(l => {
-    const p = products.find(x => x.id === l.product);
-    const w = withTasks(l, tasks, canTasks);
-    const next = w.tasks.find((t: any) => t.status !== 'completed') || null;
-    return { ...w, tasks: undefined, next, productName: p?.name || null, image: p?.image || null };
-  }).sort((a, b) => String(a.target || '￿').localeCompare(String(b.target || '￿')));
 }
 
 // the suppliers directory: each supplier and the products it's linked to

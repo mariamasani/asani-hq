@@ -17,6 +17,8 @@ import * as camp from '../_lib/campaigns';
 import { channelKind } from '../../shared/campaigns';
 import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
+import * as meta from '../_lib/meta';
+import { campaignTag } from '../../shared/attribution';
 import { LISTS, POST_FORMATS, campaignStage, cleanFolder, duplicateData, libraryCategory, libraryItem, placePostStatus } from '../../shared/collections';
 import { cleanChecklist, cleanMilestones, nextDue } from '../../shared/planner';
 import { DEV_PIPELINE, cleanLog, complianceStatus, normaliseCompliance, normaliseProduct, normaliseSupplier, productStatus, supplierKind } from '../../shared/products';
@@ -544,6 +546,7 @@ app.get('/admin/integrations', async c => {
     { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
     { key: 'instagram', name: 'Instagram', role: 'Followers, reach, insights and real post media in Content Studio (read-only, never posts)', configured: ig.igConfigured(c.env),
       connected: !!igAcc, detail: igAcc ? '@' + igAcc.username + ' is connected' + (ig.hasInsights(igAcc) ? '' : ' · insights permission (instagram_manage_insights) not granted by Meta') : ig.igConfigured(c.env) ? 'Keys saved: connect your account' : null, ...st.instagram },
+    { key: 'meta', name: 'Meta Ads', role: 'Spend, impressions, clicks, purchases and revenue for ad campaigns you link to a campaign (read-only)', configured: meta.metaConfigured(c.env), detail: c.env.META_AD_ACCOUNT_ID ? meta.adAccount(c.env.META_AD_ACCOUNT_ID) : null, ...st.meta },
     { key: 'drive', name: 'Google Drive', role: 'Drive photos, videos and carousel folders in the feed preview', configured: !!c.env.GOOGLE_API_KEY, detail: 'Drive links preview everywhere else without a key', ...st.drive },
   ]);
 });
@@ -797,8 +800,14 @@ function cleanData(collection: string, input: Record<string, any>) {
     if (v !== null && collection === 'products' && f.key === 'status') v = productStatus(String(v));
     if (v !== null && collection === 'products' && f.key === 'dev_stage' && !DEV_PIPELINE.includes(String(v))) v = null;
     if (v !== null && collection === 'compliance' && f.key === 'status') v = complianceStatus(String(v));
+    if (v !== null && collection === 'compliance' && f.key === 'folder') v = String(v).replace(/\s+/g, ' ').trim().slice(0, 60) || null;
     if (v !== null && collection === 'manufacturers' && f.key === 'kind') v = supplierKind(String(v));
     if (f.type === 'log') v = cleanLog(v);
+    if (f.type === 'names') { const seen = new Set<string>(); v = Array.isArray(v) ? v.map(x => String(x).replace(/\s+/g, ' ').trim().slice(0, 60)).filter(x => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 50) : null; }
+    if (f.type === 'names' && !v?.length) v = null;
+    if (f.type === 'idlist') v = Array.isArray(v) ? [...new Set(v.map(x => String(x).replace(/\D/g, '')).filter(Boolean))].slice(0, 50) : null;
+    if (f.type === 'idlist' && !v?.length) v = null;
+    if (v !== null && collection === 'campaigns' && f.key === 'utm_campaign') v = campaignTag(String(v)) || null;
     if (v !== null && collection === 'library' && f.key === 'type') v = libraryCategory(String(v));
     if (v !== null && collection === 'library' && f.key === 'folder') v = cleanFolder(v);
     if (f.type === 'checklist') v = cleanChecklist(v);
@@ -1036,9 +1045,6 @@ app.post('/records/ideas/:id/convert', async c => {
 });
 
 // ═════════════════════════ products ═════════════════════════
-app.get('/products/pipeline', async c => (may(c, 'products') ? c.json(await prod.pipeline(c.env)) : forbid(c)));
-app.get('/products/compliance', async c => (may(c, 'products') ? c.json(await prod.complianceOverview(c.env)) : forbid(c)));
-app.get('/products/launches', async c => (may(c, 'products') ? c.json(await prod.launches(c.env, may(c, 'planner'))) : forbid(c)));
 app.get('/products/suppliers', async c => (may(c, 'products') ? c.json(await prod.suppliers(c.env)) : forbid(c)));
 app.get('/products/:id/workspace', async c => {
   if (!may(c, 'products')) return forbid(c);
@@ -1051,7 +1057,8 @@ app.get('/products/:id/workspace', async c => {
 app.put('/marketing/lists/:key', async c => {
   const u = c.get('user'); const key = c.req.param('key');
   if (!camp.isListKey(key)) return c.json({ error: 'Unknown list' }, 404);
-  if (!may(c, 'marketing', 'edit')) return forbid(c, 'Ask someone who can edit Brand & Marketing.');
+  const section = key === 'product_categories' ? 'products' : 'marketing';
+  if (!may(c, section, 'edit')) return forbid(c, `Ask someone who can edit ${section === 'products' ? 'Products' : 'Brand & Marketing'}.`);
   const before = await camp.getList(c.env, key);
   const body = await c.req.json<any>().catch(() => ({}));
   let r;
@@ -1185,7 +1192,15 @@ app.put('/campaigns/:id/activity-cost', async c => {
   return c.json({ ok: true, touchpoint: tid, expense: expenseId || next.expense || null });
 });
 
-// figures from Shopify, Klaviyo and Instagram for the campaign, each labelled for what it is
+// the ad campaigns in the connected Meta ad account, to link to an Aśani campaign
+app.get('/marketing/meta/campaigns', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  if (!meta.metaConfigured(c.env)) return c.json({ connected: false, items: [] });
+  try { return c.json({ connected: true, ...(await meta.adCampaigns(c.env, c.req.query('refresh') === '1')) }); }
+  catch (e: any) { return c.json({ connected: true, error: e.message, items: [] }); }
+});
+
+// figures from Shopify, Meta Ads, Klaviyo and Instagram for the campaign, each labelled for what it is
 app.get('/campaigns/:id/results', async c => {
   if (!may(c, 'marketing')) return forbid(c);
   const id = c.req.param('id');
@@ -1196,7 +1211,11 @@ app.get('/campaigns/:id/results', async c => {
   const [posts, sends] = await Promise.all([recs('posts'), recs('crm')]);
   const safe = async <T,>(f: () => Promise<T>) => { try { return await f(); } catch (e: any) { return { connected: true, error: e.message } as any; } };
   const shopify = !may(c, 'commerce') ? { hidden: true } : !d.start ? { connected: shopifyConfigured(c.env), needsDates: true }
-    : await safe(() => campaignSales(c.env, d.start, d.end || new Date().toISOString().slice(0, 10), d.discount_codes));
+    : await safe(() => campaignSales(c.env, d.start, d.end || new Date().toISOString().slice(0, 10), campaignTag(d.utm_campaign || d.name)));
+  // Meta Ads: only the ad campaigns linked to this one
+  const linked: string[] = Array.isArray(d.meta_campaigns) ? d.meta_campaigns : [];
+  const metaAds = !meta.metaConfigured(c.env) ? { connected: false, linked: linked.length }
+    : await safe(async () => ({ connected: true, linked: linked.length, ...(await meta.adResults(c.env, linked, d.start, d.end)) }));
   const klaviyo = await safe(async () => {
     const withId = sends.filter(s => s.klaviyo_id);
     if (!klaviyoConfigured(c.env)) return { connected: false, sends: sends.length, linked: withId.length };
@@ -1231,7 +1250,7 @@ app.get('/campaigns/:id/results', async c => {
     audience: posted.length && posted.some((x: any) => x.audience) ? posted.reduce((a: number, x: any) => a + (Number(x.audience) || 0), 0) : null,
     links: posted.filter((x: any) => x.content_link).map((x: any) => ({ id: x.id, name: x.name, link: x.content_link })).slice(0, 6) };
   const thumbs = Object.fromEntries(posts.map(p => [p.id, p.image || p.asset || null]));
-  return c.json({ period: { from: d.start || null, to: d.end || null }, shopify, klaviyo, instagram, spend: w?.budget || null, influencer, thumbs });
+  return c.json({ period: { from: d.start || null, to: d.end || null }, tag: campaignTag(d.utm_campaign || d.name), shopify, meta: metaAds, klaviyo, instagram, spend: w?.budget || null, influencer, thumbs });
 });
 
 // ═════════════════════════ planner feed ═════════════════════════
@@ -1363,8 +1382,8 @@ async function collectNotes(c: Context<{ Bindings: Env; Variables: Vars }>): Pro
     const soon = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const { results } = await c.env.DB.prepare("SELECT id, data FROM records WHERE collection = 'compliance' AND archived = 0").all<any>();
     for (const r of results) { const d = JSON.parse(r.data);
-      if (d.review && d.review <= soon && complianceStatus(d.status) !== 'not applicable') items.push({ key: 'c' + r.id + ':' + d.review + (d.review < today ? ':o' : ''), kind: 'compliance', title: `${d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
-      if (complianceStatus(d.status) === 'not started' && d.status) items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.type === 'Other' && d.name ? d.name : d.type} isn’t started yet`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
+      if (d.review && d.review <= soon && complianceStatus(d.status) !== 'not applicable') items.push({ key: 'c' + r.id + ':' + d.review + (d.review < today ? ':o' : ''), kind: 'compliance', title: `${d.name || d.type} ${d.review < today ? 'is past its review date' : 'due for review ' + d.review}`, collection: 'compliance', record_id: r.id, at: d.review, read: false });
+      if (complianceStatus(d.status) === 'not started' && d.status) items.push({ key: 'cm' + r.id, kind: 'compliance', title: `${d.name || d.type} isn’t started yet`, collection: 'compliance', record_id: r.id, at: r.updated_at, read: false }); }
   }
   if (prefs.stock && may(c, 'commerce') && shopifyConfigured(c.env)) {
     try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id + ':' + p.state, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce/inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }

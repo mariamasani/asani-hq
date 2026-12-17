@@ -2,9 +2,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CAMPAIGN_STAGES, COLLECTION_MAP, LISTS, campaignStage } from '../shared/collections';
 import { activityProgress, budgetSummary, campaignActivities, campaignProgress, campaignSpend, channelKind, duplicateTouchpoint, groupOfChannel, phaseOf, roas, roi, stageCounts, touchDone } from '../shared/campaigns';
-import { attributeOrders, parseCodes } from '../functions/_lib/integrations';
+import { attributeOrder, campaignBreakdown, campaignTag, visitTags } from '../shared/attribution';
+import { adFigures, adAccount } from '../functions/_lib/meta';
 import type { Env } from '../functions/_lib/core';
 import { call, makeUser, startEnv } from './helpers';
+import { mockShopify } from './shopify-mock';
 
 describe('campaign activity', () => {
   const campaign = { id: 'c1', budget: 1000 };
@@ -123,11 +125,37 @@ describe('campaign logic', () => {
     expect(roas(1000, 0)).toBeNull();
   });
 
-  it('attributes only orders that used the campaign’s codes', () => {
-    expect(parseCodes(' glow15, VIP20;glow15 ')).toEqual(['GLOW15', 'VIP20']);
-    const orders = [{ id: 1, codes: ['GLOW15'] }, { id: 2, codes: [] }, { id: 3, codes: ['other'] }, { id: 4, codes: ['vip20'] }, { id: 5 }];
-    expect(attributeOrders(orders, ['GLOW15', 'VIP20']).map(o => o.id)).toEqual([1, 4]);
-    expect(attributeOrders(orders, [])).toEqual([]);
+  it('store revenue covers every order in the dates; only orders from links tagged with the campaign count as its own', () => {
+    expect(campaignTag('Spring Glow  Édit!')).toBe('spring-glow-edit');
+    expect(campaignTag('')).toBe('');
+    const v = (campaign: string | null, extra: any = {}) => ({ utmParameters: campaign ? { source: 'instagram', medium: 'social', campaign } : null, ...extra });
+    const journeys = [
+      { total: 40, journey: { ready: true, firstVisit: v('Spring-Glow'), lastVisit: v(null, { referrerUrl: 'https://google.com/' }) } }, // tagged on the first visit
+      { total: 25, journey: { ready: true, lastVisit: v('spring-glow') } },
+      { total: 60, journey: { ready: true, lastVisit: v('black-friday') } },                                                         // another campaign's link
+      { total: 15, journey: null },                                                                                                  // nothing known
+    ];
+    expect(visitTags(journeys[0].journey)).toEqual(['spring-glow']);
+    const rows = journeys.map(o => ({ total: o.total, attribution: attributeOrder({ journey: o.journey as any }), tags: visitTags(o.journey as any) }));
+    const b = campaignBreakdown(rows, 'spring-glow');
+    expect(b.store).toEqual({ revenue: 140, orders: 4 });
+    expect(b.tagged).toEqual({ revenue: 65, orders: 2 });
+    expect(b.unattributed).toMatchObject({ revenue: 15, orders: 1 });   // never guessed into a channel
+    expect(campaignBreakdown(rows, '').tagged).toEqual({ revenue: 0, orders: 0 });
+  });
+
+  it('Meta Ads: five figures, purchases counted once, revenue as Meta reports it', () => {
+    expect(adAccount('1234567')).toBe('act_1234567');
+    expect(adAccount('act_1234567')).toBe('act_1234567');
+    const f = adFigures([
+      { campaign_id: '11', campaign_name: 'Glow – prospecting', spend: '120.50', impressions: '30000', clicks: '640',
+        actions: [{ action_type: 'link_click', value: '640' }, { action_type: 'omni_purchase', value: '9' }, { action_type: 'purchase', value: '9' }, { action_type: 'offsite_conversion.fb_pixel_purchase', value: '9' }],
+        action_values: [{ action_type: 'omni_purchase', value: '410.25' }, { action_type: 'purchase', value: '410.25' }] },
+      { campaign_id: '12', campaign_name: 'Glow – retargeting', spend: '79.50', impressions: '8000', clicks: '210' },
+    ]);
+    expect(f.totals).toEqual({ spend: 200, impressions: 38000, clicks: 850, conversions: 9, revenue: 410.25, roas: 2.05 });
+    expect(f.campaigns[1]).toMatchObject({ conversions: null, revenue: null });
+    expect(adFigures([{ campaign_id: '1', spend: '0', impressions: '0', clicks: '0' }]).totals).toMatchObject({ revenue: null, roas: null, conversions: null });
   });
 
   it('defines touchpoints as links to other records, and every type and channel the brief asks for', () => {
@@ -329,7 +357,7 @@ describe('campaigns API', () => {
   });
 
   it('labels results by source and never credits store-wide sales to the campaign', async () => {
-    const camp = await make('campaigns', { name: 'Results', start: '2026-01-01', end: '2026-01-31', discount_codes: 'NEWYEAR' });
+    const camp = await make('campaigns', { name: 'Results', start: '2026-01-01', end: '2026-01-31', utm_campaign: 'New Year!' });
     const p1 = await make('posts', { title: 'Campaign reel', status: 'published', campaign: camp.id });
     await make('posts', { title: 'Not out yet', status: 'planned', campaign: camp.id });
     await make('crm', { name: 'Launch email', channel: 'email', campaign: camp.id });
@@ -339,7 +367,9 @@ describe('campaigns API', () => {
     const r = await get(`/campaigns/${camp.id}/results`);
     expect(r.period).toEqual({ from: '2026-01-01', to: '2026-01-31' });
     expect(r.shopify.connected).toBe(false); // not connected in tests: no made-up numbers
-    expect(r.shopify.attributed).toBeUndefined();
+    expect(r.shopify.tagged).toBeUndefined();
+    expect(r.tag).toBe('new-year');
+    expect(r.meta).toEqual({ connected: false, linked: 0 });
     expect(r.klaviyo).toMatchObject({ connected: false, sends: 1, linked: 0 });
     expect(r.instagram).toMatchObject({ planned: 2, matched: 1, totals: { reach: 1200, views: 3000, interactions: 90 } });
     expect(r.instagram.posts[0]).toMatchObject({ title: 'Campaign reel', permalink: 'https://instagram.com/p/1' });
@@ -351,4 +381,83 @@ describe('campaigns API', () => {
     expect((await get(`/campaigns/${nodates.id}/results`)).shopify.needsDates).toBe(true);
   });
 
+});
+
+describe('campaign results with Shopify and Meta Ads connected', () => {
+  let env: Env, dispose: () => Promise<void>, admin: { id: string; cookie: string }, shop: ReturnType<typeof mockShopify>;
+  const j = (body: any) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const day = (d: number) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10);
+  const at = (d: number) => new Date(Date.now() + d * 86400000).toISOString();
+  const graphCalls: URL[] = [];
+  let realFetch: typeof fetch;
+  beforeAll(async () => {
+    ({ env, dispose } = await startEnv());
+    admin = await makeUser(env, 'super_admin');
+    const line = [{ title: 'Body oil', qty: 1, price: 10 }];
+    shop = mockShopify({ products: [], orders: [
+      { id: 'gid://shopify/Order/1', name: '#1', createdAt: at(-3), total: 40, lines: line, visit: { utmParameters: { source: 'instagram', medium: 'paid', campaign: 'spring-glow' }, landingPage: '/?fbclid=1' } },
+      { id: 'gid://shopify/Order/2', name: '#2', createdAt: at(-2), total: 25, lines: line, visit: { referrerUrl: 'https://www.google.com/' }, firstVisit: { utmParameters: { source: 'klaviyo', medium: 'email', campaign: 'Spring Glow' } } },
+      { id: 'gid://shopify/Order/3', name: '#3', createdAt: at(-2), total: 60, lines: line, visit: { referrerUrl: 'https://l.instagram.com/' } },
+      { id: 'gid://shopify/Order/4', name: '#4', createdAt: at(-1), total: 15, lines: line },
+      { id: 'gid://shopify/Order/5', name: '#5', createdAt: at(-40), total: 500, lines: line, visit: { utmParameters: { campaign: 'spring-glow' } } },   // before the campaign
+    ] });
+    // Meta's Graph API, for tests only
+    realFetch = globalThis.fetch;
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const u = new URL(typeof input === 'string' ? input : input.url ?? input.href);
+      if (u.hostname !== 'graph.facebook.com') return inner(input, init);
+      graphCalls.push(u);
+      const ok = (d: any) => new Response(JSON.stringify(d), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (new Headers(init?.headers).get('authorization') !== 'Bearer EAAtest') return new Response(JSON.stringify({ error: { message: 'Invalid OAuth access token' } }), { status: 400 });
+      if (u.pathname.endsWith('/act_987/campaigns')) return ok({ data: [{ id: '111', name: 'Spring Glow – prospecting', effective_status: 'ACTIVE', start_time: at(-5) }, { id: '222', name: 'Always-on', effective_status: 'PAUSED', start_time: at(-90) }] });
+      if (u.pathname.endsWith('/act_987/insights')) return ok({ data: [{ campaign_id: '111', campaign_name: 'Spring Glow – prospecting', spend: '50', impressions: '12000', clicks: '300',
+        actions: [{ action_type: 'omni_purchase', value: '3' }, { action_type: 'purchase', value: '3' }], action_values: [{ action_type: 'omni_purchase', value: '150' }] }] });
+      if (u.pathname.endsWith('/act_987')) return ok({ name: 'Aśani ads', currency: 'GBP' });
+      return ok({});
+    }) as any;
+    for (const [p, values] of [['shopify', { SHOPIFY_STORE_DOMAIN: 'asani-test.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_test_123456' }], ['meta', { META_AD_ACCOUNT_ID: '987', META_ADS_TOKEN: 'EAAtest' }]] as const)
+      expect((await call(env, `/admin/integrations/${p}/keys`, { method: 'PUT', cookie: admin.cookie, ...j({ values }) })).status).toBeLessThan(300);
+  }, 60_000);
+  afterAll(async () => { globalThis.fetch = realFetch; shop?.restore(); await dispose?.(); });
+  const get = async (path: string) => (await call(env, path, { cookie: admin.cookie })).json() as Promise<any>;
+
+  it('no discount codes needed: store revenue for the dates, the campaign’s tracked orders, and where the rest came from', async () => {
+    const camp = await (await call(env, '/records/campaigns', { method: 'POST', cookie: admin.cookie, ...j({ name: 'Spring Glow', start: day(-5), end: day(5) }) })).json() as any;
+    const r = await get(`/campaigns/${camp.id}/results`);
+    expect(r.tag).toBe('spring-glow');   // from the name, as no tag was set
+    expect(r.shopify.store).toEqual({ revenue: 140, orders: 4 });          // every order in the dates, the one before them left out
+    expect(r.shopify.tagged).toEqual({ revenue: 65, orders: 2 });          // only visits that carried utm_campaign=spring-glow
+    expect(r.shopify.channels.find((c: any) => c.key === 'paid')).toMatchObject({ revenue: 40, orders: 1 });
+    expect(r.shopify.unattributed).toMatchObject({ revenue: 15, orders: 1 });
+    // a tag set on the campaign wins
+    await call(env, `/records/campaigns/${camp.id}`, { method: 'PATCH', cookie: admin.cookie, ...j({ utm_campaign: 'Black Friday' }) });
+    const r2 = await get(`/campaigns/${camp.id}/results`);
+    expect(r2.tag).toBe('black-friday');
+    expect(r2.shopify.tagged).toEqual({ revenue: 0, orders: 0 });
+  });
+
+  it('Meta Ads: lists the ad campaigns, and reports the linked ones over the campaign dates', async () => {
+    expect((await get('/admin/integrations')).find((i: any) => i.key === 'meta')).toMatchObject({ configured: true, detail: 'act_987' });
+    expect(await (await call(env, '/admin/integrations/meta/test', { method: 'POST', cookie: admin.cookie })).json()).toMatchObject({ message: expect.stringContaining('Aśani ads') });
+    const list = await get('/marketing/meta/campaigns');
+    expect(list.items.map((i: any) => i.name)).toEqual(['Spring Glow – prospecting', 'Always-on']);
+    const camp = await (await call(env, '/records/campaigns', { method: 'POST', cookie: admin.cookie, ...j({ name: 'Paid push', start: day(-5), end: day(5) }) })).json() as any;
+    expect((await get(`/campaigns/${camp.id}/results`)).meta).toEqual({ connected: true, linked: 0, campaigns: [], totals: null });
+    const saved = await (await call(env, `/records/campaigns/${camp.id}`, { method: 'PATCH', cookie: admin.cookie, ...j({ meta_campaigns: ['111', '111', 'act_x', ''] }) })).json() as any;
+    expect(saved.meta_campaigns).toEqual(['111']);
+    const r = await get(`/campaigns/${camp.id}/results`);
+    expect(r.meta.totals).toEqual({ spend: 50, impressions: 12000, clicks: 300, conversions: 3, revenue: 150, roas: 3 });
+    const q = graphCalls.filter(u => u.pathname.endsWith('/insights')).at(-1)!;
+    expect(JSON.parse(q.searchParams.get('time_range')!)).toEqual({ since: day(-5), until: day(0) });   // never past today
+    expect(JSON.parse(q.searchParams.get('filtering')!)[0]).toMatchObject({ field: 'campaign.id', operator: 'IN', value: ['111'] });
+  });
+
+  it('a Meta error is shown on the card, and the rest of the results still load', async () => {
+    await call(env, '/admin/integrations/meta/keys', { method: 'PUT', cookie: admin.cookie, ...j({ values: { META_ADS_TOKEN: 'EAAexpired' } }) });
+    const camp = await (await call(env, '/records/campaigns', { method: 'POST', cookie: admin.cookie, ...j({ name: 'Broken token', start: day(-3), end: day(1), meta_campaigns: ['222'] }) })).json() as any;
+    const r = await get(`/campaigns/${camp.id}/results`);
+    expect(r.meta.error).toContain('Invalid OAuth access token');
+    expect(r.shopify.store.orders).toBe(4);
+  });
 });

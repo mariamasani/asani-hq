@@ -13,6 +13,8 @@ export interface Env {
   SHOPIFY_CLIENT_SECRET?: string;
   SHOPIFY_API_VERSION?: string;
   KLAVIYO_PRIVATE_KEY?: string;
+  META_ADS_TOKEN?: string;           // Meta Ads: read-only reporting (Settings > Integrations)
+  META_AD_ACCOUNT_ID?: string;
   KLAVIYO_REVISION?: string;
   GOOGLE_API_KEY?: string;           // Drive media in the feed preview (Settings > Integrations)
   INSTAGRAM_APP_ID?: string;         // Instagram API with Instagram Login (read-only: profile + insights)

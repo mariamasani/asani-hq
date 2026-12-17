@@ -137,7 +137,7 @@ function Board({ rows, onMove, canMove }: { rows: Rec[]; onMove: (id: string, to
 }
 
 // ═════════════════════════════════ Create / edit ═════════════════════════════════
-const CREATE_FIELDS = ['name', 'type', 'status', 'start', 'end', 'description', 'objective', 'audience', 'messaging', 'budget', 'discount_codes', 'cover', 'drive'];
+const CREATE_FIELDS = ['name', 'type', 'status', 'start', 'end', 'description', 'objective', 'audience', 'messaging', 'budget', 'utm_campaign', 'cover', 'drive'];
 function CampaignForm({ record, onClose, onSaved }: { record?: Rec; onClose: () => void; onSaved: (r: Rec) => void }) {
   const { toast, can } = useSession();
   const go = useNavigate();
@@ -182,7 +182,7 @@ function CampaignForm({ record, onClose, onSaved }: { record?: Rec; onClose: () 
 }
 
 // campaign types and channels, editable; renaming one renames it everywhere
-function ListEditor({ keys, onClose }: { keys: ListKey[]; onClose: () => void }) {
+export function ListEditor({ keys, onClose }: { keys: ListKey[]; onClose: () => void }) {
   const { me, refresh, toast } = useSession();
   const [lists, setLists] = useState(() => Object.fromEntries(keys.map(k => [k, (me.lists?.[k] || LISTS[k].defaults).map(i => ({ ...i, from: i.name as string | null }))])) as Record<string, { name: string; colour: string; from: string | null }[]>);
   const [busy, setBusy] = useState(false);
@@ -521,61 +521,71 @@ const pick = (auto: number | null | undefined, manual: any, autoFrom: string) =>
 function ResultsTab({ d, reload, canEdit }: Ctx) {
   const c = d.campaign;
   const r = useApi<any>(`/campaigns/${c.id}/results`, [c._updated_at]);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(false), [linking, setLinking] = useState(false);
   const x = r.data;
-  const sh = x?.shopify, kl = x?.klaviyo, ig = x?.instagram, inf = x?.influencer;
-  const att = sh && !sh.error && !sh.hidden && sh.connected !== false && !sh.needsDates && !sh.notStarted ? sh.attributed : null;
-  // revenue and orders: what was typed in wins, because that is someone's confirmed figure; otherwise Shopify's codes
-  const rev = val(c.r_revenue) != null ? { v: val(c.r_revenue)!, from: 'Entered' } : att ? { v: att.totalSales as number, from: 'Discount codes' } : { v: null as number | null, from: '' };
-  const ord = val(c.r_orders) != null ? { v: val(c.r_orders)!, from: 'Entered' } : att ? { v: att.orders as number, from: 'Discount codes' } : { v: null as number | null, from: '' };
-  const spendAuto = x?.spend?.actual ?? d.budget.actual;
-  const spend = val(c.r_spend) != null ? { v: val(c.r_spend)!, from: 'Entered' } : { v: spendAuto as number, from: 'Activity costs' };
-  const ro = roas(rev.v, spend.v), ri = roi(rev.v, spend.v);
-  const store = sh?.store && !sh.error ? sh.store.totalSales : null;
+  const sh = x?.shopify, kl = x?.klaviyo, ig = x?.instagram, inf = x?.influencer, ma = x?.meta;
+  const shOk = sh && !sh.error && !sh.hidden && sh.connected !== false && !sh.needsDates && !sh.notStarted;
+  const store = shOk ? sh.store : null;           // every order in the campaign dates: the store's revenue, not the campaign's
+  const tagged = shOk ? sh.tagged : null;         // orders whose visit carried this campaign's utm_campaign tag
+  const ads = ma?.totals || null;                 // Meta Ads, for the linked ad campaigns, as Meta reports it
+  // what was typed in wins, because that is someone's confirmed figure
+  const rev = val(c.r_revenue) != null ? { v: val(c.r_revenue)!, from: 'Entered' } : tagged ? { v: tagged.revenue as number, from: 'Tracked links' } : { v: null as number | null, from: '' };
+  const ord = val(c.r_orders) != null ? { v: val(c.r_orders)!, from: 'Entered' } : tagged ? { v: tagged.orders as number, from: 'Tracked links' } : { v: null as number | null, from: '' };
+  const activity = (x?.spend?.actual ?? d.budget.actual) || 0;
+  const spendAuto = activity + (ads?.spend || 0);
+  const spend = val(c.r_spend) != null ? { v: val(c.r_spend)!, from: 'Entered' } : { v: spendAuto, from: ads?.spend ? 'Activity costs + Meta Ads' : 'Activity costs' };
+  const ro = rev.v ? roas(rev.v, spend.v) : null, ri = rev.v ? roi(rev.v, spend.v) : null;
   const views = pick(ig?.totals?.views, c.r_views, 'Instagram'), reach = pick(ig?.totals?.reach, c.r_reach, 'Instagram'), eng = pick(ig?.totals?.interactions, c.r_engagement, 'Instagram');
   const kt = kl?.totals;
   const opens = pick(kt?.opens, c.r_opens, 'Klaviyo'), clicks = pick(kt?.clicks, c.r_clicks, 'Klaviyo'), conv = pick(kt?.conversions, c.r_conversions, 'Klaviyo');
   const notes = RESULT_TEXT.filter(k => c[k]);
+  const tag = x?.tag || '';
+  const shopHint = !x ? 'Loading…' : sh?.hidden ? 'No Commerce access' : sh?.connected === false ? 'Shopify isn’t connected' : sh?.needsDates ? 'Needs a start date' : sh?.notStarted ? 'Not started yet' : sh?.error ? 'Shopify error' : undefined;
+  const channels = shOk ? [...(sh.channels || []).filter((ch: any) => ch.orders > 0), ...(sh.unattributed?.orders ? [sh.unattributed] : [])] : [];
   return <div className="stack" style={{ gap: 16 }}>
     <div className="row res-intro">
-      <p className="small soft" style={{ margin: 0, maxWidth: 760 }}><b>Attributed</b> means traced to this campaign: Shopify orders that used its discount codes, results of its own Klaviyo sends and its own Instagram posts. Store revenue in the same dates is shown separately and never counted as the campaign’s.</p>
+      <p className="small soft" style={{ margin: 0, maxWidth: 780 }}><b>Store revenue</b> is every Shopify order in the campaign dates, whatever brought it in. <b>Attributed revenue</b> is only the orders tracked to this campaign: visits from links tagged <code>utm_campaign={tag || '…'}</code>. Meta Ads figures are Meta’s own and kept separate.</p>
       <span className="spacer" />{canEdit && <button className="btn ghost sm" onClick={() => setEditing(true)}>{I.edit} Enter figures</button>}
     </div>
 
     <div className="res-kpis">
-      <Kpi k="revenue" label="Attributed revenue" v={rev.v != null ? money(rev.v, 2) : null} from={rev.from} tone="pink" hint={!x ? 'Loading…' : sh?.hidden ? 'No Commerce access' : !c.discount_codes ? 'Add discount codes or enter it' : undefined} />
-      <Kpi k="orders" label="Attributed orders" v={ord.v != null ? int(ord.v) : null} from={ord.from} tone="blue" />
+      <Kpi k="store" label="Store revenue in the campaign dates" v={store ? money(store.revenue, 2) : null} from="Shopify" tone="blue" sub={store ? `${int(store.orders)} orders` : undefined} hint={shopHint} />
+      <Kpi k="revenue" label="Attributed revenue" v={rev.v != null ? money(rev.v, 2) : null} from={rev.from} tone="pink" sub={ord.v != null ? `${int(ord.v)} orders` : undefined} hint={shopHint} />
       <Kpi k="spend" label="Campaign spend" v={money(spend.v, 2)} from={spend.from} tone="cream" sub={d.budget.allocated != null ? `of ${money(d.budget.allocated)} budget` : undefined} />
-      <Kpi k="roas" label="ROAS" v={ro != null ? `${ro}×` : null} from={ro != null ? 'Revenue ÷ spend' : ''} tone="sage" hint={ro == null ? (spend.v ? 'Needs attributed revenue' : 'Needs spend') : undefined} />
-      <Kpi k="roi" label="ROI" v={ri != null ? `${ri > 0 ? '+' : ''}${ri}%` : null} from={ri != null ? '(Revenue − spend) ÷ spend' : ''} tone={ri != null && ri < 0 ? 'bad' : 'sage'} />
+      <Kpi k="roas" label="ROAS" v={ro != null ? `${ro}×` : null} from="Attributed revenue ÷ spend" tone="sage" hint={!rev.v ? 'Needs attributed revenue' : 'Needs spend'} />
+      <Kpi k="roi" label="ROI" v={ri != null ? `${ri > 0 ? '+' : ''}${ri}%` : null} from="(Attributed revenue − spend) ÷ spend" tone={ri != null && ri < 0 ? 'bad' : 'sage'} hint={!rev.v ? 'Needs attributed revenue' : 'Needs spend'} />
     </div>
 
     <div className="res-two">
       <section className="card res-rev">
         <div className="card-head"><h2>Revenue in the campaign dates</h2>{x?.period?.from && <span className="tiny muted">{fmtDate(x.period.from)} – {x.period.to ? fmtDate(x.period.to) : 'today'}</span>}</div>
         {!x ? <p className="small muted">{r.error || 'Loading…'}</p> : sh?.hidden ? <p className="small muted">You don’t have access to Commerce.</p>
-          : sh?.connected === false ? <p className="small muted">Shopify isn’t connected.</p> : sh?.needsDates ? <p className="small muted">Add a start date to compare with the store’s sales.</p>
+          : sh?.connected === false ? <p className="small muted">Shopify isn’t connected.</p> : sh?.needsDates ? <p className="small muted">Add a start date to see the store’s revenue in the campaign dates.</p>
           : sh?.notStarted ? <p className="small muted">The campaign hasn’t started yet.</p> : sh?.error ? <div className="error small">{sh.error}</div> : <>
             <div className="rev-split">
-              <div className="rev-split-bar" role="img" aria-label={`Attributed ${money(att?.totalSales || 0)} of ${money(store || 0)} store revenue`}>
-                <span className="att" style={{ width: `${store ? Math.min(100, ((att?.totalSales || 0) / store) * 100) : 0}%` }} /></div>
+              <div className="rev-split-bar" role="img" aria-label={`Attributed ${money(tagged?.revenue || 0)} of ${money(store?.revenue || 0)} store revenue`}>
+                <span className="att" style={{ width: `${store?.revenue ? Math.min(100, ((tagged?.revenue || 0) / store.revenue) * 100) : 0}%` }} /></div>
               <div className="rev-split-legend">
-                <span><i className="att" />Attributed to this campaign <b className="num">{money(att?.totalSales || 0, 2)}</b></span>
-                <span><i />All store revenue (general business) <b className="num">{money(store || 0, 2)}</b></span>
+                <span><i className="att" />Tracked to this campaign <b className="num">{money(tagged?.revenue || 0, 2)}</b></span>
+                <span><i />All store revenue in these dates <b className="num">{money(store?.revenue || 0, 2)}</b></span>
               </div>
             </div>
-            {att && store ? <p className="small soft" style={{ margin: '10px 0 0' }}>{Math.round((att.totalSales / store) * 100)}% of store revenue in these dates came through this campaign’s codes.</p>
-              : <p className="small muted" style={{ margin: '10px 0 0' }}>{c.discount_codes ? 'No orders used this campaign’s codes yet.' : 'Add the campaign’s discount codes in Edit details to attribute orders. Nothing is attributed without them.'}</p>}
-            {att && sh.byCode?.length > 0 && <div className="code-list">{sh.byCode.map((b: any) => <span key={b.code} className="code-chip"><b>{b.code}</b> {b.orders} order{b.orders === 1 ? '' : 's'} · {money(b.totalSales)}</span>)}</div>}
+            {tagged?.orders ? <p className="small soft" style={{ margin: '10px 0 0' }}>{int(tagged.orders)} order{tagged.orders === 1 ? '' : 's'} came from links tagged <code>utm_campaign={tag}</code>.</p>
+              : <p className="small muted" style={{ margin: '10px 0 0' }}>No orders tracked to this campaign yet. Add <code>?utm_campaign={tag}</code> to the links in your bio, emails and ads; Meta and Klaviyo can add it for you.</p>}
+            {channels.length > 0 && <div className="res-sources"><span className="tiny muted">Where store revenue came from, by visit (the whole store, not just this campaign)</span>
+              {channels.map((ch: any) => <div key={ch.key} className="res-source" data-channel={ch.key}><span className="small">{ch.label}</span><span className="tiny muted">{int(ch.orders)} order{ch.orders === 1 ? '' : 's'}</span><b className="num small">{money(ch.revenue, 2)}</b></div>)}</div>}
+            {sh.truncated && <p className="tiny muted">Very busy period: the newest orders are counted, the oldest may be missing.</p>}
           </>}
       </section>
       <section className="card res-spend">
         <div className="card-head"><h2>Spend</h2></div>
         <SpendBars b={d.budget} />
+        {ads?.spend ? <p className="tiny muted" style={{ margin: '6px 0 0' }}>Plus <b className="num">{money(ads.spend, 2)}</b> Meta ad spend in the campaign dates. If you also record that spend as an expense on this campaign, use Enter figures to set the total once.</p> : null}
       </section>
     </div>
 
     <div className="res-channels">
+      <MetaCard ma={ma} canEdit={canEdit} onLink={() => setLinking(true)} />
       <section className="card res-ch" data-channel="social">
         <div className="card-head"><h2><i style={{ background: GROUP_COLOUR.social }} />Social</h2><span className="tiny muted">{ig?.matched ? `${ig.matched} of ${ig.planned} posts matched` : ig?.planned ? `${ig.planned} posts` : ''}</span></div>
         <div className="mini-figs"><Mini k="Views" p={views} /><Mini k="Reach" p={reach} /><Mini k="Engagement" p={eng} /></div>
@@ -587,7 +597,7 @@ function ResultsTab({ d, reload, canEdit }: Ctx) {
       <section className="card res-ch" data-channel="email">
         <div className="card-head"><h2><i style={{ background: GROUP_COLOUR.email }} />Email & SMS</h2><span className="tiny muted">{kl?.sends ? `${kl.linked} of ${kl.sends} sends in Klaviyo` : ''}</span></div>
         <div className="mini-figs"><Mini k="Opens" p={opens} sub={kt?.open_rate != null ? pct(kt.open_rate) : undefined} /><Mini k="Clicks" p={clicks} sub={kt?.click_rate != null ? pct(kt.click_rate) : undefined} /><Mini k="Conversions" p={conv} /></div>
-        {kt?.revenue != null && <p className="small soft" style={{ margin: '8px 0 0' }}>Klaviyo credits <b className="num">{money(kt.revenue, 2)}</b> to these sends (its own attribution window; may overlap the discount codes).</p>}
+        {kt?.revenue != null && <p className="small soft" style={{ margin: '8px 0 0' }}>Klaviyo credits <b className="num">{money(kt.revenue, 2)}</b> to these sends (its own attribution window; may overlap the tracked orders).</p>}
         {kl?.connected === false && <p className="tiny muted">Klaviyo isn’t connected.</p>}
         {kl?.sends > 0 && !kl?.linked && <p className="tiny muted">Paste each send’s Klaviyo campaign ID on it to pull its results.</p>}
         {!kl?.sends && <p className="tiny muted">No sends linked yet.</p>}
@@ -606,8 +616,51 @@ function ResultsTab({ d, reload, canEdit }: Ctx) {
       {!notes.length && !c.r_email && !c.r_social && !c.r_influencer ? <p className="small muted">What worked, what to change next time. Add notes with Enter figures.</p>
         : <dl className="res-notes-view">{[...notes, 'r_email', 'r_social', 'r_influencer'].filter(k => c[k]).map(k => <div key={k}><dt>{field(k).label}</dt><dd>{c[k]}</dd></div>)}</dl>}
     </section>
-    {editing && <FiguresForm c={c} hints={{ r_revenue: att?.totalSales, r_orders: att?.orders, r_spend: d.budget.actual }} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); r.reload(); }} />}
+    {linking && <MetaLink c={c} onClose={() => setLinking(false)} onSaved={() => { setLinking(false); reload(); }} />}
+    {editing && <FiguresForm c={c} hints={{ r_revenue: tagged?.revenue, r_orders: tagged?.orders, r_spend: spendAuto }} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); r.reload(); }} />}
   </div>;
+}
+// paid Meta campaigns linked to this one: five figures, as Meta reports them
+function MetaCard({ ma, canEdit, onLink }: { ma: any; canEdit: boolean; onLink: () => void }) {
+  const { me } = useSession();
+  const t = ma?.totals;
+  const n = (v: number | null | undefined) => ({ v: v ?? null, from: 'Meta' });
+  return <section className="card res-ch" data-channel="paid">
+    <div className="card-head"><h2><i style={{ background: GROUP_COLOUR.paid }} />Meta Ads</h2>
+      {ma?.connected && canEdit && <button className="btn link sm" onClick={onLink}>{ma.linked ? 'Change ad campaigns' : 'Link ad campaigns'}</button>}</div>
+    {!ma ? <p className="tiny muted">Loading…</p>
+      : ma.connected === false ? <p className="tiny muted">Connect Meta Ads to see spend and results for your paid campaigns.{me.perms.superAdmin && <> <Link to="/settings?tab=integrations">Connect it in Settings</Link></>}</p>
+      : ma.error ? <div className="error small">{ma.error}</div>
+      : !ma.linked ? <p className="tiny muted">Link the Meta ad campaigns that belong to this campaign to see their spend and results.</p>
+      : <>
+        <div className="mini-figs meta-figs">
+          <div className="mini-fig" data-metric="ad spend"><span className="tiny muted">Ad spend</span><b className="num">{money(t?.spend || 0, 2)}</b><span className="tiny muted" /></div>
+          <Mini k="Impressions" p={n(t?.impressions)} /><Mini k="Clicks" p={n(t?.clicks)} /><Mini k="Conversions" p={n(t?.conversions)} />
+          <div className="mini-fig" data-metric="ad revenue"><span className="tiny muted">Revenue</span><b className="num">{t?.revenue != null ? money(t.revenue, 2) : '–'}</b><span className="tiny muted">{t?.roas != null ? `${t.roas}× ROAS` : ''}</span></div>
+        </div>
+        <p className="tiny muted" style={{ margin: '8px 0 0' }}>{ma.linked} ad campaign{ma.linked === 1 ? '' : 's'}. Conversions and revenue are purchases Meta credits to these ads, by its own attribution settings; they can overlap the tracked Shopify orders, so they’re not added to them.</p>
+      </>}
+  </section>;
+}
+function MetaLink({ c, onClose, onSaved }: { c: Rec; onClose: () => void; onSaved: () => void }) {
+  const { toast } = useSession();
+  const list = useApi<{ connected: boolean; items: { id: string; name: string; status: string; start: string | null }[]; error?: string }>('/marketing/meta/campaigns');
+  const [picked, setPicked] = useState<string[]>(Array.isArray(c.meta_campaigns) ? c.meta_campaigns : []);
+  const [q, setQ] = useState('');
+  const save = async () => {
+    try { await api(`/records/campaigns/${c.id}`, { method: 'PATCH', body: { meta_campaigns: picked } }); toast('Ad campaigns linked'); onSaved(); } catch (e: any) { toast(e.message); }
+  };
+  const items = (list.data?.items || []).filter(i => !q || i.name.toLowerCase().includes(q.toLowerCase()));
+  return <div className="modal-scrim" onClick={onClose}><div className="modal meta-modal" onClick={e => e.stopPropagation()} role="dialog" aria-label="Link Meta ad campaigns">
+    <h2>Meta ad campaigns</h2>
+    <p className="small soft">Tick the ad campaigns that belong to “{c.name}”. Their figures are counted over this campaign’s dates.</p>
+    {(list.data?.items.length || 0) > 8 && <input className="input" placeholder="Search ad campaigns" value={q} onChange={e => setQ(e.target.value)} aria-label="Search ad campaigns" />}
+    <div className="meta-list">{!list.data ? <p className="small muted">Loading…</p> : list.data.error ? <div className="error small">{list.data.error}</div>
+      : !list.data.items.length ? <p className="small muted">No campaigns in this ad account yet.</p>
+      : items.map(i => <label key={i.id} className="check meta-item"><input type="checkbox" checked={picked.includes(i.id)} onChange={e => setPicked(p => e.target.checked ? [...p, i.id] : p.filter(x => x !== i.id))} />
+        <span>{i.name}<span className="tiny muted"> · {i.status.replace(/_/g, ' ')}{i.start ? ` · from ${fmtDate(i.start.slice(0, 10))}` : ''}</span></span></label>)}</div>
+    <div className="row" style={{ justifyContent: 'flex-end', marginTop: 14 }}><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn" onClick={save} disabled={!list.data}>Save</button></div>
+  </div></div>;
 }
 function Kpi({ k, label, v, from, tone, sub, hint }: { k: string; label: string; v: ReactNode; from: string; tone: string; sub?: string; hint?: string }) {
   return <div className={'res-kpi ' + tone} data-metric={k}><span className="tiny muted">{label}</span><b className="num">{v ?? '–'}</b>

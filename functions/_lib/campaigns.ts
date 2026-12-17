@@ -6,6 +6,7 @@ import { activityProgress, campaignActivities, campaignSpend } from '../../share
 const LIST_USE: Record<ListKey, { collection: string; field: string }> = {
   campaign_types: { collection: 'campaigns', field: 'type' },
   campaign_channels: { collection: 'touchpoints', field: 'channel' },
+  product_categories: { collection: 'products', field: 'category' },
 };
 export const isListKey = (k: string): k is ListKey => k in LISTS;
 export const getList = (env: Env, key: ListKey) => getSetting<ListItem[]>(env, `list:${key}`, LISTS[key].defaults);

@@ -1,5 +1,5 @@
 import { cached, getSetting, markSync, setSetting, type Env } from './core';
-import { attributeOrder, channelBreakdown } from '../../shared/attribution';
+import { attributeOrder, campaignBreakdown, channelBreakdown, visitTags } from '../../shared/attribution';
 
 // Nothing here ever invents numbers. If an integration is not connected the API says so
 // and the screens show a "connect" state instead of sample data.
@@ -150,26 +150,18 @@ export function totals(orders: Order[]) {
     orders: orders.length, aov: orders.length ? r2(total / orders.length) : 0, units: orders.reduce((a, o) => a + (o.units ?? o.lines.reduce((b, l) => b + l.qty, 0)), 0) };
 }
 
-// Orders count towards a campaign only when they used one of its discount codes. Everything else in the
-// same dates is general store performance, reported separately and never credited to the campaign.
-export const parseCodes = (s?: string | null) => [...new Set(String(s || '').split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))];
-export function attributeOrders<T extends { codes?: string[] }>(orders: T[], codes: string[]) {
-  const want = new Set(codes.map(c => c.toUpperCase()));
-  return want.size ? orders.filter(o => (o.codes || []).some(c => want.has(String(c).toUpperCase()))) : [];
-}
-export async function campaignSales(env: Env, from: string, to: string, codesText?: string | null) {
+// Store revenue in a campaign's dates, with each order's channel from its visit and the orders whose visit carried the
+// campaign's utm_campaign tag. Only those tagged orders are attributed to the campaign; the rest is general store revenue.
+export async function campaignSales(env: Env, from: string, to: string, tag: string) {
   if (!shopifyConfigured(env)) return notConnected('Shopify');
   const start = new Date(from.slice(0, 10) + 'T00:00:00Z');
   const endDay = new Date(to.slice(0, 10) + 'T00:00:00Z'); endDay.setUTCDate(endDay.getUTCDate() + 1);
   const end = new Date(Math.min(endDay.getTime(), Date.now()));
   if (start.getTime() >= Date.now()) return { connected: true, notStarted: true };
-  const codes = parseCodes(codesText);
-  return cached(env, `shopify:campaign:${from}:${to}:${codes.join(',')}`, 1800, async () => {
-    const { orders, truncated } = await fetchOrders(env, start, end);
-    const attributed = attributeOrders(orders, codes);
-    return { connected: true, from: start.toISOString(), to: end.toISOString(), truncated, currency: orders[0]?.currency || 'GBP',
-      codes, store: totals(orders), attributed: codes.length ? totals(attributed) : null,
-      byCode: codes.map(code => ({ code, ...totals(attributeOrders(orders, [code])) })) };
+  return cached(env, `shopify:campaign2:${from}:${to}:${tag}`, 1800, async () => {
+    const j = await journeyOrders(env, start, end);
+    if (!j.ok) return { connected: true, error: j.message };
+    return { connected: true, from: start.toISOString(), to: end.toISOString(), truncated: j.truncated, currency: j.currency, tag, ...campaignBreakdown(j.rows, tag) };
   });
 }
 
@@ -235,35 +227,42 @@ export async function salesSummary(env: Env, range: Range, from?: string, to?: s
 // Each order's channel is read from the visit Shopify recorded before it (see shared/attribution.ts). Orders
 // Shopify has no visit for, or whose visit says nothing about its source, are counted as "Not attributed".
 const VISIT = 'source sourceType referrerUrl landingPage utmParameters { source medium campaign } marketingEvent { channel type }';
+async function journeyOrders(env: Env, start: Date, end: Date) {
+  const hosts = [String(env.SHOPIFY_STORE_DOMAIN || '').toLowerCase()];
+  try { const d: any = await shopifyGql(env, '{ shop { primaryDomain { host } } }'); if (d?.shop?.primaryDomain?.host) hosts.push(String(d.shop.primaryDomain.host).toLowerCase().replace(/^www\./, '')); } catch { /* the store address is enough */ }
+  const q = `query($q: String!, $after: String) { orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id createdAt cancelledAt test sourceName currentTotalPriceSet { shopMoney { amount currencyCode } }
+      customerJourneySummary { ready firstVisit { ${VISIT} } lastVisit { ${VISIT} } } } } }`;
+  const rows: { total: number; attribution: ReturnType<typeof attributeOrder>; tags: string[] }[] = [];
+  let after: string | null = null, pages = 0, truncated = false, currency = 'GBP';
+  try {
+    do {
+      const d: any = await shopifyGql(env, q, { q: `created_at:>='${start.toISOString()}' AND created_at:<'${end.toISOString()}'`, after });
+      for (const o of d.orders.nodes) {
+        if (o.test || o.cancelledAt) continue;
+        currency = o.currentTotalPriceSet.shopMoney.currencyCode || currency;
+        rows.push({ total: +o.currentTotalPriceSet.shopMoney.amount, attribution: attributeOrder({ sourceName: o.sourceName, journey: o.customerJourneySummary }, { storeHosts: hosts }), tags: visitTags(o.customerJourneySummary) });
+      }
+      after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
+      if (++pages >= 80 && after) { truncated = true; break; }
+    } while (after);
+  } catch (e: any) {
+    // say what Shopify said, and leave the rest of the page alone
+    return { ok: false as const, message: /access|scope|permission|denied/i.test(e.message)
+      ? 'Shopify didn’t share customer visit data with Aṣani HQ. In Shopify, check the app has permission to read orders (read_orders), then refresh.'
+      : 'Shopify didn’t return visit data for these orders: ' + e.message };
+  }
+  return { ok: true as const, rows, currency, truncated };
+}
+
 export async function channelSales(env: Env, range: Range, from?: string, to?: string, force = false) {
   if (!shopifyConfigured(env)) return notConnected('Shopify');
   const b = rangeBounds(range, from, to);
   return cached(env, `shopify:channels:${range}:${from || ''}:${to || ''}`, ['today', 'this_week', 'this_month', 'last_30_days'].includes(range) ? 300 : 900, async () => {
-    const hosts = [String(env.SHOPIFY_STORE_DOMAIN || '').toLowerCase()];
-    try { const d: any = await shopifyGql(env, '{ shop { primaryDomain { host } } }'); if (d?.shop?.primaryDomain?.host) hosts.push(String(d.shop.primaryDomain.host).toLowerCase().replace(/^www\./, '')); } catch { /* the store address is enough */ }
-    const q = `query($q: String!, $after: String) { orders(first: 50, after: $after, query: $q, sortKey: CREATED_AT, reverse: true) {
-      pageInfo { hasNextPage endCursor }
-      nodes { id createdAt cancelledAt test sourceName currentTotalPriceSet { shopMoney { amount currencyCode } }
-        customerJourneySummary { ready firstVisit { ${VISIT} } lastVisit { ${VISIT} } } } } }`;
-    const rows: { total: number; attribution: ReturnType<typeof attributeOrder> }[] = [];
-    let after: string | null = null, pages = 0, truncated = false, currency = 'GBP';
-    try {
-      do {
-        const d: any = await shopifyGql(env, q, { q: `created_at:>='${b.start.toISOString()}' AND created_at:<'${b.end.toISOString()}'`, after });
-        for (const o of d.orders.nodes) {
-          if (o.test || o.cancelledAt) continue;
-          currency = o.currentTotalPriceSet.shopMoney.currencyCode || currency;
-          rows.push({ total: +o.currentTotalPriceSet.shopMoney.amount, attribution: attributeOrder({ sourceName: o.sourceName, journey: o.customerJourneySummary }, { storeHosts: hosts }) });
-        }
-        after = d.orders.pageInfo.hasNextPage ? d.orders.pageInfo.endCursor : null;
-        if (++pages >= 80 && after) { truncated = true; break; }
-      } while (after);
-    } catch (e: any) {
-      // the sales figures don't depend on this: say what Shopify said, and leave the rest of the page alone
-      return { connected: true, available: false, message: /access|scope|permission|denied/i.test(e.message)
-        ? 'Shopify didn’t share customer visit data with Aṣani HQ. In Shopify, check the app has permission to read orders (read_orders), then refresh.'
-        : 'Shopify didn’t return visit data for these orders: ' + e.message };
-    }
+    const j = await journeyOrders(env, b.start, b.end);
+    if (!j.ok) return { connected: true, available: false, message: j.message };
+    const { rows, currency, truncated } = j;
     return { connected: true, available: true, from: b.start.toISOString(), to: b.end.toISOString(), range, currency, truncated, ...channelBreakdown(rows) };
   }, force);
 }
@@ -504,6 +503,12 @@ export async function testIntegration(env: Env, provider: string, userId: string
     const r = await sync(env);
     if (!r.ok) throw new Error(r.message);
     return r.message;
+  }
+  if (provider === 'meta') {
+    const m = await import('./meta');
+    if (!m.metaConfigured(env)) throw new Error('The Meta ad account ID and access token are not set.');
+    const a = await m.accountName(env);
+    return `Connected to the ${a.name} ad account (${a.currency}).`;
   }
   throw new Error('Unknown integration');
 }

@@ -141,3 +141,17 @@ export function channelBreakdown(orders: { total: number; attribution: Attributi
   const attributed = channels.reduce((a, c) => a + c.revenue, 0);
   return { total: r2(total), orders: orders.length, attributed: r2(attributed), attributedShare: total ? attributed / total : 0, channels, unattributed };
 }
+
+// ── a campaign's own orders ──
+// An order belongs to a campaign only when a visit before it carried the campaign's utm_campaign tag:
+// a link someone tagged on purpose. Everything else in the campaign dates is store revenue, not the campaign's.
+export const campaignTag = (s?: string | null) => String(s || '').trim().toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+export function visitTags(journey?: { firstVisit?: Visit; lastVisit?: Visit } | null) {
+  return [journey?.firstVisit, journey?.lastVisit].map(v => campaignTag(v?.utmParameters?.campaign)).filter(Boolean);
+}
+export function campaignBreakdown(orders: { total: number; attribution: Attribution & { why?: string }; tags: string[] }[], tag: string) {
+  const mine = tag ? orders.filter(o => o.tags.includes(tag)) : [];
+  const sum = (l: { total: number }[]) => r2(l.reduce((a, o) => a + o.total, 0));
+  return { store: { revenue: sum(orders), orders: orders.length }, tagged: { revenue: sum(mine), orders: mine.length }, ...channelBreakdown(orders) };
+}

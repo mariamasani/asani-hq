@@ -70,23 +70,25 @@ export const COMPLIANCE_TYPES = [...COMPLIANCE_CORE, ...COMPLIANCE_OTHER];
 export const COMPLIANCE_STATUS = ['not started', 'in progress', 'complete', 'not applicable'];
 const LEGACY_COMPLIANCE: Record<string, string> = { missing: 'not started', requested: 'in progress', 'in review': 'in progress', expired: 'in progress', 'in place': 'complete' };
 export const complianceStatus = (s?: string | null) => (s && (COMPLIANCE_STATUS.includes(s) ? s : LEGACY_COMPLIANCE[s])) || 'not started';
-export const normaliseCompliance = <T extends Record<string, any>>(d: T): T => (d ? { ...d, status: complianceStatus(d.status) } : d);
+export const normaliseCompliance = <T extends Record<string, any>>(d: T): T => (d ? { ...d, status: complianceStatus(d.status), name: d.name || (d.type && d.type !== 'Other' ? d.type : 'Untitled document') } : d);
 
-export type ComplianceItem = { type: string; label: string; doc: any | null; status: string; review: string | null; overdue: boolean; soon: boolean; core: boolean };
-// a product's checklist: the six core documents (shown even before they're started) and any others it has
-export function complianceChecklist(docs: any[], today = new Date().toISOString().slice(0, 10)): { items: ComplianceItem[]; done: number; total: number; progress: number | null } {
-  const soon = new Date(Date.parse(today) + 60 * 86400000).toISOString().slice(0, 10);
-  const item = (type: string, doc: any | null, core: boolean): ComplianceItem => {
-    const status = complianceStatus(doc?.status);
-    const review = doc?.review || null;
-    return { type, label: type === 'Other' && doc?.name ? doc.name : type, doc, status, review, core,
-      overdue: !!review && status !== 'not applicable' && review < today, soon: !!review && status !== 'not applicable' && review >= today && review <= soon };
-  };
-  const items = [...COMPLIANCE_CORE.map(t => item(t, docs.find(d => d.type === t) || null, true)),
-    ...docs.filter(d => !COMPLIANCE_CORE.includes(d.type)).map(d => item(d.type, d, false))];
-  const relevant = items.filter(i => i.status !== 'not applicable');
-  const done = relevant.filter(i => i.status === 'complete').length;
-  return { items, done, total: relevant.length, progress: relevant.length ? done / relevant.length : null };
+// ── a product's documents, in the folders you make (a PIF is a folder of many documents) ──
+// Folders are the product's own list plus any a document names; documents with no folder sit loose at the top.
+export type DocFolder = { name: string | null; docs: any[] };
+export function documentFolders(docs: any[], folders?: string[] | null): DocFolder[] {
+  const byName = new Map<string, DocFolder>();
+  for (const f of folders || []) if (f && !byName.has(f.toLowerCase())) byName.set(f.toLowerCase(), { name: f, docs: [] });
+  const loose: any[] = [];
+  for (const d of docs) {
+    const f = String(d.folder || '').trim();
+    if (!f) { loose.push(d); continue; }
+    const k = f.toLowerCase();
+    if (!byName.has(k)) byName.set(k, { name: f, docs: [] });
+    byName.get(k)!.docs.push(d);
+  }
+  const sortDocs = (l: any[]) => l.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const named = [...byName.values()].sort((a, b) => a.name!.localeCompare(b.name!)).map(f => ({ ...f, docs: sortDocs(f.docs) }));
+  return [...(loose.length ? [{ name: null, docs: sortDocs(loose) }] : []), ...named];
 }
 
 // ── suppliers ──
