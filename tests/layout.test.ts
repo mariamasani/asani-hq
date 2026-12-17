@@ -114,16 +114,16 @@ describe('brand colours', () => {
     expect(v('cream')).toBe('#FBF5EA');       // warm cream
     expect(v('gold')).toBe('#8D6851');        // brown
   });
-  it('the page is an almost-white warm neutral, text is brown, and the pastels highlight', () => {
-    expect(v('bg')).toBe('color-mix(in srgb, var(--cream) 30%, #fff)');
-    expect(v('ink')).toBe('#4A362B');                          // a deep shade of the brown
-    expect(css).toContain('--ink-3: color-mix(in srgb, var(--ink) 8%, var(--gold));');
-    expect(css).toContain('.nav a.active { background: var(--blush-100);');
-    expect(css).not.toMatch(/gradient\(/);
+  it('the page is pure white, text is charcoal navy, and the pastels highlight', () => {
+    expect(v('bg')).toBe('#FFFFFF');
+    expect(v('ink')).toBe('#23263A');
+    expect(v('sage')).toBe('#CFE2D2');
+    expect(v('butter')).toBe('#F8E6A4');
+    expect(css).toContain('--ink-3: color-mix(in srgb, var(--ink) 66%, #fff);');
+    expect(css).not.toMatch(/--ink-[23]: color-mix\(in srgb, var\(--ink\) [0-9]+%, var\(--gold\)\)/);   // no brown text
   });
-  it('no frosted glass: solid white surfaces', () => {
-    expect(v('blur')).toBe('none');
-    expect(v('glass')).toBe('#FFFFFF');
-    expect(css).not.toMatch(/backdrop-filter:\s*blur/);
+  it('glass tiles: translucent white with a soft blur', () => {
+    expect(v('glass')).toBe('rgba(255, 255, 255, .72)');
+    expect(v('blur')).toBe('blur(18px) saturate(160%)');
   });
 });

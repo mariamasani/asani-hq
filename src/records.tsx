@@ -106,7 +106,7 @@ export function FieldInput({ f, value, onChange }: { f: Field; value: any; onCha
     </div>;
     case 'media': return <div className="stack media-field">
       <div className="row nowrap"><input className="input" value={v} placeholder="Paste a Google Drive link, or upload" onChange={e => onChange(e.target.value)} />
-        <label className="btn ghost sm">{busy ? 'Uploading…' : 'Upload image or video'}<input hidden type="file" accept="image/*,video/*" disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) upload(file, true); }} /></label>
+        <label className="btn ghost sm">{busy ? 'Uploading…' : f.accept ? 'Upload a file' : 'Upload image or video'}<input hidden type="file" accept={f.accept || 'image/*,video/*'} disabled={busy} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) upload(file, true); }} /></label>
         {v && <button type="button" className="btn ghost sm" onClick={() => onChange('')}>Remove</button>}</div>
       {v && <MediaPreview src={v} />}
     </div>;
@@ -167,6 +167,17 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
       onSaved(r); onClose();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
+  // posts and ideas can be copied from here (and so from the calendar, list and feed): a new record, the original untouched
+  const canDuplicate = !!rec && ['posts', 'ideas'].includes(current.collection) && can(cd.section, 'create');
+  const duplicate = async () => {
+    if (!rec) return;
+    try {
+      const r = await api(`/records/${current.collection}/${rec.id}/duplicate`, { body: {} });
+      bust(current.collection);
+      toast(current.collection === 'posts' ? 'Duplicated. The copy is in Unscheduled Posts' : 'Idea duplicated');
+      onSaved(r);
+    } catch (e: any) { setErr(e.message); }
+  };
   const remove = async () => {
     if (!rec || !confirm(`Delete this ${cd.singular}? An admin can restore it.`)) return;
     try { await api(`/records/${current.collection}/${rec.id}`, { method: 'DELETE' }); bust(current.collection); toast('Deleted'); onSaved(null); onClose(); } catch (e: any) { setErr(e.message); }
@@ -178,6 +189,7 @@ export function RecordDrawer({ collection, record, defaults, onClose, onSaved, e
     footer={canEdit ? <>
       <button className="btn" onClick={save} disabled={busy}>{busy ? 'Saving…' : rec ? 'Save changes' : `Add ${cd.singular}`}</button>
       <button className="btn ghost" onClick={onClose}>Cancel</button><span className="spacer" />
+      {canDuplicate && <button className="btn ghost" onClick={duplicate}>{I.copy} Duplicate</button>}
       {canDelete && <button className="btn danger" onClick={remove}>Delete</button>}
     </> : <span className="small muted">You can view this but not change it.</span>}>
     {current.collection !== collection && <button className="btn link small" style={{ marginBottom: 10 }} onClick={() => { setCurrent({ collection, rec: record || null }); setForm(record ? { ...record } : { ...(defaults || {}) }); }}>← Back</button>}
@@ -270,8 +282,9 @@ export function RecordBoard({ collection, rows, onOpen, onMoved, render }: { col
   </div>)}</div>;
 }
 
-export function CollectionView({ collection, intro, board, defaults, filter, actions, extra }: {
+export function CollectionView({ collection, intro, board, defaults, filter, actions, extra, render }: {
   collection: string; intro?: ReactNode; board?: boolean; defaults?: Record<string, any>; filter?: (r: Rec) => boolean; actions?: ReactNode; extra?: (r: Rec) => ReactNode;
+  render?: (r: Rec) => ReactNode;   // what a board card shows under its title
 }) {
   const def = COLLECTION_MAP[collection];
   const { can } = useSession();
@@ -287,7 +300,7 @@ export function CollectionView({ collection, intro, board, defaults, filter, act
     </div>
     {error && <div className="error">{error}</div>}
     {!rows ? <div className="card muted small">Loading…</div> : mode === 'board' && def.statusField
-      ? <RecordBoard collection={collection} rows={filter ? rows.filter(filter) : rows} onOpen={setOpen} onMoved={reload} />
+      ? <RecordBoard collection={collection} rows={filter ? rows.filter(filter) : rows} onOpen={setOpen} onMoved={reload} render={render} />
       : <RecordTable collection={collection} rows={rows} onOpen={setOpen} filter={filter} />}
     {open && <RecordDrawer collection={collection} record={open === 'new' ? null : open} defaults={defaults} extra={extra} onClose={() => setOpen(null)} onSaved={() => reload()} />}
   </div>;

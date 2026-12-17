@@ -10,7 +10,7 @@ export const SUBPAGES: Record<string, SubPage[]> = {
     { key: 'campaigns', label: 'Campaigns', about: 'Each campaign’s posts, sends, creators, spend and tasks together.' },
     { key: 'email', label: 'Email & SMS', about: 'Klaviyo performance and the send plan.' },
     { key: 'creators', label: 'Influencer & PR', about: 'Who you’ve contacted, what you sent and what they posted.' },
-    { key: 'library', label: 'Brand library', about: 'Brand strategy, guidelines, logos and creative assets.' },
+    { key: 'library', label: 'Brand Library', about: 'Brand documents, logos, fonts, photography and creative assets.' },
   ],
   commerce: [
     { key: 'sales', label: 'Sales', about: 'Revenue, orders and trends from Shopify.' },

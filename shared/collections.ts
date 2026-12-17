@@ -21,6 +21,7 @@ export interface Field {
   wide?: boolean;
   system?: boolean;           // set by the server (automations), hidden from forms
   list?: ListKey;             // for type 'list': which editable list the choices come from
+  accept?: string;            // for type 'media': which files can be uploaded (images and video by default)
 }
 
 export interface Collection {
@@ -48,6 +49,12 @@ export const SECTIONS: { key: SectionKey; label: string; path: string }[] = [
 ];
 
 export const TASK_STATUS = ['not started', 'in progress', 'awaiting approval', 'completed'];
+// an influencer or PR contact, from first look to content
+export const CREATOR_STATUS = ['shortlist', 'contacted', 'agreed', 'gifted', 'posted', 'no post', 'paid collab'];
+// Brand Library categories; two older names read as the new ones
+export const LIBRARY_CATEGORIES = ['brand strategy', 'brand guidelines', 'logos', 'typography', 'colour palette', 'brand messaging', 'photography', 'packaging', 'creative assets', 'other'];
+const LEGACY_LIBRARY: Record<string, string> = { 'logo files': 'logos', 'packaging designs': 'packaging' };
+export const libraryCategory = (t?: string | null) => (t ? LEGACY_LIBRARY[t] || t : null);
 export const CAMPAIGN_STAGES = ['planning', 'upcoming', 'active', 'completed'];
 export const TOUCH_STATUS = ['planned', 'in progress', 'scheduled', 'completed'];
 
@@ -106,11 +113,11 @@ export const COLLECTIONS: Collection[] = [
   {
     key: 'library', section: 'marketing', label: 'Brand library', singular: 'brand item', titleField: 'title',
     fields: [
-      { key: 'title', label: 'Title', type: 'text', required: true },
-      { key: 'type', label: 'Type', type: 'select', options: ['brand strategy', 'brand guidelines', 'logo files', 'typography', 'colour palette', 'brand messaging', 'photography', 'packaging designs', 'creative assets'] },
-      { key: 'link', label: 'File or Drive link', type: 'media', help: 'Upload an image or video, or paste a Drive, Docs, Figma or Canva link. Links preview here.' },
-      { key: 'thumb', label: 'Cover image', type: 'image' },
-      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
+      { key: 'title', label: 'File name', type: 'text', required: true },
+      { key: 'type', label: 'Category', type: 'select', options: LIBRARY_CATEGORIES },
+      { key: 'link', label: 'File or Drive link', type: 'media', accept: '*/*', help: 'Upload any file (PDF, image, video, font, zip…) or paste a Google Drive, Docs, Figma or Canva link.' },
+      { key: 'thumb', label: 'Preview image', type: 'image', help: 'Optional. Shown when the file itself can’t be previewed.' },
+      { key: 'notes', label: 'Description', type: 'longtext', wide: true },
     ],
     listFields: ['title', 'type', 'link'],
   },
@@ -236,15 +243,23 @@ export const COLLECTIONS: Collection[] = [
       { key: 'name', label: 'Name', type: 'text', required: true },
       { key: 'handle', label: 'Handle', type: 'text', placeholder: '@' },
       { key: 'platform', label: 'Platform', type: 'select', options: ['instagram', 'tiktok', 'youtube', 'press', 'other'] },
-      { key: 'contact', label: 'Contact details', type: 'text' },
-      { key: 'status', label: 'Status', type: 'select', options: ['shortlist', 'contacted', 'agreed', 'gifted', 'posted', 'no post', 'paid collab'] },
+      { key: 'contact', label: 'Contact details', type: 'text', placeholder: 'Email, phone or agent' },
+      { key: 'status', label: 'Status', type: 'select', options: CREATOR_STATUS },
+      { key: 'audience', label: 'Audience size (followers)', type: 'number' },
+      { key: 'engagement', label: 'Engagement rate (%)', type: 'number', help: 'From their insights or media kit, if they share it.' },
+      { key: 'contacted_on', label: 'Contacted on', type: 'date' },
+      { key: 'agreed', label: 'Agreed to send products', type: 'checkbox' },
+      { key: 'products_sent', label: 'Products sent', type: 'relations', relation: 'products' },
       { key: 'gifting', label: 'Gifting (what + date sent)', type: 'text' },
+      { key: 'delivered_on', label: 'Delivery date', type: 'date' },
+      { key: 'content_link', label: 'Content link', type: 'url', placeholder: 'Their post, Reel or article' },
       { key: 'deliverables', label: 'Deliverables', type: 'text' },
       { key: 'cost', label: 'Cost', type: 'money' },
       { key: 'campaign', label: 'Campaign', type: 'relation', relation: 'campaigns' },
       { key: 'results', label: 'Results / post links', type: 'longtext', wide: true },
+      { key: 'notes', label: 'Notes', type: 'longtext', wide: true },
     ],
-    listFields: ['name', 'handle', 'platform', 'status', 'cost'],
+    listFields: ['name', 'handle', 'platform', 'status', 'audience'],
   },
 
   // ── Products ────────────────────────────────────────────────────

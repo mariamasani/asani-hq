@@ -85,7 +85,7 @@ html.dark .site{color:#e0f1ff}
 /* modal */
 .ov{position:fixed;inset:0;background:rgba(0,0,0,.78);z-index:50;display:none;flex-direction:column;align-items:center;justify-content:safe center;padding:16px 14px 24px;overflow-y:auto}
 .ov.open{display:flex}
-.post{background:var(--modal);border-radius:14px;width:100%;max-width:420px;box-shadow:var(--shadow);flex:none;overflow:hidden}
+.post{background:var(--modal);border-radius:14px;width:min(100%, 420px, calc((100vh - 300px) * 4 / 5));min-width:220px;box-shadow:var(--shadow);flex:none;overflow:hidden}
 .ph-h{display:flex;align-items:center;gap:10px;padding:10px 12px}
 .ph-h .av{width:32px;height:32px;border-radius:50%;background:var(--tile) center/cover;flex:none}
 .ph-h b{font-size:13.5px}
@@ -172,7 +172,7 @@ a.nlink:hover{opacity:.8;text-decoration:underline}
 .cropbtn{position:absolute;left:10px;bottom:12px;z-index:4;background:rgba(0,0,0,.6);color:#fff;font-size:11.5px;font-weight:600;padding:5px 10px;border-radius:14px}
 .copy{display:inline-flex;align-items:center;gap:6px;margin-top:10px;background:rgba(255,255,255,.14);color:#fff;font-size:12.5px;font-weight:600;padding:7px 14px;border-radius:18px}
 .copy svg{width:14px;height:14px}
-.reelp{position:relative;width:min(100%, calc((100vh - 140px) * 9 / 16));max-width:400px;border-radius:12px;overflow:hidden;background:#000;flex:none;color:#fff}
+.reelp{position:relative;width:min(100%, calc((100vh - 170px) * 9 / 16));max-width:400px;min-width:180px;border-radius:12px;overflow:hidden;background:#000;flex:none;color:#fff}
 .reelp .media{aspect-ratio:9/16}
 .reelp .shade{position:absolute;left:0;right:0;bottom:0;height:45%;background:linear-gradient(transparent,rgba(0,0,0,.55));pointer-events:none}
 .reelp .rtop{position:absolute;top:12px;left:14px;font-weight:700;font-size:17px;text-shadow:0 1px 3px rgba(0,0,0,.4);pointer-events:none}
@@ -266,7 +266,7 @@ var params = new URLSearchParams(location.search);
 var KEY = params.get("k") || params.get("s") || "";
 var data = null, loading = false;
 var S = load({showBio:true, showHighlights:true, contentMap:false, squint:false, warnings:true, cropOn:false, fiveCol:false, byMonth:false, dark:false, plan:false, dates:false, tab:"grid", month:"all"});
-S.tab = "grid"; S.plan = false;
+S.tab = "grid"; S.plan = false; S.contentMap = false; /* pillars are managed in Content Studio, not shown in the feed */
 var snap = null;
 var canEdit = false, sortable = null;
 
@@ -381,7 +381,7 @@ function render(){
       mk.map(function(k){ return '<div class="row' + (S.month===k?' cur':'') + '" data-m="' + k + '"><span>' + monthName(k) + '</span></div>'; }).join("") + '</div></div>';
   }
   h += '<div class="menu" id="menu">' +
-    tgRow("showBio","Show bio") + tgRow("showHighlights","Show highlights") + tgRow("contentMap","Content map") +
+    tgRow("showBio","Show bio") + tgRow("showHighlights","Show highlights") +
     tgRow("squint","Squint view") + tgRow("warnings","Spacing warnings") + tgRow("fiveCol","5-column view") + tgRow("byMonth","Sort by month") + tgRow("dates","Show dates") + (canEdit && CONFIG.shareUrl ? '<div class="row" id="bShare"><span>Copy approval link</span>' + '<span style="width:16px;color:var(--muted)">' + I.link + '</span></div>' : '') +
     (CONFIG.mode==="edit" ? '<a class="row" href="/feed/settings" target="_blank" rel="noopener" style="color:inherit;text-decoration:none"><span>Settings</span><span style="width:16px;color:var(--muted)">' + I.link + '</span></a>' : '') +
     '</div>';
@@ -446,7 +446,7 @@ function tgRow(k,label){ return '<div class="row" data-tg="' + k + '"><span>' + 
 function tile(x, reels){
   var opts = coverOpts(x), ci = coverIdx(x);
   var cov = opts[ci] || (x.video && x.video.id ? {id:x.video.id} : null);
-  var cls = "t" + (x.pinned && !reels ? " pinned" : "") + (!x.date ? " undated" : "") + (x.date && !x.pinned ? " drag" : "");
+  var cls = "t" + (x.pinned && !reels ? " pinned" : "") + (!x.date ? " undated" : "") + (x.date && !x.pinned && !x.readOnly ? " drag" : "") + (x.readOnly ? " live" : "");
   var cvs = "";
   if(S.plan && !reels && x.format==="Carousel" && opts.length>1){
     cvs = (ci>0 ? '<button class="cv l" data-cv="-1">' + I.l + '</button>' : '') + (ci<opts.length-1 ? '<button class="cv r" data-cv="1">' + I.r + '</button>' : '') +
@@ -562,7 +562,7 @@ function savePlan(){
 var cur = null;
 function openPost(id){
   var o = ordered().list; var idx = o.findIndex(function(p){ return p.id===id; });
-  if(idx<0) return; cur = {list:o, i:idx, raw:true}; drawPost();
+  if(idx<0) return; cur = {list:o, i:idx, raw:false}; drawPost();
 }
 function drawPost(){
   var x = cur.list[cur.i], p = data.profile || {};
@@ -589,13 +589,13 @@ function drawPost(){
   var tags = hashtags(cap);
 
   var l2 = [esc(fmtDate(x.date)), esc(x.format||"")];
-  if(x.pillar) l2.push(esc(x.pillar));
   var l3 = [];
   if(tags) l3.push('<span class="' + (tags>TAG_MAX?'over':'') + '">' + tags + '/' + TAG_MAX + ' hashtags' + (tags>TAG_MAX?' (Instagram allows 5)':'') + '</span>');
   if(x.url && CONFIG.mode==="edit") l3.push('<a class="nlink" href="' + esc(x.url) + '" target="_top">Open post</a>');
+  if(x.permalink) l3.push('<a class="nlink" href="' + esc(x.permalink) + '" target="_blank" rel="noopener">View on Instagram</a>');
   var infoHtml = '<div><b>' + esc(x.title||"untitled") + '</b></div><div>' + l2.join(' &nbsp;·&nbsp; ') + '</div>' + (l3.length ? '<div>' + l3.join(' &nbsp;·&nbsp; ') + '</div>' : '');
 
-  var more = (CONFIG.mode==="edit" && canEdit) ? '<button class="pmore" id="pmore" aria-label="More options" title="More">' + I.dots + '</button>' +
+  var more = (CONFIG.mode==="edit" && canEdit && !x.readOnly) ? '<button class="pmore" id="pmore" aria-label="More options" title="More">' + I.dots + '</button>' +
     '<div class="pmenu" id="pmenu"><button id="pdup">Duplicate post</button>' + (x.url ? '<button id="popen">Open post</button>' : '') + '</div>' : '';
   var h = '<div class="ovbar' + (cur.raw ? ' rw' + (reel?' reel':'') : '') + '"><button class="vbtn" id="vbtn">' + (cur.raw ? 'View preview' : 'View content') + '</button>' +
           '<span class="ovr">' + more + '<button class="ovx" id="close" aria-label="Close">' + I.x + '</button></span></div>';

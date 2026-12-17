@@ -144,15 +144,7 @@ function render(){
     }).join("") : '<div class="empty">No highlights yet.</div>') +
     '</div><button class="add" id="addH">+ add highlight</button></section>';
 
-  h += '<section class="card"><h2>Content pillars</h2><div class="sub">These are the pillar options in your content calendar. Renaming one moves its posts across. Drag to reorder.</div><div class="list" id="pls">' +
-    (state.pillars.length ? state.pillars.map(function(x,i){
-      return '<div class="item pl" data-i="' + i + '"><span class="grip">' + I.grip + '</span>' +
-        '<input type="color" class="swatch" data-c="' + i + '" value="' + esc(x.colour) + '" title="Colour">' +
-        '<input class="f" data-pn="' + i + '" placeholder="Pillar name" value="' + esc(x.name) + '">' +
-        '<span class="count">' + (x.optionId ? (x.posts||0) + (x.posts===1 ? " post" : " posts") : "new") + '</span>' +
-        '<button class="del" data-delp="' + i + '" title="Remove">' + I.x + '</button></div>';
-    }).join("") : '<div class="empty">No pillars yet.</div>') +
-    '</div><button class="add" id="addP">+ add pillar</button></section></main>';
+  h += '</main>';   // content pillars are managed in Content Studio › Pillars
 
   h += '<aside class="preview"><div class="lab"><span>Preview</span><span id="plab"></span></div><div class="phone">' +
     (CONFIG.mode==="edit" ? '<iframe id="frame" src="/feed/" title="Feed preview"></iframe>'
@@ -189,16 +181,8 @@ function bind(){
     row.querySelector('[data-h=image]').oninput = function(){ state.highlights[i].image = this.value; row.querySelector(".thumb").setAttribute("style", bg(this.value)); dirty(); };
   });
   document.querySelectorAll("[data-delh]").forEach(function(b){ b.onclick = function(){ state.highlights.splice(+b.getAttribute("data-delh"),1); render(); }; });
-  document.querySelectorAll("[data-pn]").forEach(function(el){ el.oninput = function(){ state.pillars[+el.getAttribute("data-pn")].name = el.value; dirty(); }; });
-  document.querySelectorAll("[data-c]").forEach(function(el){ el.oninput = function(){ state.pillars[+el.getAttribute("data-c")].colour = el.value; dirty(); }; });
-  document.querySelectorAll("[data-delp]").forEach(function(b){ b.onclick = function(){
-    var x = state.pillars[+b.getAttribute("data-delp")];
-    if(x.posts && !confirm('Remove "' + x.name + '"? Its ' + x.posts + ' post' + (x.posts===1?'':'s') + ' will be left without a pillar.')) return;
-    state.pillars.splice(+b.getAttribute("data-delp"),1); render();
-  }; });
   $("addH").onclick = function(){ state.highlights.push({id:null,name:"",image:""}); render(); var r=document.querySelectorAll(".item.hl"); r[r.length-1].querySelector("input").focus(); };
-  $("addP").onclick = function(){ state.pillars.push({optionId:null,name:"",colour:"#c9a27e",posts:0}); render(); var r=document.querySelectorAll("[data-pn]"); r[r.length-1].focus(); };
-  [["hls","highlights"],["pls","pillars"]].forEach(function(pair){
+  [["hls","highlights"]].forEach(function(pair){
     var el = $(pair[0]); if(!el || !window.Sortable) return;
     Sortable.create(el, {handle:".grip", animation:150, ghostClass:"drag", onEnd:function(e){
       if(e.oldIndex===e.newIndex) return;
@@ -217,13 +201,6 @@ function dirty(){
 function showErr(m){ var e=document.getElementById("err"); if(!e) return; e.textContent=m; e.style.display=m?"block":"none"; if(m) e.scrollIntoView({behavior:"smooth",block:"center"}); }
 
 function validate(){
-  var names = {};
-  for(var i=0;i<state.pillars.length;i++){
-    var n = state.pillars[i].name.trim();
-    if(!n) return "One of your pillars doesn't have a name.";
-    if(names[n.toLowerCase()]) return 'There are two pillars called "' + n + '".';
-    names[n.toLowerCase()] = 1;
-  }
   for(var j=0;j<state.highlights.length;j++) if(!state.highlights[j].name.trim()) return "One of your highlights doesn't have a name.";
   return "";
 }
@@ -232,9 +209,9 @@ function save(){
   var v = validate(); if(v) return showErr(v);
   showErr("");
   var btn = document.getElementById("save"), st = document.getElementById("status");
-  var body = {profile:state.profile, highlights:state.highlights, pillars:state.pillars.map(function(x){ return {optionId:x.optionId, name:x.name.trim(), colour:x.colour}; })};
+  // profile and highlights only: content pillars are managed in Content Studio › Pillars
+  var body = {profile:state.profile, highlights:state.highlights};
   if(CONFIG.mode==="demo"){
-    state.pillars.forEach(function(x){ if(!x.optionId) x.optionId = "new" + Math.random(); });
     if(newPhoto){ state.profile.photo = newPhoto.url; newPhoto = null; }
     saved = clone(state); render(); st.textContent = "Saved (demo only)"; return;
   }

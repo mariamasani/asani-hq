@@ -233,7 +233,7 @@ export async function shopifyOrderSearch(env: Env, q: string) {
 // ═════════════════════════════ klaviyo ═════════════════════════════
 export const klaviyoConfigured = (env: Env) => !!env.KLAVIYO_PRIVATE_KEY;
 
-async function kfetch(env: Env, path: string, body?: unknown) {
+export async function kfetch(env: Env, path: string, body?: unknown) {
   try {
     const res = await fetch('https://a.klaviyo.com/api' + path, {
       method: body ? 'POST' : 'GET',
@@ -247,7 +247,7 @@ async function kfetch(env: Env, path: string, body?: unknown) {
   } catch (e: any) { await markSync(env, 'klaviyo', e.message); throw e; }
 }
 
-async function placedOrderMetric(env: Env) {
+export async function placedOrderMetric(env: Env) {
   const r = await cached(env, 'klaviyo:metric', 86400, async () => {
     let url: string | null = '/metrics/';
     while (url) {

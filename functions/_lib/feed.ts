@@ -162,14 +162,19 @@ export async function buildFeed(env: Env, canEdit: boolean) {
     p.slides = await folderFiles(p._folder!, env).catch(() => []);
     (p as any).folderError = !p.slides.length;
   }));
-  const p = settings.profile;
+  // your real Instagram posts that aren't in the plan, so the mock-up continues the live grid. Read-only.
+  const live = await liveInstagram(env, new Set(results.map(r => r.id)));
+  // the profile from the feed settings, falling back to the connected Instagram account
+  const acct = await getSetting<any>(env, 'instagram_account', null);
+  const p = { ...settings.profile, handle: settings.profile.handle || acct?.username || '', name: settings.profile.name || acct?.name || '' };
+  const image = p.photo ? { src: p.photo } : media(p.image) || (acct?.picture ? { src: acct.picture } : null);
   return {
     canEdit,
-    profile: { id: null, handle: p.handle, name: p.name, bio: p.bio, website: p.website, image: p.photo ? { src: p.photo } : media(p.image) },
+    profile: { id: null, handle: p.handle, name: p.name, bio: p.bio, website: p.website, image },
     highlights: settings.highlights.map(h => ({ id: canEdit ? h.id : null, name: h.name, image: media(h.image) })),
     pillarColors: Object.fromEntries(pillars.map(x => [x.name, x.colour])),
     pillars: pillars.map(x => ({ name: x.name, color: null, rowId: null })),
-    posts: posts.map(({ _folder, ...x }) => x),
+    posts: [...posts.map(({ _folder, ...x }) => x), ...live],
   };
 }
 
@@ -208,4 +213,20 @@ export async function driveFile(id: string, request: Request, env: Env) {
   out.set('x-content-type-options', 'nosniff');
   out.set('content-security-policy', "default-src 'none'; sandbox");
   return new Response(r.body, { status: r.status, headers: out });
+}
+
+// Instagram posts not linked to a planned post, as read-only feed tiles (newest 60)
+async function liveInstagram(env: Env, planned: Set<string>) {
+  try {
+    const { results } = await env.DB.prepare("SELECT * FROM ig_media WHERE (post_id IS NULL OR post_id = '') AND (product_type IS NULL OR product_type != 'STORY') ORDER BY timestamp DESC LIMIT 60").all<any>();
+    return results.filter(m => !planned.has(m.post_id)).map(m => {
+      const reel = m.product_type === 'REELS' || m.media_type === 'VIDEO';
+      const cover = m.media_type === 'VIDEO' ? (m.thumbnail_url ? { src: m.thumbnail_url } : null) : (m.media_url ? { src: m.media_url } : null);
+      return {
+        id: 'ig:' + m.id, url: null, permalink: m.permalink || null, readOnly: true, title: String(m.caption || '').split('\n')[0].slice(0, 80) || 'Instagram post',
+        date: m.timestamp || null, format: reel ? 'Reel' : m.media_type === 'CAROUSEL_ALBUM' ? 'Carousel' : 'Photo', pillar: null, pillarColor: null, caption: m.caption || '', pinned: false,
+        cover, video: reel && m.media_url ? { src: m.media_url } : null, slides: m.media_type === 'CAROUSEL_ALBUM' && cover ? [cover] : [],
+      };
+    });
+  } catch { return []; }   // Instagram history tables not created yet
 }

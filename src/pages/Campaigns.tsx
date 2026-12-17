@@ -449,7 +449,7 @@ function TimelineTab({ d, reload, openTouch }: Ctx) {
   const today = new Date().toISOString().slice(0, 10);
   const phases: Phase[] = ['before', 'during', 'after', 'undated'];
   const cal: CalItem[] = items.filter(x => x.date).map(x => ({ id: x.id, collection: x.col === 'campaign' ? 'campaigns' : x.col, source: 'hq', title: (x.milestone ? '◆ ' : '') + x.title,
-    start: x.date!, allDay: true, category: 'campaign', status: x.status, done: x.done, colour: x.col === 'campaign' ? '#8D6851' : colourOf(channels, x.channel), locked: x.col === 'campaign' }));
+    start: x.date!, allDay: true, category: 'campaign', status: x.status, done: x.done, colour: x.col === 'campaign' ? '#23263A' : colourOf(channels, x.channel), locked: x.col === 'campaign' }));
   const onMove = async (i: CalItem, day: string) => {
     if (i.collection === 'campaigns') return;
     const col = i.collection, key = 'due';

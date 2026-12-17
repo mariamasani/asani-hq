@@ -13,7 +13,7 @@ import { useRecords, type Rec } from '../records';
 import { Empty, I, Media, MoreMenu, PageHead, Seg, Status, Tabs } from '../ui';
 import {
   DATE_RANGES, STATE_LABEL, STUDIO_TABS, calView, duplicateOf, feedTiles, filterPosts, periodBounds, pillarColour, postItems,
-  postThumb, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf, unscheduledPosts, formatName, postBlurb, type DateRange, type Filters, type SortKey, type StudioTab, type Tile,
+  postThumb, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf, unscheduledPosts, formatName, postBlurb, pillarUsage, type DateRange, type Filters, type SortKey, type StudioTab, type Tile,
 } from '../studio';
 
 const POST_STATUSES = COLLECTION_MAP.posts.fields.find(f => f.key === 'status')!.options!;
@@ -69,7 +69,8 @@ export default function ContentStudio() {
     <div key={tab} className="page-fade">
     {tab === 'overview' && <StudioOverview posts={posts.rows} ig={ig} goto={setTab} openPost={id => open('posts', id)} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
     {tab === 'calendar' && (posts.rows ? <Planner rows={posts.rows} setRows={posts.setRows} reload={posts.reload} ig={ig} goIdeas={() => setTab('ideas')} /> : <p className="small muted">Loading…</p>)}
-    {tab === 'ideas' && <IdeasLibrary posts={posts.rows || []} onPlanned={() => posts.reload()} />}
+    {tab === 'ideas' && <IdeasLibrary posts={posts.rows || []} onPlanned={() => posts.reload()} onPillars={() => setTab('pillars')} />}
+    {tab === 'pillars' && <PillarsStudio posts={posts.rows || []} onSaved={() => posts.reload()} />}
     {tab === 'reporting' && <Reporting ig={ig} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
     </div>
   </div>;
@@ -310,7 +311,7 @@ function FeedFrame({ rows, open, setOpen, onOpen, onChanged }: { rows: Rec[]; op
 }
 
 // ═════════════════════════════════ Ideas ═════════════════════════════════
-function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => void }) {
+function IdeasLibrary({ posts, onPlanned, onPillars }: { posts: Rec[]; onPlanned: () => void; onPillars: () => void }) {
   const { can, me, refresh, toast } = useSession();
   const { open, create, version } = useActions();
   const ideas = useRecords('ideas');
@@ -345,7 +346,7 @@ function IdeasLibrary({ posts, onPlanned }: { posts: Rec[]; onPlanned: () => voi
       <label className="mini-select"><span>Format</span><select value={format} onChange={e => setFormat(e.target.value)} aria-label="Suggested format filter"><option value="">All</option>{POST_FORMATS.map(f => <option key={f} value={f}>{optionLabel(f)}</option>)}</select></label>
       <span className="spacer" />
       <div className="seg icon-seg" role="group" aria-label="View"><button className={mode === 'cards' ? 'on' : ''} onClick={() => setMode('cards')}>{I.grid} Cards</button><button className={mode === 'list' ? 'on' : ''} onClick={() => setMode('list')}>{I.list} List</button></div>
-      {can('marketing', 'edit') && <button className="btn ghost" onClick={() => setEditPillars(true)}>Content pillars</button>}
+      <button className="btn ghost" onClick={onPillars}>Content pillars</button>
       {canPlan && <button className="btn" onClick={() => create('ideas', { status: 'new', type: 'content idea', pillar: pillar || null, format: format || null })}>{I.plus} New idea</button>}
     </div>
     {!ideas.rows ? <p className="small muted">Loading…</p> : !list.length ? <div className="card"><Empty title={ideas.rows.length ? 'No ideas match' : 'No ideas yet'}>Collect hooks, concepts and references here, then turn the good ones into posts.</Empty></div>
@@ -395,6 +396,63 @@ function PlanIdea({ idea, onClose, onDone }: { idea: Rec; onClose: () => void; o
       <option value="">Choose later</option>{POST_FORMATS.map(f => <option key={f} value={f}>{formatName(f)}</option>)}</select></label>
     <div className="row" style={{ marginTop: 16 }}><button className="btn" disabled={busy} onClick={go}>{busy ? 'Creating…' : 'Create post'}</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
   </div></div>;
+}
+
+// ═════════════════════════════════ Pillars ═════════════════════════════════
+// Content pillars in their own place: colour, name, order, and how each is used across posts and ideas.
+// Renaming a pillar moves its posts and ideas across; removing one leaves them without a pillar.
+function PillarsStudio({ posts, onSaved }: { posts: Rec[]; onSaved: () => void }) {
+  const { can, refresh, toast } = useSession();
+  const ideas = useRecords('ideas');
+  const [list, setList] = useState<PillarRow[] | null>(null);
+  const [saved, setSaved] = useState<string>('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api<{ pillars: PillarRow[] }>('/feed/settings').then(r => { setList(r.pillars); setSaved(JSON.stringify(r.pillars)); }).catch(e => setErr(e.message));
+  useEffect(() => { load(); }, []);
+  const canEdit = can('marketing', 'edit');
+  const dirty = !!list && JSON.stringify(list) !== saved;
+  const usage = useMemo(() => pillarUsage(list || [], posts, ideas.rows || []), [list, posts, ideas.rows]);
+  const set = (n: number, p: Partial<PillarRow>) => setList(l => l!.map((x, i) => i === n ? { ...x, ...p } : x));
+  const move = (n: number, d: number) => setList(l => { const a = [...l!]; const [x] = a.splice(n, 1); a.splice(n + d, 0, x); return a; });
+  const remove = (n: number) => { const x = list![n]; if (x.posts && !confirm(`${x.posts} post${x.posts === 1 ? '' : 's'} use “${x.name}”. Remove it? They’ll be left without a pillar.`)) return; setList(l => l!.filter((_, i) => i !== n)); };
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await api('/feed/settings', { body: { pillars: list!.map(x => ({ optionId: x.optionId, name: x.name, colour: x.colour })) } }); toast('Pillars saved'); await refresh(); await load(); onSaved(); ideas.reload(); }
+    catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return <div className="stack pillars-studio" style={{ gap: 16 }}>
+    <div className="row">
+      <p className="small soft" style={{ margin: 0, maxWidth: 640 }}>Your content pillars, their colours and how much of the plan each one carries. The colours show on the calendar, ideas and reports. Renaming a pillar moves its posts and ideas with it.</p>
+      <span className="spacer" />
+      {canEdit && dirty && <button className="btn ghost" onClick={() => setList(JSON.parse(saved))}>Undo changes</button>}
+      {canEdit && <button className="btn" disabled={!dirty || busy} onClick={save}>{busy ? 'Saving…' : 'Save pillars'}</button>}
+    </div>
+    {err && <div className="error">{err}</div>}
+    {!list ? <p className="small muted">Loading…</p> : <div className="pillar-grid">
+      {list.map((x, n) => { const u = usage[n];
+        return <article key={x.optionId || 'new' + n} className="pillar-card pillar-row" style={{ ['--pc' as any]: x.colour }}>
+          <div className="pc-top">
+            <label className="pc-swatch" title="Change colour"><input type="color" aria-label={`Colour for ${x.name || 'new pillar'}`} value={x.colour} disabled={!canEdit} onChange={e => set(n, { colour: e.target.value })} /></label>
+            <input className="input pc-name" aria-label="Pillar name" value={x.name} placeholder="Pillar name" disabled={!canEdit} onChange={e => set(n, { name: e.target.value })} />
+            {canEdit && <MoreMenu label={`More options for ${x.name || 'this pillar'}`} items={[
+              ...(n ? [{ label: 'Move earlier', onClick: () => move(n, -1) }] : []),
+              ...(n < list.length - 1 ? [{ label: 'Move later', onClick: () => move(n, 1) }] : []),
+              { label: 'Remove', onClick: () => remove(n), danger: true },
+            ]} />}
+          </div>
+          <div className="pc-share"><span className="pc-bar" style={{ width: `${Math.round((u?.share || 0) * 100)}%` }} /></div>
+          <div className="pc-stats">
+            <span><b className="num">{u?.posts ?? 0}</b> posts</span>
+            <span><b className="num">{u?.planned ?? 0}</b> planned</span>
+            <span><b className="num">{u?.published ?? 0}</b> published</span>
+            <span><b className="num">{u?.ideas ?? 0}</b> ideas</span>
+          </div>
+          <div className="tiny muted">{u && u.posts ? `${Math.round(u.share * 100)}% of posts with a pillar` : 'No posts yet'}{u?.unscheduled ? ` · ${u.unscheduled} unscheduled` : ''}</div>
+        </article>; })}
+      {canEdit && <button className="pillar-card pillar-add" onClick={() => setList([...list, { optionId: null, name: '', colour: '#97C2CC', posts: 0 }])}>{I.plus}<span>Add a pillar</span></button>}
+    </div>}
+  </div>;
 }
 
 // add, rename, recolour, reorder and remove content pillars. Renaming moves every post across.

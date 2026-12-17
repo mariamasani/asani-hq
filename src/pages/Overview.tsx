@@ -63,8 +63,8 @@ export default function Overview() {
       <div className="primary-grid revenue-grid">
         <Metric label="Revenue today" s={d.sales.today} k="totalSales" tint="var(--powder-100)" accent="#1E8AB0" />
         <Metric label="Revenue this week" s={d.sales.week} k="totalSales" tint="var(--blush-100)" accent="#C2507A" />
-        <Metric label="Revenue this month" s={d.sales.month} k="totalSales" tint="var(--cream)" accent="#B8862F" spark={d.sales.month.series} />
-        <Metric label="Orders this month" s={d.sales.month} k="orders" count tint="#F1ECFA" accent="#7A5CC8" sub={`${money(d.sales.month.current.aov, 2)} average order`} />
+        <Metric label="Revenue this month" s={d.sales.month} k="totalSales" tint="var(--butter-100)" accent="#B8862F" spark={d.sales.month.series} />
+        <Metric label="Orders this month" s={d.sales.month} k="orders" count tint="var(--sage-100)" accent="#4F7F5C" sub={`${money(d.sales.month.current.aov, 2)} average order`} />
       </div>,
     priorities: () => <>
       <QuickCapture onDone={o.reload} />

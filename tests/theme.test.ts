@@ -9,7 +9,7 @@ const css = readFileSync('src/styles.css', 'utf8');
 
 describe('the colour list', () => {
   it('starts from the brand palette, matching the stylesheet', () => {
-    expect(DEFAULT_THEME).toMatchObject({ cream: '#FBF5EA', 'blush-100': '#F9E6EA', blush: '#F3C6D0', gold: '#8D6851', 'powder-100': '#E9F7FC', powder: '#97C2CC', ink: '#4A362B' });
+    expect(DEFAULT_THEME).toMatchObject({ powder: '#97C2CC', 'powder-100': '#E9F7FC', blush: '#F3C6D0', 'blush-100': '#F9E6EA', cream: '#FBF5EA', gold: '#8D6851', sage: '#CFE2D2', butter: '#F8E6A4', ink: '#23263A' });
     for (const c of THEME_COLOURS) expect(css, c.key).toContain(`--${c.key}: ${c.default};`);
   });
   it('every colour says where it is used', () => {
@@ -25,7 +25,7 @@ describe('the colour list', () => {
   it('lighter and deeper shades are mixed from the editable colours, so they follow along', () => {
     expect(css).toMatch(/:root, \.theme-scope \{[^}]*--ink-3: color-mix\(in srgb, var\(--ink\)/);
     expect(css).toMatch(/:root, \.theme-scope \{[^}]*--gold-deep: color-mix\(in srgb, var\(--gold\)/);
-    expect(css).toMatch(/:root, \.theme-scope \{[^}]*--bg: color-mix\(in srgb, var\(--cream\)/);
+    expect(css).toMatch(/:root, \.theme-scope \{[^}]*--sage-100: color-mix\(in srgb, var\(--sage\)/);
   });
 });
 
@@ -45,7 +45,7 @@ describe('saving colours', () => {
     expect(r.status).toBe(200);
     expect(await (await call(env, '/brand/theme')).json()).toEqual({ ...DEFAULT_THEME, gold: '#B08D57', powder: '#88AADD' });
     const log = await env.DB.prepare("SELECT summary, changes FROM audit_log WHERE entity_id = 'theme' ORDER BY id DESC").first<any>();
-    expect(log.summary).toBe('Changed the colours: brown, soft blue');
+    expect(log.summary).toBe('Changed the colours: blue, brown');
     expect(JSON.parse(log.changes).Brown).toEqual({ from: '#8D6851', to: '#B08D57' });
   });
   it('turns away anything that is not a colour', async () => {

@@ -133,11 +133,20 @@ describe('Unscheduled Posts', () => {
 
 describe('Content Studio pages', () => {
   const page = readFileSync('src/pages/ContentStudio.tsx', 'utf8');
-  it('has four tabs, Overview first, and no separate Grid tab', () => {
+  it('has five tabs, Overview first, Pillars in their own place, and no separate Grid tab', () => {
     expect(studioTab(null)).toBe('overview');
     expect(studioTab('grid')).toBe('overview');
     expect(studioTab('reporting')).toBe('reporting');
-    expect(readFileSync('src/studio.ts', 'utf8')).toMatch(/\{ key: 'overview', label: 'Overview' \}, \{ key: 'calendar', label: 'Calendar' \}, \{ key: 'ideas', label: 'Ideas' \}, \{ key: 'reporting', label: 'Reporting' \}/);
+    expect(studioTab('pillars')).toBe('pillars');
+    expect(readFileSync('src/studio.ts', 'utf8')).toMatch(/\{ key: 'overview', label: 'Overview' \}, \{ key: 'calendar', label: 'Calendar' \}, \{ key: 'ideas', label: 'Ideas' \}, \{ key: 'pillars', label: 'Pillars' \}, \{ key: 'reporting', label: 'Reporting' \}/);
+  });
+  it('the feed preview opens a post as the Instagram mock-up first, sized to the screen, without pillars', () => {
+    const app = readFileSync('feed/app.html', 'utf8');
+    expect(app).toContain('cur = {list:o, i:idx, raw:false}');
+    expect(app).toMatch(/\.post\{[^}]*width:min\(100%, 420px, calc\(\(100vh - 300px\) \* 4 \/ 5\)\)/);
+    expect(app).not.toContain('tgRow("contentMap"');
+    expect(app).not.toContain('l2.push(esc(x.pillar))');
+    expect(readFileSync('feed/settings.html', 'utf8')).not.toContain('<h2>Content pillars</h2>');
   });
   it('the feed preview beside the planner is the original widget, not a simplified copy', () => {
     expect(page).toMatch(/<div className=\{'studio-split'[\s\S]*<section className="card planner">[\s\S]*<FeedFrame/);
@@ -160,10 +169,15 @@ describe('Content Studio pages', () => {
     expect(changeText(110, 100)).toBe('+10% vs previous period');
     expect(changeText(90, 0)).toBe('');
   });
-  it('no gradients anywhere in the app’s styles or charts', () => {
-    expect(readFileSync('src/styles.css', 'utf8')).not.toMatch(/gradient\(/);
+  it('gradients stay subtle: pastel fading into white, none in the charts', () => {
+    const css = readFileSync('src/styles.css', 'utf8');
+    // every gradient fades a pastel tint into white or transparency; no strong colour-to-colour blends
+    for (const g of css.match(/linear-gradient\([^;]*\)/g) || []) {
+      const paleOnly = (g.match(/var\(--[a-z-]+\)/g) || []).every(v => /-(100|50)\)$|--tint\)$/.test(v));
+      expect(/#fff|rgba\(255, 255, 255|transparent/.test(g) || paleOnly, g).toBe(true);
+    }
     expect(readFileSync('src/ui.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
-    expect(page).not.toMatch(/gradient/i);
+    expect(readFileSync('src/charts.tsx', 'utf8')).not.toMatch(/Gradient|gradient\(/);
   });
 });
 

@@ -460,14 +460,14 @@ function ThemeEditor() {
 function ThemeExample({ k }: { k: string }) {
   const box = (children: React.ReactNode, style: React.CSSProperties = {}) => <div className="theme-example" data-example={k} style={style}>{children}</div>;
   switch (k) {
-    case 'cream': return box(<span className="tiny soft">Page</span>, { background: 'var(--cream)', border: '1px solid var(--line)' });
+    case 'cream': return box(<span className="tiny soft">Warm tint</span>, { background: 'var(--cream)', border: '1px solid var(--line)' });
+    case 'sage': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge good">Completed</span><span className="tiny soft">Done, healthy</span></div>, { background: 'rgba(255,255,255,.6)' });
+    case 'butter': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge gold">Planning</span><span className="estimate">estimate</span></div>, { background: 'rgba(255,255,255,.6)' });
     case 'blush': return box(<div className="row nowrap" style={{ gap: 6 }}><span className="badge pink">Idea</span><span className="tiny soft">Labels, sign-in art</span></div>,
       { background: 'rgba(255,255,255,.6)' });
     case 'blush-100': return box(<div style={{ width: '100%' }}><div className="tiny" style={{ padding: '5px 8px', borderRadius: 8, background: 'var(--blush-100)', fontWeight: 600 }}>Selected menu</div>
       <div className="tiny muted" style={{ padding: '4px 8px' }}>Other page</div></div>, { background: 'rgba(255,255,255,.6)' });
-    case 'gold': return box(<div className="row nowrap" style={{ gap: 8 }}><span className="cal" style={{ display: 'contents' }}><span className="day today" style={{ minHeight: 0, padding: 0, border: 0, background: 'none' }}><span className="n">15</span></span></span>
-      <span style={{ position: 'relative', width: 22, height: 22 }}>{I.bell}<span className="dot-count" style={{ top: -6, right: -8 }}>3</span></span>
-      <span className="small" style={{ color: 'var(--gold-deep)', fontWeight: 600 }}>Open</span></div>, { background: 'rgba(255,255,255,.6)' });
+    case 'gold': return box(<div className="row nowrap" style={{ gap: 8 }}><span className="swatch" style={{ width: 14, height: 14, background: 'var(--gold)' }} /><span className="small" style={{ color: 'var(--gold)', fontWeight: 600 }}>A brand detail</span></div>, { background: 'rgba(255,255,255,.6)' });
     case 'powder': return box(<div style={{ width: '100%' }}><div className="bar-track"><div className="bar-fill" style={{ width: '62%' }} /></div>
       <div className="tiny muted" style={{ marginTop: 6 }}>Progress, focus ring</div></div>, { background: 'rgba(255,255,255,.6)' });
     case 'powder-100': return box(<div className="notice tiny" style={{ padding: '6px 8px' }}>A notice</div>, { background: 'rgba(255,255,255,.6)' });

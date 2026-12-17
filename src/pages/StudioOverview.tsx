@@ -67,7 +67,7 @@ export default function StudioOverview({ posts, ig, goto, openPost, connectCard,
           return <Card key={k} k={k} label={m.label} tint={m.tint} accent={m.colour} value={insightValue(k)} spark={series(k)}
             foot={v == null || d?.unsupported?.includes(k) ? <span className="chg none">{!connected ? 'Connect Instagram' : d?.unsupported?.includes(k) ? why : 'Waiting for a sync'}</span>
               : <Trend c={periodChange(v, d.previous?.[k], !!d.comparable)} label="No earlier data to compare" />} />; })}
-        <Card k="published" label="Posts published" tint="#FBF5EA" accent="#8D6851" value={posts ? <CountUp value={pubNow} format={int} /> : <span className="muted">…</span>}
+        <Card k="published" label="Posts published" tint="#EEF6F0" accent="#4F7F5C" value={posts ? <CountUp value={pubNow} format={int} /> : <span className="muted">…</span>}
           foot={<Trend c={change(pubNow, pubBefore)} label={pubBefore ? '' : 'Marked Published in the planner'} />} />
       </div>
     </section>

@@ -26,7 +26,7 @@ describe('creative assets take an upload or a Drive link', () => {
   });
   it('the field offers both an upload button for images and video and a link box', () => {
     const records = readFileSync('src/records.tsx', 'utf8');
-    expect(records).toMatch(/case 'media':[\s\S]*accept="image\/\*,video\/\*"[\s\S]*<MediaPreview src=\{v\} \/>/);
+    expect(records).toMatch(/case 'media':[\s\S]*accept=\{f\.accept \|\| 'image\/\*,video\/\*'\}[\s\S]*<MediaPreview src=\{v\} \/>/);
   });
   it('knows how to show each kind of link', () => {
     expect(mediaKind('/api/files/file_1/launch.mp4')).toBe('video');

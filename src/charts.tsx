@@ -81,3 +81,43 @@ export function Sparkline({ values, colour, w = 96, h = 30 }: { values: (number 
     <path className="trend-line" d={linePath(pts, x, y)} pathLength={1} fill="none" stroke={colour} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
   </svg>;
 }
+
+// stacked columns for two parts of one total (e.g. campaign and flow revenue), with a legend, hover details and a gentle grow-in
+export function StackedBars({ labels, a, b, colours, names, fmt, height = 220, label }: {
+  labels: string[]; a: (number | null)[]; b: (number | null)[]; colours: [string, string]; names: [string, string]; fmt: (n: number) => string; height?: number; label: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(600);
+  const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => { const ro = new ResizeObserver(e => setW(e[0].contentRect.width)); if (ref.current) ro.observe(ref.current); return () => ro.disconnect(); }, []);
+  const totals = labels.map((_, i) => (a[i] ?? 0) + (b[i] ?? 0));
+  const pad = { l: 48, r: 8, t: 10, b: 26 };
+  const top = niceMax(Math.max(1, ...totals) * 1.05);
+  const slot = (w - pad.l - pad.r) / Math.max(1, labels.length), bw = Math.max(3, Math.min(28, slot * 0.62));
+  const y = (v: number) => pad.t + (1 - v / top) * (height - pad.t - pad.b);
+  const every = Math.ceil(labels.length / Math.max(2, Math.floor(w / 70)));
+  const sig = labels.join(',') + totals.join(',');
+  return <div ref={ref} className="trend stacked" style={{ position: 'relative' }}>
+    <svg width="100%" height={height} role="img" aria-label={`${label}: ${labels.length} periods`} onMouseLeave={() => setHover(null)}>
+      {[0, top / 2, top].map((v, n) => <g key={n}><line x1={pad.l} x2={w - pad.r} y1={y(v)} y2={y(v)} className="grid-line" /><text x={pad.l - 8} y={y(v) + 3.5} textAnchor="end" className="axis">{fmt(v)}</text></g>)}
+      {labels.map((l, i) => i % every === 0 && <text key={'l' + i} x={pad.l + slot * i + slot / 2} y={height - 8} textAnchor="middle" className="axis">{l}</text>)}
+      <g key={sig} className="bars-in">
+        {labels.map((_, i) => {
+          const x = pad.l + slot * i + (slot - bw) / 2, av = a[i] ?? 0, bv = b[i] ?? 0;
+          // 2px white gap between the two parts
+          return <g key={i} onMouseEnter={() => setHover(i)}>
+            <rect x={pad.l + slot * i} y={pad.t} width={slot} height={height - pad.t - pad.b} fill="transparent" />
+            {av > 0 && <rect x={x} y={y(av)} width={bw} height={y(0) - y(av)} rx={Math.min(4, bw / 2)} fill={colours[0]} />}
+            {bv > 0 && <rect x={x} y={y(av + bv)} width={bw} height={Math.max(0, y(av) - y(av + bv) - (av > 0 ? 2 : 0))} rx={Math.min(4, bw / 2)} fill={colours[1]} />}
+          </g>;
+        })}
+      </g>
+      {hover != null && <rect x={pad.l + slot * hover} y={pad.t} width={slot} height={height - pad.t - pad.b} className="bar-hover" />}
+    </svg>
+    {hover != null && <div className="chart-tip" style={{ left: Math.min(Math.max(0, pad.l + slot * hover - 60), w - 170) }}>
+      <span className="tiny muted">{labels[hover]}</span>
+      <span className="tip-row"><i style={{ background: colours[0] }} />{names[0]} <b className="num">{a[hover] == null ? '—' : fmt(a[hover]!)}</b></span>
+      <span className="tip-row"><i style={{ background: colours[1] }} />{names[1]} <b className="num">{b[hover] == null ? '—' : fmt(b[hover]!)}</b></span>
+    </div>}
+  </div>;
+}

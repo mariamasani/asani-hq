@@ -129,25 +129,20 @@ describe('layout', () => {
     expect(h1.y - (date.y + date.height)).toBeGreaterThanOrEqual(16);
     expect(p.y - (h1.y + h1.height)).toBeGreaterThanOrEqual(12);
   });
-  it('cards are white and gently rounded on an almost-white page, with brown text and the modern sans', async () => {
+  it('glass tiles on a pure white page, with charcoal-navy text and the modern sans', async () => {
     await visit('/marketing', '.overview-card');
     const card = await page.$eval('.overview-card', e => { const c = getComputedStyle(e); return { radius: c.borderRadius, blur: c.backdropFilter || (c as any).webkitBackdropFilter, bg: c.backgroundColor }; });
     expect(card.radius).toBe('16px');
-    expect(card.blur === 'none' || card.blur === '' || card.blur == null).toBe(true);
-    expect(card.bg).toBe('rgb(255, 255, 255)');
-    const body = await page.$eval('body', e => { const c = getComputedStyle(e); return { bg: c.backgroundColor, color: c.color }; });
-    // Chromium reports mixed colours as rgb(…) or color(srgb 0–1 …)
-    const nums = body.bg.match(/[\d.]+/g)!.map(Number);
-    const [r, g, b] = body.bg.startsWith('color(') ? nums.slice(0, 3).map(n => n * 255) : nums;
-    expect(Math.min(r, g, b)).toBeGreaterThanOrEqual(245);   // near white, not beige
-    expect(r).toBeGreaterThanOrEqual(b);                     // but warm
-    expect(body.color).toBe('rgb(74, 54, 43)');              // deep brown text
+    expect(card.blur).toMatch(/blur\(18px\)/);
+    expect(card.bg).toBe('rgba(255, 255, 255, 0.72)');
+    expect(await page.$eval('html', e => getComputedStyle(e).backgroundColor)).toBe('rgb(255, 255, 255)');
+    expect(await page.$eval('body', e => getComputedStyle(e).color)).toBe('rgb(35, 38, 58)');
     expect(await page.$eval('h1', e => getComputedStyle(e).fontFamily)).toMatch(/^"?montserrat/i);
   });
   it('a Super Admin can try colours, see examples and a preview, save them, and go back', async () => {
     await visit('/settings?tab=brand', '.theme-row');
-    expect(await page.locator('.theme-row').count()).toBe(7);
-    expect(await page.locator('.theme-example').count()).toBe(7);
+    expect(await page.locator('.theme-row').count()).toBe(9);
+    expect(await page.locator('.theme-example').count()).toBe(9);
     expect(await page.locator('.theme-preview .tp').count()).toBe(1);
     const gold = page.locator('[data-theme-key="gold"] input.hex');
     await gold.fill('#AA3366');
@@ -193,10 +188,10 @@ describe('Content Studio', () => {
     await page.click('.planner-filters .seg button:has-text("Month")');
   };
 
-  it('opens on the Overview, with four tabs and no Grid tab', async () => {
+  it('opens on the Overview, with five tabs and no Grid tab', async () => {
     await visit('/marketing/content', '.primary-grid');
     expect(await page.textContent('h1')).toBe('Content Studio');
-    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Calendar', 'Ideas', 'Reporting']);
+    expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Calendar', 'Ideas', 'Pillars', 'Reporting']);
     expect(await page.textContent('.tabs button.on')).toBe('Overview');
     expect(await page.textContent('.connect-card')).toContain('Connect Instagram');
     expect(await page.textContent('.upcoming')).toContain('Launch teaser');
@@ -302,10 +297,16 @@ describe('Content Studio', () => {
     await feed().locator(`#grid .t[data-id="${ids['Swap A']}"]`).click();
     const ov = feed().locator('#ov.open');
     await ov.waitFor();
-    expect(await ov.locator('#vbtn').count()).toBe(1);                  // content / preview toggle
-    await ov.locator('#vbtn').click();                                 // to the Instagram-style preview
-    await ov.locator('.post').waitFor();
+    await ov.locator('.post').waitFor();                               // the Instagram mock-up first
+    expect(await ov.locator('#vbtn').textContent()).toBe('View content');
     expect(await ov.textContent()).toContain('Three steps to glow');    // caption, with its hashtag
+    // the whole post fits in the preview without scrolling
+    const fits = await page.frameLocator('.feed-frame iframe').locator('body').evaluate(() => { const p = document.querySelector('#ov .post') as HTMLElement; return p.getBoundingClientRect().height <= window.innerHeight; });
+    expect(fits).toBe(true);
+    await ov.locator('#vbtn').click();                                 // and the content view on request
+    await ov.locator('.rawbox').waitFor();
+    await ov.locator('#vbtn').click();
+    await ov.locator('.post').waitFor();
     // three-dot menu: duplicate makes a separate post, the original isn't touched
     const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM records WHERE collection = 'posts' AND archived = 0").first<any>()).n;
     const n0 = await count();
@@ -450,15 +451,21 @@ describe('Content Studio', () => {
     expect(await page.textContent('.unscheduled')).toContain(`${title} (copy)`);
     expect(errors).toEqual([]);
   }, 60_000);
-  it('the pillar editor lives with the ideas, and renaming a pillar moves the posts with it', async () => {
+  it('pillars have their own tab: colours, usage, and renaming moves the posts with it', async () => {
     await visit('/marketing/content?tab=ideas', '.ideas-bar');
-    await page.click('button:has-text("Content pillars")');
-    await page.waitForSelector('.pillar-row');
-    const row = page.locator('.pillar-row').filter({ has: page.locator('input[value="Community"]') });
-    await row.locator('input[aria-label="Pillar name"]').fill('Our community');
-    await page.click('.pillar-editor button:has-text("Save")');
-    await page.waitForSelector('.pillar-editor', { state: 'detached' });
-    expect((await data(ids['Founder story'])).pillar).toBe('Our community');
+    await page.click('button:has-text("Content pillars")');            // the Ideas tab points to the Pillars tab
+    await page.waitForSelector('.pillar-grid .pillar-card');
+    expect(page.url()).toContain('tab=pillars');
+    const card = page.locator('.pillar-card').filter({ has: page.locator('input[value="Community"]') });
+    expect(await card.locator('.pc-stats').textContent()).toMatch(/1\s*posts/);
+    expect(await card.locator('input[type=color]').count()).toBe(1);
+    await card.locator('input[aria-label="Pillar name"]').fill('Our community');
+    await page.click('button:has-text("Save pillars")');
+    await expect.poll(async () => (await data(ids['Founder story'])).pillar).toBe('Our community');
+    // and pillars aren't part of the feed preview
+    await visit('/marketing/content?tab=calendar', '.feed-frame iframe');
+    await page.frameLocator('.feed-frame iframe').locator('#bMenu').click();
+    expect(await page.frameLocator('.feed-frame iframe').locator('#menu').textContent()).not.toContain('Content map');
     expect(errors).toEqual([]);
   });
   it('reporting asks for Instagram rather than showing made-up numbers', async () => {
@@ -703,5 +710,71 @@ describe('Instagram setup guidance', () => {
     expect(await page.textContent('.ig-tip')).toContain('Invalid platform app');
     expect(await page.isVisible('a:has-text("Connect Instagram")')).toBe(true);
     await call(env, '/admin/integrations/instagram/keys', { method: 'DELETE', cookie: adminCookie });
+  });
+});
+
+
+describe('Email & SMS, Influencer & PR, Brand Library', () => {
+  it('Email & SMS asks for Klaviyo rather than showing numbers, and keeps the send plan', async () => {
+    await visit('/marketing/email', '.email-sms');
+    expect(await page.textContent('.email-sms')).toContain('Klaviyo isn’t connected');
+    expect(await page.locator('.report-bar .seg button').allTextContents()).toEqual(['7 days', '30 days', '90 days', 'This month', 'Last month', 'Custom']);
+    await page.click('.seg button:has-text("Send plan")');
+    await page.waitForSelector('.board');
+    expect(errors).toEqual([]);
+  });
+  it('Influencer & PR opens as a table, sortable and filterable, with the board one click away', async () => {
+    const mk = (b: any) => call(env, '/records/creators', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+    await mk({ name: 'Ada Glow', handle: '@adaglow', platform: 'instagram', status: 'gifted', audience: 15400, engagement: 3.2, agreed: true, delivered_on: '2026-12-10', gifting: 'Body butter' });
+    await mk({ name: 'Bea Press', handle: 'Vogue Beauty', platform: 'press', status: 'contacted', audience: 900000 });
+    await mk({ name: 'Cleo Clips', handle: '@cleo', platform: 'tiktok', status: 'shortlist', audience: 2300 });
+    await visit('/marketing/creators', '.crm-table');
+    expect(await page.$$eval('.crm-table th', t => t.map(x => x.textContent))).toEqual(['Contact', 'Platform', 'Audience', 'Engagement', 'Status', 'Outreach', 'Product sent', 'Delivery', 'Content']);
+    const names = () => page.$$eval('.crm-table tbody tr b', b => b.map(x => x.textContent));
+    expect(await names()).toEqual(['Ada Glow', 'Bea Press', 'Cleo Clips']);
+    await page.click('.crm-table th button:has-text("Audience")');
+    expect(await names()).toEqual(['Bea Press', 'Ada Glow', 'Cleo Clips']);
+    expect(await page.textContent('tr:has-text("Ada Glow")')).toContain('15K');
+    expect(await page.locator('tr:has-text("Ada Glow") .steps i.on').count()).toBe(4);   // contacted, agreed, sent, delivered
+    expect(await page.textContent('tr:has-text("Ada Glow") .crm-tag')).toBe('Gifted');
+    await page.selectOption('select[aria-label="Platform filter"]', 'press');
+    expect(await names()).toEqual(['Bea Press']);
+    await page.selectOption('select[aria-label="Platform filter"]', '');
+    await page.click('.crm-stage:has-text("Shortlist")');
+    expect(await names()).toEqual(['Cleo Clips']);
+    await page.click('.crm-stage:has-text("Shortlist")');
+    await page.click('.icon-seg button:has-text("Board")');
+    await page.waitForSelector('.board .tile');
+    await page.click('.icon-seg button:has-text("Table")');
+    await page.click('tr:has-text("Ada Glow")');
+    await page.waitForSelector('.drawer h2:has-text("Ada Glow")');
+    await page.click('.drawer [aria-label=Close]');
+    expect(errors).toEqual([]);
+  });
+  it('the Brand Library is a simple searchable folder of files and links', async () => {
+    const mk = (b: any) => call(env, '/records/library', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+    await mk({ title: 'Brand guidelines 2026', type: 'brand guidelines', link: '/api/files/f1/guidelines.pdf', notes: 'The full rulebook' });
+    await mk({ title: 'Logo pack', type: 'logo files', link: 'https://drive.google.com/drive/folders/abc' });
+    await visit('/marketing/library', '.lib-list');
+    expect(await page.textContent('h1')).toBe('Brand Library');
+    expect(await page.$$eval('.lib-cat', b => b.map(x => x.childNodes[0].textContent))).toEqual(['All ', 'Brand Strategy', 'Brand Guidelines', 'Logos', 'Typography', 'Colour Palette', 'Brand Messaging', 'Photography', 'Packaging', 'Creative Assets', 'Other']);
+    const row = page.locator('.lib-row:has-text("Brand guidelines 2026")');
+    expect(await row.textContent()).toContain('PDF');
+    expect(await row.locator('a[download]').count()).toBe(1);
+    expect(await page.locator('.lib-row:has-text("Logo pack")').textContent()).toContain('Drive folder');
+    expect(await page.locator('.lib-row:has-text("Logo pack") a[download]').count()).toBe(0);   // a link opens, it isn't downloaded
+    await page.fill('input[aria-label="Search the library"]', 'rulebook');
+    expect(await page.locator('.lib-row').count()).toBe(1);
+    await page.fill('input[aria-label="Search the library"]', '');
+    await page.click('.lib-cat:has-text("Logos")');
+    expect(await page.locator('.lib-row').count()).toBe(1);
+    await page.click('.lib-cat:has-text("Logos")');
+    await page.click('.icon-seg button:has-text("Cards")');
+    await page.waitForSelector('.lib-card');
+    await page.locator('.lib-card .more-btn').first().click();
+    expect(await page.$$eval('.more-pop button', b => b.map(x => x.textContent))).toEqual(['Edit details', 'Remove']);
+    await page.keyboard.press('Escape');
+    await page.click('.icon-seg button:has-text("List")');
+    expect(errors).toEqual([]);
   });
 });

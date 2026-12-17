@@ -14,8 +14,9 @@ import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } 
 import { THEME_COLOURS, THEME_SETTING, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import * as ig from '../_lib/instagram';
 import * as camp from '../_lib/campaigns';
+import { emailSmsReport } from '../_lib/klaviyo';
 import { campaignSales } from '../_lib/integrations';
-import { LISTS, POST_FORMATS, campaignStage, duplicateData, placePostStatus } from '../../shared/collections';
+import { LISTS, POST_FORMATS, campaignStage, duplicateData, libraryCategory, placePostStatus } from '../../shared/collections';
 import { buildFeed, getFeedSettings, getPillars, pillarCounts, saveFeedSettings, savePillars } from '../_lib/feed';
 import { COLLECTION_MAP, COLLECTIONS, ROLES, ACTIONS, DEFAULT_PERMISSIONS, roleLevel, SECTIONS, type SectionKey, type Action } from '../../shared/collections';
 
@@ -757,6 +758,7 @@ function cleanData(collection: string, input: Record<string, any>) {
     if (f.type === 'checkbox') v = !!v;
     if (v !== null && f.type === 'list') v = String(v).replace(/\s+/g, ' ').trim().slice(0, 60) || null;
     if (v !== null && collection === 'campaigns' && f.key === 'status') v = campaignStage(String(v));
+    if (v !== null && collection === 'library' && f.key === 'type') v = libraryCategory(String(v));
     if (typeof v === 'string') v = v.slice(0, 20000);
     out[f.key] = v;
   }
@@ -774,7 +776,8 @@ export function stampPublished(collection: string, before: any, after: any) {
   const planned = after.date ? new Date(after.date) : null;
   return { ...after, published_at: planned && !isNaN(+planned) && planned.getTime() <= Date.now() ? planned.toISOString() : new Date().toISOString() };
 }
-const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...(r.collection === 'campaigns' ? camp.normaliseCampaign(JSON.parse(r.data)) : JSON.parse(r.data)), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
+const normaliseRow = (col: string, d: any) => col === 'campaigns' ? camp.normaliseCampaign(d) : col === 'library' && d.type ? { ...d, type: libraryCategory(d.type) } : d;
+const rowOut = (r: any) => ({ id: r.id, collection: r.collection, ...normaliseRow(r.collection, JSON.parse(r.data)), _created_by: r.created_by, _updated_by: r.updated_by, _created_at: r.created_at, _updated_at: r.updated_at });
 const titleOf = (col: string, d: any) => d[COLLECTION_MAP[col].titleField] || COLLECTION_MAP[col].singular;
 
 app.get('/records/:collection', async c => {
@@ -1161,6 +1164,15 @@ app.get('/commerce/sales', async c => {
 app.get('/commerce/inventory', async c => {
   if (!may(c, 'commerce') && !may(c, 'products')) return forbid(c);
   try { return c.json(await inventory(c.env, c.req.query('refresh') === '1')); } catch (e) { return fail(c, e); }
+});
+// Email & SMS page: Klaviyo performance for a date range, with the period before it
+app.get('/marketing/email-sms', async c => {
+  if (!may(c, 'marketing')) return forbid(c);
+  const from = c.req.query('from') || '', to = c.req.query('to') || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return c.json({ error: 'Choose a valid date range.' }, 400);
+  if ((new Date(to).getTime() - new Date(from).getTime()) / 86400000 > 365) return c.json({ error: 'Choose a range of a year or less.' }, 400);
+  try { return c.json(await emailSmsReport(c.env, from, to, c.req.query('refresh') === '1')); }
+  catch (e: any) { return c.json({ connected: true, error: e.message || 'Klaviyo couldn’t be reached.' }); }
 });
 app.get('/marketing/klaviyo', async c => {
   if (!may(c, 'marketing')) return forbid(c);

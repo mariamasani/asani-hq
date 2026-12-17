@@ -97,9 +97,9 @@ export function change(now?: number | null, before?: number | null) {
   return (now - before) / Math.abs(before);
 }
 
-export type StudioTab = 'overview' | 'calendar' | 'ideas' | 'reporting';
+export type StudioTab = 'overview' | 'calendar' | 'ideas' | 'pillars' | 'reporting';
 export const STUDIO_TABS: { key: StudioTab; label: string }[] = [
-  { key: 'overview', label: 'Overview' }, { key: 'calendar', label: 'Calendar' }, { key: 'ideas', label: 'Ideas' }, { key: 'reporting', label: 'Reporting' },
+  { key: 'overview', label: 'Overview' }, { key: 'calendar', label: 'Calendar' }, { key: 'ideas', label: 'Ideas' }, { key: 'pillars', label: 'Pillars' }, { key: 'reporting', label: 'Reporting' },
 ];
 export const studioTab = (raw: string | null): StudioTab => (STUDIO_TABS.some(t => t.key === raw) ? raw as StudioTab : 'overview');
 
@@ -123,3 +123,19 @@ const FORMAT_NAMES: Record<string, string> = { reel: 'Reel', carousel: 'Carousel
 export const formatName = (f?: string | null) => (f ? FORMAT_NAMES[f] || f : null);
 // a short line to describe a post on a card
 export const postBlurb = (r: Rec) => String(r.brief || r.caption || '').split('\n').map(s => s.trim()).find(Boolean)?.slice(0, 110) || '';
+
+// how each content pillar is used across the plan: posts by state, and ideas waiting
+export function pillarUsage(pillars: { name: string }[], posts: Rec[], ideas: Rec[]) {
+  const same = (a?: string | null, b?: string) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  const total = posts.filter(p => p.pillar).length;
+  return pillars.map(p => {
+    const mine = posts.filter(x => same(x.pillar, p.name));
+    return {
+      name: p.name, posts: mine.length, share: total ? mine.length / total : 0,
+      published: mine.filter(x => x.status === 'published').length,
+      planned: mine.filter(x => x.status !== 'published' && x.date).length,
+      unscheduled: mine.filter(x => x.status !== 'published' && !x.date).length,
+      ideas: ideas.filter(x => same(x.pillar, p.name)).length,
+    };
+  });
+}
