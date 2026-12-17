@@ -418,6 +418,15 @@ export const formatOf = (m: { media_type?: string; product_type?: string }) =>
   m.product_type === 'REELS' ? 'reel' : m.product_type === 'STORY' ? 'story' : m.media_type === 'CAROUSEL_ALBUM' ? 'carousel' : m.media_type === 'VIDEO' ? 'video' : 'static';
 
 type Totals = Record<string, number | null>;
+// the metrics the Reporting page charts day by day
+export const DAILY_SERIES = ['reach', 'views', 'likes', 'comments', 'shares', 'saves', 'profile_views', 'website_clicks', 'new_followers', 'total_interactions'] as const;
+// the four content metrics that matter most, in the order they're shown
+export const PRIMARY = ['shares', 'saves', 'comments', 'likes'] as const;
+// a post's own figures: from its insights, or Instagram's public counts for likes and comments; null when unknown
+export function postMetrics(p: any) {
+  const v = (x: any) => (typeof x === 'number' ? x : null);
+  return { shares: v(p.insights?.shares), saves: v(p.insights?.saved), comments: v(p.insights?.comments) ?? v(p.comments), likes: v(p.insights?.likes) ?? v(p.likes) };
+}
 const ADDITIVE = ['views', 'total_interactions', 'likes', 'comments', 'shares', 'saves', 'profile_views', 'website_clicks', 'new_followers'];
 const DAILY_SUMMED = ['reach', 'accounts_engaged']; // unique per day, so a period's figure is added up day by day
 
@@ -430,7 +439,13 @@ async function periodTotals(env: Env, from: string, to: string, unsupported: str
     const vals = results.map(r => JSON.parse(r.metrics || '{}')[k]).filter(v => typeof v === 'number');
     t[k] = vals.length ? vals.reduce((a, b) => a + b, 0) : null;
   }
-  const daily = results.map(r => { const m = JSON.parse(r.metrics || '{}'); return { day: r.day, followers: r.followers, reach: unsupported.includes('reach') ? null : m.reach ?? null }; });
+  // one row per stored day; a metric is null when that day has no figure (or the account doesn't support it), never 0 by default
+  const daily = results.map(r => {
+    const m = JSON.parse(r.metrics || '{}');
+    const row: Record<string, any> = { day: r.day, followers: r.followers, synced: !!m._done };
+    for (const k of DAILY_SERIES) row[k] = unsupported.includes(k) || typeof m[k] !== 'number' ? null : m[k];
+    return row;
+  });
   const withF = results.filter(r => r.followers != null);
   const followers = {
     start: withF.length ? withF[0].followers : null, end: withF.length ? withF[withF.length - 1].followers : null,
@@ -491,7 +506,8 @@ export async function report(env: Env, from: string, to: string, planner: any[])
   const byId = new Map(planner.map(p => [p.id, p]));
   const rows = posts.map(p => {
     const plan = p.post_id ? byId.get(p.post_id) : null;
-    return { ...p, format: plan?.format || formatOf(p), pillar: plan?.pillar || null, title: plan?.title || null, interactions: interactions(p), rate: p.insights.reach > 0 ? interactions(p) / p.insights.reach : null };
+    return { ...p, format: plan?.format || formatOf(p), pillar: plan?.pillar || null, title: plan?.title || null, interactions: interactions(p), rate: p.insights.reach > 0 ? interactions(p) / p.insights.reach : null,
+      metrics: postMetrics(p), matched: !!plan };
   });
   const group = (key: 'format' | 'pillar') => {
     const m = new Map<string, any[]>();
@@ -501,6 +517,11 @@ export async function report(env: Env, from: string, to: string, planner: any[])
       reach: sumOrNull(rs.map(r => r.insights.reach)), interactions: rs.reduce((s, r) => s + r.interactions, 0),
       avg_interactions: rs.length ? rs.reduce((s, r) => s + r.interactions, 0) / rs.length : null,
       rate: engagementRate(rs),
+      // per metric: the total over posts that have the figure, and the average per such post (null when no post has it)
+      metrics: Object.fromEntries(PRIMARY.map(k => {
+        const vs = rs.map(r => r.metrics[k]).filter((x: any) => typeof x === 'number') as number[];
+        return [k, { total: vs.length ? vs.reduce((a, b) => a + b, 0) : null, avg: vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null, posts: vs.length }];
+      })),
     })).sort((a, z) => (z.avg_interactions || 0) - (a.avg_interactions || 0));
   };
   const sortBest = (a: any, z: any) => z.interactions - a.interactions;
@@ -513,7 +534,16 @@ export async function report(env: Env, from: string, to: string, planner: any[])
     posts: rows.length, previous_posts: prevPosts.length,
     best_posts: rows.filter(r => r.product_type !== 'REELS' && r.product_type !== 'STORY').sort(sortBest).slice(0, 5),
     best_reels: rows.filter(r => r.product_type === 'REELS').sort(sortBest).slice(0, 5),
-    formats: group('format'), pillars: rows.some(r => r.pillar) ? group('pillar') : [],
+    formats: group('format'),
+    // pillars only for posts reliably matched to a planner post that has one; the rest are counted, never guessed
+    pillars: rows.some(r => r.pillar) ? group('pillar').filter(g => g.name !== 'No pillar') : [],
+    unmatched_posts: rows.filter(r => !r.pillar).length,
+    // every post in the period with its four key figures, so the page can sort by any of them
+    post_list: rows.filter(r => r.product_type !== 'STORY').map(r => ({ id: r.id, title: r.title, caption: r.caption, image: r.image, permalink: r.permalink, timestamp: r.timestamp,
+      format: r.format, pillar: r.pillar, reel: r.product_type === 'REELS', metrics: r.metrics, reach: r.insights.reach ?? null, views: r.insights.views ?? null, interactions: r.interactions })),
+    // a change is only shown when the previous period has at least as many synced days as this one
+    comparable: cur.covered > 0 && prev.covered >= cur.covered,
+    previous_daily: prev.daily,
     audience: await getSetting<any>(env, 'instagram_audience', null),
   };
 }

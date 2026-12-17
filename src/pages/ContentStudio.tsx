@@ -4,13 +4,15 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { COLLECTION_MAP, POST_FORMATS, optionLabel } from '../../shared/collections';
-import { api, ago, fmtDate, int, logoSrc, pct, useApi, useSession } from '../lib';
+import { api, ago, fmtDate, int, logoSrc, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
+import Reporting from './Reporting';
+import StudioOverview from './StudioOverview';
 import { CalNav, Calendar, movedValue, rangeFor, type CalItem } from '../calendar';
 import { useRecords, type Rec } from '../records';
-import { Empty, I, LineChart, Media, PageHead, Seg, Status, Tabs } from '../ui';
+import { Empty, I, Media, PageHead, Seg, Status, Tabs } from '../ui';
 import {
-  DATE_RANGES, STATE_LABEL, STUDIO_TABS, calView, change, duplicateOf, feedTiles, filterPosts, periodBounds, pillarColour, postItems,
+  DATE_RANGES, STATE_LABEL, STUDIO_TABS, calView, duplicateOf, feedTiles, filterPosts, periodBounds, pillarColour, postItems,
   postThumb, postWhen, sortPosts, studioTab, swapDates, thumbUrl, toneOf, type DateRange, type Filters, type SortKey, type StudioTab, type Tile,
 } from '../studio';
 
@@ -64,10 +66,10 @@ export default function ContentStudio() {
   return <div className="studio">
     <PageHead title="Content Studio"><IgChip ig={ig} /></PageHead>
     <Tabs value={tab} onChange={setTab} items={STUDIO_TABS} />
-    {tab === 'overview' && <StudioOverview posts={posts.rows} ig={ig} goto={setTab} />}
+    {tab === 'overview' && <StudioOverview posts={posts.rows} ig={ig} goto={setTab} openPost={id => open('posts', id)} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
     {tab === 'calendar' && (posts.rows ? <Planner rows={posts.rows} setRows={posts.setRows} reload={posts.reload} ig={ig} /> : <p className="small muted">Loading…</p>)}
     {tab === 'ideas' && <IdeasLibrary posts={posts.rows || []} onPlanned={() => posts.reload()} />}
-    {tab === 'reporting' && <Reporting ig={ig} />}
+    {tab === 'reporting' && <Reporting ig={ig} connectCard={<ConnectCard />} insightsCard={<InsightsNeeded />} />}
   </div>;
 }
 
@@ -79,78 +81,6 @@ function IgChip({ ig }: { ig: Ig }) {
     <span className="muted">{s.syncing ? 'Syncing…' : s.last_sync ? `Synced ${ago(s.last_sync)}` : 'Not synced yet'}</span></span>;
 }
 
-// an "unavailable" value that says why, instead of a made-up number
-const NA = ({ why }: { why: string }) => <span className="na" title={why}>Not available</span>;
-
-// ═════════════════════════════════ Overview ═════════════════════════════════
-function StudioOverview({ posts, ig, goto }: { posts: Rec[] | null; ig: Ig; goto: (t: StudioTab) => void }) {
-  const o = useApi<any>('/instagram/overview', [ig.status?.last_sync]);
-  const { open } = useActions();
-  const { me } = useSession();
-  const d = o.data;
-  const connected = !!d?.connected;
-  const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
-  const publishedThisMonth = (posts || []).filter(r => r.status === 'published' && r.published_at && new Date(r.published_at) >= monthStart).length;
-  const upcoming = (posts || []).filter(r => r.status !== 'published' && r.date && new Date(r.date) >= new Date(new Date().setHours(0, 0, 0, 0)))
-    .sort((a, b) => a.date.localeCompare(b.date)).slice(0, 6);
-  const metric = (k: string) => !connected ? null : d.unsupported.includes(k) ? 'na' : d.totals[k];
-  const history = (d?.history || []).filter((h: any) => h.followers != null);
-  const newF = (d?.history || []).filter((h: any) => h.new_followers != null);
-  const why = d?.insights === false ? 'Needs Meta’s insights permission (instagram_manage_insights).' : 'Instagram doesn’t provide this number for this account.';
-  const dash = !connected ? <span className="muted">–</span> : null;
-  const stat = (k: string, f = int) => dash || (metric(k) === 'na' ? <NA why={why} /> : metric(k) == null ? <span className="muted" title="Not synced yet">–</span> : f(metric(k) as number));
-  return <div className="stack" style={{ gap: 18 }}>
-    {d && !connected && <ConnectCard />}
-    {d && connected && d.insights === false && <InsightsNeeded />}
-    <div className="metric-row">
-      <Metric label="Followers" value={connected ? int(d.followers) : dash}
-        sub={connected && d.followers_change != null ? <Delta n={d.followers_change} suffix={` since ${fmtDate(d.followers_since)}`} /> : connected && d.new_followers != null ? `${int(d.new_followers)} new in 30 days` : null} />
-      <Metric label="Accounts reached" hint="Last 30 days, added up day by day" value={stat('reach')} sub={connected && <Change now={d.totals.reach} before={d.previous?.reach} />} />
-      <Metric label="Accounts engaged" hint="Last 30 days, added up day by day" value={stat('accounts_engaged')} sub={connected && <Change now={d.totals.accounts_engaged} before={d.previous?.accounts_engaged} />} />
-      <Metric label="Engagement rate" hint="Interactions ÷ accounts reached, averaged over posts from the last 30 days"
-        value={dash || (d.engagement_rate == null ? <span className="muted" title="No posts with reach in the last 30 days">–</span> : pct(d.engagement_rate))}
-        sub={connected && d.posts_rated ? `${d.posts_rated} post${d.posts_rated === 1 ? '' : 's'}` : null} />
-    </div>
-    <div className="ov-split">
-      <div className="card">
-        <div className="card-head"><h2>Follower growth</h2><span className="tiny muted">{history.length >= 2 ? `Since ${fmtDate(history[0].day)}` : ''}</span></div>
-        {!connected ? <p className="small muted">Appears once Instagram is connected.</p>
-          : history.length >= 2 ? <LineChart label="Followers by day" zero={false} labels={history.map((h: any) => shortDay(h.day))} series={history.map((h: any) => h.followers)} fmt={n => int(Math.round(n))} height={200} />
-          : newF.length >= 2 ? <><p className="tiny muted" style={{ marginTop: 0 }}>New followers each day, from Instagram. The follower total is recorded daily from {fmtDate(d.account?.connected_at || d.followers_since)}, so its line fills in from there.</p>
-            <LineChart label="New followers by day" labels={newF.map((h: any) => shortDay(h.day))} series={newF.map((h: any) => h.new_followers)} fmt={n => int(Math.round(n))} height={180} /></>
-          : <p className="small muted">Instagram doesn’t share past follower totals, so the line starts on the day it was connected and grows with each daily sync.</p>}
-      </div>
-      <div className="card stat-list">
-        <div className="stat"><span>Profile visits <span className="tiny muted">30 days</span></span><b>{stat('profile_views')}</b></div>
-        <div className="stat"><span>Website clicks <span className="tiny muted">30 days</span></span><b>{stat('website_clicks')}</b></div>
-        <div className="stat"><span>Posts published this month</span><b>{publishedThisMonth}</b></div>
-        <p className="tiny muted" style={{ margin: '4px 0 0' }}>Published posts are the ones marked Published in the planner{connected && d.posts_this_month != null ? `; Instagram shows ${d.posts_this_month} this month` : ''}.</p>
-      </div>
-    </div>
-    <div className="card">
-      <div className="card-head"><h2>Upcoming content</h2><button className="btn ghost sm" onClick={() => goto('calendar')}>Open calendar {I.right}</button></div>
-      {!posts ? <p className="small muted">Loading…</p> : !upcoming.length ? <Empty title="Nothing planned yet">Plan posts in the calendar, or turn an idea into a post.</Empty>
-        : <div className="upcoming">{upcoming.map(r => <button key={r.id} className="up-item" onClick={() => open('posts', r.id)}>
-          <Thumb src={postThumb(r)} format={r.format} />
-          <span className="up-text"><b>{r.title || 'Untitled'}</b><span className="tiny muted">{fmtDate(r.date, true)}{r.format ? ' · ' + optionLabel(r.format) : ''}</span></span>
-          <PillarDot name={r.pillar} pillars={me.pillars || []} /><Status v={r.status} />
-        </button>)}</div>}
-    </div>
-  </div>;
-}
-const shortDay = (k: string) => new Date(k + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-
-function Metric({ label, value, sub, hint }: { label: string; value: ReactNode; sub?: ReactNode; hint?: string }) {
-  return <div className="card metric"><div className="label" title={hint}>{label}</div><div className="value">{value}</div>{sub ? <div className="sub">{sub}</div> : <div className="sub">&nbsp;</div>}</div>;
-}
-function Delta({ n, suffix = '' }: { n: number; suffix?: string }) {
-  return <span className={n >= 0 ? 'up' : 'down'}>{n >= 0 ? '+' : '−'}{int(Math.abs(n))}<span className="muted">{suffix}</span></span>;
-}
-function Change({ now, before, label = 'vs previous 30 days' }: { now?: number | null; before?: number | null; label?: string }) {
-  const c = change(now, before);
-  if (c == null) return null;
-  return <span className={c >= 0 ? 'up' : 'down'}>{c >= 0 ? '↑' : '↓'} {Math.abs(c * 100).toFixed(0)}% <span className="muted">{label}</span></span>;
-}
 function ConnectCard() {
   const { me } = useSession();
   return <div className="card connect-card">
@@ -442,120 +372,4 @@ export function PillarEditor({ onClose, onSaved }: { onClose: () => void; onSave
     </div>}
     <div className="row" style={{ marginTop: 18 }}><button className="btn" disabled={!list || busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button><button className="btn ghost" onClick={onClose}>Cancel</button></div>
   </div></div>;
-}
-
-// ═════════════════════════════════ Reporting ═════════════════════════════════
-const PERIODS = [{ key: '7', label: '7 days' }, { key: '30', label: '30 days' }, { key: '90', label: '90 days' }, { key: 'this_month', label: 'This month' }, { key: 'last_month', label: 'Last month' }, { key: 'custom', label: 'Custom' }] as const;
-
-function Reporting({ ig }: { ig: Ig }) {
-  const { toast } = useSession();
-  const [period, setPeriod] = useStored<string>('asani.report.period', '30');
-  const [custom, setCustom] = useState(() => periodBounds('30'));
-  const b = period === 'custom' ? custom : periodBounds(period);
-  const connected = !!ig.status?.connected;
-  const r = useApi<any>(connected ? `/instagram/report?from=${b.from}&to=${b.to}` : null, [b.from, b.to, ig.status?.last_sync]);
-  const d = r.data;
-  const [busy, setBusy] = useState(false);
-  const pdf = async () => {
-    setBusy(true);
-    try { const { reportPdf } = await import('../report-pdf'); await reportPdf(d); }
-    catch (e: any) { toast('Couldn’t make the PDF: ' + e.message); } finally { setBusy(false); }
-  };
-  if (ig.loading) return <p className="small muted">Loading…</p>;
-  if (!connected) return <ConnectCard />;
-  const na = (k: string) => d?.unsupported?.includes(k);
-  const why = d?.insights === false ? 'Needs Meta’s insights permission (instagram_manage_insights).' : 'Instagram doesn’t provide this number for this account.';
-  const cell = (k: string, f: (n: number) => string = int) => na(k) ? <NA why={why} /> : d.totals[k] == null ? <span className="muted">–</span> : f(d.totals[k]);
-  const prevLabel = d ? `vs ${fmtDate(d.previous_from)} – ${fmtDate(d.previous_to)}` : '';
-  return <div className="stack" style={{ gap: 16 }}>
-    <div className="row report-bar">
-      <Seg value={period} onChange={setPeriod} items={PERIODS} />
-      {period === 'custom' && <div className="row nowrap" style={{ gap: 6 }}>
-        <input className="input" type="date" aria-label="From" value={custom.from} max={custom.to} onChange={e => setCustom({ ...custom, from: e.target.value })} />
-        <span className="muted">to</span>
-        <input className="input" type="date" aria-label="To" value={custom.to} min={custom.from} onChange={e => setCustom({ ...custom, to: e.target.value })} /></div>}
-      <span className="spacer" />
-      <button className="btn" disabled={!d || busy} onClick={pdf}>{I.download} {busy ? 'Making PDF…' : 'Generate report'}</button>
-    </div>
-    {ig.status?.insights === false && <InsightsNeeded />}
-    {r.error ? <div className="error">{r.error}</div> : !d ? <p className="small muted">Loading Instagram data…</p> : <>
-      <p className="tiny muted" style={{ margin: '-4px 0 0' }}>{fmtDate(d.from)} – {fmtDate(d.to)}, compared with the {d.days} days before ({fmtDate(d.previous_from)} – {fmtDate(d.previous_to)}).
-        {d.days_covered < d.days && ` Instagram history covers ${d.days_covered} of these ${d.days} days: it starts when Instagram was connected (with up to 30 days filled in) and grows with each sync.`}</p>
-      <div className="card report-stats">
-        <RStat label="Follower growth" value={d.followers.change == null ? <span className="muted" title="Needs two days of follower totals in this period">–</span> : <Delta n={d.followers.change} />}
-          sub={d.followers.end != null ? `${int(d.followers.end)} followers` : ''} />
-        <RStat label="Accounts reached" hint="Added up day by day" value={cell('reach')} now={d.totals.reach} before={d.previous.reach} prev={prevLabel} />
-        <RStat label="Views" value={cell('views')} now={d.totals.views} before={d.previous.views} prev={prevLabel} />
-        <RStat label="Engagement rate" hint="Interactions ÷ accounts reached, averaged over the period’s posts" value={d.engagement_rate == null ? <span className="muted">–</span> : pct(d.engagement_rate)}
-          now={d.engagement_rate} before={d.previous_engagement_rate} prev={prevLabel} />
-        <RStat label="Likes" value={cell('likes')} now={d.totals.likes} before={d.previous.likes} prev={prevLabel} />
-        <RStat label="Comments" value={cell('comments')} now={d.totals.comments} before={d.previous.comments} prev={prevLabel} />
-        <RStat label="Shares" value={cell('shares')} now={d.totals.shares} before={d.previous.shares} prev={prevLabel} />
-        <RStat label="Saves" value={cell('saves')} now={d.totals.saves} before={d.previous.saves} prev={prevLabel} />
-      </div>
-      <div className="grid g2 top">
-        <div className="card"><div className="card-head"><h2>Followers</h2></div>
-          {(d.daily || []).filter((x: any) => x.followers != null).length >= 2
-            ? <LineChart label="Followers by day" zero={false} labels={d.daily.filter((x: any) => x.followers != null).map((x: any) => shortDay(x.day))} series={d.daily.filter((x: any) => x.followers != null).map((x: any) => x.followers)} fmt={n => int(Math.round(n))} height={190} />
-            : <p className="small muted">Follower totals are recorded once a day from when Instagram was connected; the line appears after two days.</p>}</div>
-        <div className="card"><div className="card-head"><h2>Daily reach</h2></div>
-          {na('reach') ? <p className="small muted">{why}</p> : (d.daily || []).filter((x: any) => x.reach != null).length >= 2
-            ? <LineChart label="Accounts reached by day" labels={d.daily.filter((x: any) => x.reach != null).map((x: any) => shortDay(x.day))} series={d.daily.filter((x: any) => x.reach != null).map((x: any) => x.reach)} fmt={n => int(Math.round(n))} height={190} />
-            : <p className="small muted">Not enough days synced in this period yet.</p>}</div>
-      </div>
-      <div className="grid g2 top">
-        <BestList title="Best-performing posts" rows={d.best_posts} empty="No feed posts in this period." />
-        <BestList title="Best-performing Reels" rows={d.best_reels} empty="No Reels in this period." />
-      </div>
-      <div className="grid g2 top">
-        <PerfTable title="By content format" rows={d.formats} label={(n: string) => optionLabel(n)} />
-        <PerfTable title="By content pillar" rows={d.pillars} label={(n: string) => n} empty="Pillars show once Instagram posts are matched to planner posts (by their Instagram link, or one post on the same day)." />
-      </div>
-      <Audience a={d.audience} />
-    </>}
-  </div>;
-}
-
-function RStat({ label, value, now, before, sub, hint, prev }: { label: string; value: ReactNode; now?: number | null; before?: number | null; sub?: ReactNode; hint?: string; prev?: string }) {
-  const c = change(now, before);
-  return <div className="rstat"><div className="label" title={hint}>{label}</div><div className="value">{value}</div>
-    <div className="sub">{c != null ? <span className={c >= 0 ? 'up' : 'down'} title={prev}>{c >= 0 ? '↑' : '↓'} {Math.abs(c * 100).toFixed(0)}%<span className="muted"> vs before</span></span> : sub || <span className="muted">&nbsp;</span>}</div></div>;
-}
-
-function BestList({ title, rows, empty }: { title: string; rows: any[]; empty: string }) {
-  return <div className="card"><div className="card-head"><h2>{title}</h2></div>
-    {!rows.length ? <p className="small muted">{empty}</p> : <div className="best">{rows.map((p: any, n: number) => <a key={p.id} className="best-item" href={p.permalink || undefined} target="_blank" rel="noreferrer">
-      <span className="best-n">{n + 1}</span><Thumb src={p.image} format={p.format} />
-      <span className="best-text"><b className="ellipsis">{p.title || (p.caption || '').split('\n')[0] || 'Instagram post'}</b><span className="tiny muted">{fmtDate(p.timestamp)} · {optionLabel(p.format)}</span></span>
-      <span className="best-num"><b>{int(p.interactions)}</b><span className="tiny muted">interactions</span></span>
-      <span className="best-num"><b>{p.insights.reach != null ? int(p.insights.reach) : '–'}</b><span className="tiny muted">reached</span></span>
-    </a>)}</div>}</div>;
-}
-
-function PerfTable({ title, rows, label, empty = 'No posts in this period.' }: { title: string; rows: any[]; label: (n: string) => string; empty?: string }) {
-  return <div className="card flush"><div className="card-head" style={{ padding: '16px 18px 0' }}><h2>{title}</h2></div>
-    {!rows.length ? <p className="small muted" style={{ padding: '0 18px 16px' }}>{empty}</p> : <div className="table-wrap"><table className="t">
-      <thead><tr><th>{title.replace('By content ', '').replace(/^\w/, c => c.toUpperCase())}</th><th className="r">Posts</th><th className="r">Avg. interactions</th><th className="r">Reached</th><th className="r">Engagement</th></tr></thead>
-      <tbody>{rows.map(r => <tr key={r.name}><td><b>{label(r.name)}</b></td><td className="r num">{r.posts}</td><td className="r num">{r.avg_interactions == null ? '–' : int(Math.round(r.avg_interactions))}</td>
-        <td className="r num">{r.reach == null ? '–' : int(r.reach)}</td><td className="r num">{pct(r.rate)}</td></tr>)}</tbody></table></div>}</div>;
-}
-
-function Audience({ a }: { a: any }) {
-  if (!a?.available) return <div className="card"><div className="card-head"><h2>Audience</h2></div>
-    <p className="small muted">Not available: Instagram shares follower demographics for accounts with at least 100 followers, and they appear here after a sync.</p></div>;
-  const bars = (rows: any[] | null, n = 6, fmt = (s: string) => s) => {
-    if (!rows?.length) return <p className="small muted">Not available.</p>;
-    const total = rows.reduce((s, r) => s + r.value, 0) || 1;
-    return <div className="stack" style={{ gap: 9 }}>{rows.slice(0, n).map(r => <div key={r.label}>
-      <div className="row nowrap" style={{ justifyContent: 'space-between' }}><span className="small">{fmt(r.label)}</span><span className="small num">{pct(r.value / total, 0)}</span></div>
-      <div className="bar-track"><div className="bar-fill" style={{ width: `${(r.value / total) * 100}%` }} /></div></div>)}</div>;
-  };
-  const gender = (s: string) => ({ F: 'Women', M: 'Men', U: 'Not specified' } as any)[s] || s;
-  const country = (s: string) => { try { return new Intl.DisplayNames(['en-GB'], { type: 'region' }).of(s) || s; } catch { return s; } };
-  return <div className="card"><div className="card-head"><h2>Audience</h2><span className="tiny muted">Followers, from Instagram · updated {ago(a.at)}</span></div>
-    <div className="grid g3 top audience">
-      <div><div className="eyebrow">Age</div>{bars(a.age, 7)}</div>
-      <div><div className="eyebrow">Gender</div>{bars(a.gender, 3, gender)}</div>
-      <div><div className="eyebrow">Top countries</div>{bars(a.country, 6, country)}</div>
-    </div></div>;
 }

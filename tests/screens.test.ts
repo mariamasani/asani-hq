@@ -183,7 +183,7 @@ describe('Content Studio', () => {
   };
 
   it('opens on the Overview, with four tabs and no Grid tab', async () => {
-    await visit('/marketing/content', '.metric-row');
+    await visit('/marketing/content', '.primary-grid');
     expect(await page.textContent('h1')).toBe('Content Studio');
     expect(await page.$$eval('.tabs button', b => b.map(x => x.textContent))).toEqual(['Overview', 'Calendar', 'Ideas', 'Reporting']);
     expect(await page.textContent('.tabs button.on')).toBe('Overview');
@@ -368,7 +368,7 @@ describe('Content Studio', () => {
   });
   it('reporting asks for Instagram rather than showing made-up numbers', async () => {
     await visit('/marketing/content?tab=reporting', '.connect-card');
-    expect(await page.$('.report-stats')).toBeNull();
+    expect(await page.$('.primary-grid')).toBeNull();
   });
   it('with Instagram connected: real numbers, unavailable ones labelled, and a branded PDF report', async () => {
     // a synced account, as the sync leaves it (no calls to Instagram from the browser test)
@@ -381,20 +381,64 @@ describe('Content Studio', () => {
     await env.DB.prepare("INSERT INTO integration_status (provider, last_sync) VALUES ('instagram', ?) ON CONFLICT(provider) DO UPDATE SET last_sync = excluded.last_sync, last_error = NULL").bind(new Date().toISOString()).run();
     for (let n = 0; n <= 35; n++) await env.DB.prepare('INSERT OR REPLACE INTO ig_daily (day, followers, metrics, updated_at) VALUES (?,?,?,?)')
       .bind(day(n), 1240 - n * 2, JSON.stringify({ reach: 300 + n, views: 800, likes: 40, comments: 5, shares: 3, saves: 7, accounts_engaged: 30, profile_views: 20, _done: 1 }), new Date().toISOString()).run();
-    await env.DB.prepare('INSERT OR REPLACE INTO ig_media (id, post_id, caption, media_type, product_type, media_url, permalink, timestamp, like_count, comments_count, insights, insights_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .bind('m9', ids['Founder story'], 'Founder story', 'VIDEO', 'REELS', null, 'https://www.instagram.com/reel/x/', new Date(Date.now() - 86400000).toISOString(), 80, 8, JSON.stringify({ reach: 900, total_interactions: 120 }), new Date().toISOString(), new Date().toISOString()).run();
+    const media = [
+      // id, planner post, caption, type, product type, days ago, likes, comments, insights
+      ['m9', ids['Founder story'], 'Founder story', 'VIDEO', 'REELS', 1, 80, 8, { reach: 900, total_interactions: 120, likes: 80, comments: 8, shares: 14, saved: 9 }],
+      ['m10', null, 'Glow routine carousel\nmore', 'CAROUSEL_ALBUM', 'FEED', 3, 60, 4, { reach: 700, likes: 60, comments: 4, shares: 0, saved: 21 }],
+      ['m11', null, 'Body oil close-up', 'IMAGE', 'FEED', 5, 30, 2, { reach: 400, likes: 30, comments: 2, shares: 2, saved: 3 }],
+      ['m12', null, 'Old static, no insights', 'IMAGE', 'FEED', 6, 12, 1, {}],
+    ] as const;
+    for (const [id, post, caption, type, product, ago, likes, comments, ins] of media)
+      await env.DB.prepare('INSERT OR REPLACE INTO ig_media (id, post_id, caption, media_type, product_type, media_url, permalink, timestamp, like_count, comments_count, insights, insights_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(id, post, caption, type, product, null, `https://www.instagram.com/p/${id}/`, new Date(Date.now() - ago * 86400000).toISOString(), likes, comments, JSON.stringify(ins), new Date().toISOString(), new Date().toISOString()).run();
 
-    await visit('/marketing/content', '.metric-row');
+    // Overview: the daily command centre
+    await visit('/marketing/content', '.studio-ov .primary-grid');
     await page.waitForSelector('.conn-chip:has-text("@asanibeauty")');
-    expect(await page.textContent('.metric-row')).toContain('1,240');
-    expect(await page.textContent('.stat-list')).toContain('Not available');
-    expect(await page.locator('.ov-split svg[aria-label="Followers by day"]').count()).toBe(1);
+    expect(await page.$$eval('.studio-ov .pm-label', l => l.map(x => x.textContent))).toEqual(['Followers', 'Shares', 'Saves', 'Posts published']);
+    await page.waitForSelector('.studio-ov [data-metric="shares"] .pm-value:has-text("9")');
+    expect(await page.textContent('.studio-ov [data-metric="followers"]')).toContain('1,240');
+    expect(await page.textContent('.studio-ov [data-metric="shares"] .pm-value')).toBe('90');   // 3 a day for 30 days
+    // posts published comes from the planner's records, not from Instagram
+    const { results: planner } = await env.DB.prepare("SELECT data FROM records WHERE collection = 'posts' AND archived = 0").all<{ data: string }>();
+    const since = new Date(new Date().setHours(0, 0, 0, 0) - 30 * 86400000);
+    const pub = planner.map(r => JSON.parse(r.data)).filter(p => p.status === 'published' && p.published_at && new Date(p.published_at) >= since).length;
+    expect(await page.textContent('.studio-ov [data-metric="published"] .pm-value')).toBe(String(pub));
+    expect(await page.locator('.act-chart .act-col').count()).toBe(7);
+    expect(await page.textContent('.act-col.today')).toContain('Today');
+    expect(await page.textContent('.coming-list')).toContain('Launch teaser');
+    // top three: shares first, and only posts with figures
+    await page.waitForSelector('.top-list li');
+    expect(await page.$$eval('.top-list .top-cap', l => l.map(x => x.textContent))).toEqual(['Founder story', 'Body oil close-up', 'Glow routine carousel']);
+    expect(await page.textContent('.insights')).toBeTruthy();
+    // opening an upcoming post opens its editor
+    await page.click('.coming-list button:has-text("Launch teaser")');
+    await page.waitForSelector('.drawer h2:has-text("Launch teaser")');
+    await page.click('.drawer [aria-label=Close]');
 
-    await visit('/marketing/content?tab=reporting', '.report-stats');
-    expect(await page.textContent('.report-stats')).toContain('Accounts reached');
-    expect(await page.textContent('.best')).toContain('Founder story');
+    // Reporting: shares, saves, comments, likes lead
+    await visit('/marketing/content?tab=reporting', '.reporting .primary-grid');
+    expect(await page.$$eval('.reporting .pm-label', l => l.map(x => x.textContent))).toEqual(['Shares', 'Saves', 'Comments', 'Likes']);
+    expect(await page.textContent('.reporting [data-metric="shares"] .pm-value')).toBe('90');
+    expect(await page.textContent('.gstats')).toContain('Accounts reached');
+    expect(await page.textContent('.gstats')).toContain('Not available');                 // website clicks: unavailable, not 0
+    expect(await page.locator('svg[aria-label^="Followers by day"]').count()).toBe(1);
+    expect(await page.locator('svg[aria-label^="Accounts reached by day"]').count()).toBe(1);
+    expect(await page.locator('svg[aria-label^="Views by day"]').count()).toBe(1);
+    // posts sortable by each key metric; a post without the figure shows a dash, never 0
+    const posts = '.best-card[data-list="Posts"]';
+    expect(await page.$$eval(`${posts} .bp-title`, l => l.map(x => x.textContent))).toEqual(['Body oil close-up', 'Glow routine carousel', 'Old static, no insights']);
+    await page.click(`${posts} .metric-tabs button:has-text("Saves")`);
+    expect(await page.textContent(`${posts} .bp-row.top`)).toContain('Glow routine carousel');
+    expect(await page.textContent(`${posts} .bp-row:has-text("Old static") .bp-m.on`)).toContain('—');
+    expect(await page.textContent('.best-card[data-list="Reels"]')).toContain('Founder story');
+    // formats compared; the pillar only from the matched post
+    expect(await page.textContent('[data-compare="By format"]')).toContain('Reel');
+    expect(await page.textContent('[data-compare="By content pillar"]')).toMatch(/community/i);
+    expect(await page.textContent('[data-compare="By content pillar"]')).toContain('aren’t matched');
     await page.click('.report-bar .seg button:has-text("7 days")');
-    await page.waitForSelector('.report-stats');
+    await page.waitForSelector('.reporting:not(.is-loading) .primary-grid');
+    await page.waitForFunction(() => document.querySelector('.reporting [data-metric="shares"] .pm-value')?.textContent === '21');
     const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.click('button:has-text("Generate report")')]);
     expect(download.suggestedFilename()).toMatch(/^asani-instagram-report-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.pdf$/);
     const bytes = readFileSync((await download.path())!);
