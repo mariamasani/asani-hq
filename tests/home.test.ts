@@ -8,6 +8,8 @@ import { mockShopify, type MockOrder } from './shopify-mock';
 
 const j = (body: any) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
+// "today's" orders: minutes ago, but never before midnight, so the suite gives the same answer just after 00:00
+const today = (h: number) => { const m = new Date(); m.setHours(0, 0, 1, 0); return new Date(Math.max(Date.now() - h * 3600000, Math.min(+m, Date.now()))).toISOString(); };
 
 describe('quote of the day', () => {
   it('is the same all day, changes the next day and cycles through the whole bank', () => {
@@ -48,10 +50,10 @@ describe('Home with Shopify', () => {
     admin = await makeUser(env, 'super_admin');
     viewer = await makeUser(env, 'viewer');
     state.orders = [
-      { id: 'gid://shopify/Order/1', name: '#1', createdAt: ago(0.2), total: 30, lines: line, customer: 'Ada', ship: { lat: 51.50735, lng: -0.12776, country: 'GB' } },
-      { id: 'gid://shopify/Order/2', name: '#2', createdAt: ago(0.1), total: 45, lines: line, ship: { country: 'FR' } },   // country only
-      { id: 'gid://shopify/Order/3', name: '#3', createdAt: ago(0.05), total: 12, lines: line },                              // no address: counted, not placed
-      { id: 'gid://shopify/Order/4', name: '#4', createdAt: ago(0.05), total: 99, lines: line, test: true, ship: { lat: 1, lng: 1 } },   // test orders never show
+      { id: 'gid://shopify/Order/1', name: '#1', createdAt: today(0.2), total: 30, lines: line, customer: 'Ada', ship: { lat: 51.50735, lng: -0.12776, country: 'GB' } },
+      { id: 'gid://shopify/Order/2', name: '#2', createdAt: today(0.1), total: 45, lines: line, ship: { country: 'FR' } },   // country only
+      { id: 'gid://shopify/Order/3', name: '#3', createdAt: today(0.05), total: 12, lines: line },                              // no address: counted, not placed
+      { id: 'gid://shopify/Order/4', name: '#4', createdAt: today(0.05), total: 99, lines: line, test: true, ship: { lat: 1, lng: 1 } },   // test orders never show
       { id: 'gid://shopify/Order/5', name: '#5', createdAt: ago(24 * 4), total: 60, lines: line, ship: { lat: 40.7128, lng: -74.006, country: 'US' } },
       { id: 'gid://shopify/Order/6', name: '#6', createdAt: ago(24 * 10), total: 60, lines: line, ship: { lat: 35.6, lng: 139.7 } },  // older than a week
     ];

@@ -1333,20 +1333,22 @@ describe('Commerce with Shopify connected', () => {
     expect(await page.$('.quick-row')).toBeNull();
     await page.screenshot({ path: `${shots}/home-globe.png`, fullPage: true });
     // and at night: plum dusk, in a second tab with the clock set to 10pm
-    const night = await page.context().newPage();
+    // a separate context for the fixed clocks: Playwright's clock belongs to the context, and must not leak into later tests
+    const clockCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: await page.context().storageState() });
+    const night = await clockCtx.newPage();
     const ten = new Date(); ten.setHours(22, 0, 0, 0);
     await night.clock.setFixedTime(ten);
     await night.goto(base + '/'); await night.waitForSelector('.hero-globe[data-mode=night] .hg-value');
     await night.waitForTimeout(400);
     await night.screenshot({ path: `${shots}/home-globe-night.png` });
     await night.close();
-    const day = await page.context().newPage();
+    const day = await clockCtx.newPage();
     const noon = new Date(); noon.setHours(12, 0, 0, 0);
     await day.clock.setFixedTime(noon);
     await day.goto(base + '/'); await day.waitForSelector('.hero-globe[data-mode=day] .hg-value');
     await day.waitForTimeout(400);
     await day.screenshot({ path: `${shots}/home-globe-day.png` });
-    await day.close();
+    await clockCtx.close();
     expect(errors).toEqual([]);
   });
 
@@ -1405,6 +1407,8 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
   const at = (dayOffset: number, h: number, m = 0) => { const d = new Date(); d.setDate(d.getDate() + dayOffset); d.setHours(h, m, 0, 0); return d.toISOString(); };
   const dk = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
   const soon = new Date(Date.now() + 40 * 60000); soon.setSeconds(0, 0);
+  // the week view runs Monday to Sunday, so the dated items stay inside this week whatever day the suite runs on
+  const wk = (7 - new Date().getDay()) % 7, d1 = Math.min(1, wk), d2 = Math.min(2, wk), d3 = Math.min(3, wk);
   const state: { events: MockEvent[] } = { events: [] };
   let g: ReturnType<typeof mockGoogleCalendar>;
   const post = async (path: string, body: any) => ((await (await call(env, path, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()) as any);
@@ -1418,12 +1422,12 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
         organizer: { email: 'ana@printer.test', displayName: 'Ana Silva' }, hangoutLink: 'https://meet.google.com/abc-defg-hij', location: 'Studio 2, Hackney', description: 'Agenda:<br>1. Foil proofs<br>2. Lead times https://printer.test/specs',
         attendees: [{ email: 'ana@printer.test', displayName: 'Ana Silva', organizer: true, responseStatus: 'accepted' }, { email: 'me@asani.test', self: true, responseStatus: 'needsAction' }, { email: 'sam@studio.test', responseStatus: 'tentative' }],
         attachments: [{ fileUrl: 'https://drive.google.com/file/d/1/view', title: 'Proofs.pdf' }], reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] } },
-      { id: 'mine1', summary: 'Weekly planning', status: 'confirmed', start: { dateTime: at(1, 10) }, end: { dateTime: at(1, 11) }, organizer: { email: 'me@asani.test', self: true } },
-      { id: 'allday1', summary: 'Trade show', status: 'confirmed', start: { date: dk(2) }, end: { date: dk(3) }, organizer: { email: 'me@asani.test', self: true } },
+      { id: 'mine1', summary: 'Weekly planning', status: 'confirmed', start: { dateTime: d1 ? at(1, 10) : at(0, 23, 30) }, end: { dateTime: d1 ? at(1, 11) : at(0, 23, 50) }, organizer: { email: 'me@asani.test', self: true } },
+      { id: 'allday1', summary: 'Trade show', status: 'confirmed', start: { date: dk(d2) }, end: { date: dk(d2 + 1) }, organizer: { email: 'me@asani.test', self: true } },
     ];
     g = mockGoogleCalendar(state);
     rec.project = await post('/records/projects', { name: 'Spring relaunch', status: 'active', start: dk(-10), deadline: dk(40), category: 'launch', description: 'New packaging, new site, launch campaign.',
-      milestones: [{ title: 'Packaging signed off', date: dk(3) }, { title: 'Photography', date: dk(12), done: false }, { title: 'Brief written', date: dk(-5), done: true }] });
+      milestones: [{ title: 'Packaging signed off', date: dk(d3) }, { title: 'Photography', date: dk(12), done: false }, { title: 'Brief written', date: dk(-5), done: true }] });
     rec.unscheduled = await post('/records/tasks', { title: 'Choose ribbon colour', status: 'not started', priority: 'high', category: 'product', project: rec.project.id });
     rec.today = await post('/records/tasks', { title: 'Approve label copy', status: 'in progress', due: at(0, 17), category: 'product', project: rec.project.id, subtasks: [{ text: 'Ingredients list' }, { text: 'Barcode', done: true }] });
     rec.late = await post('/records/tasks', { title: 'Send supplier invoice', status: 'not started', due: at(-2, 12), priority: 'urgent', category: 'admin' });
@@ -1539,8 +1543,8 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     await page.click('.pl-toolbar .seg button:has-text("Month")');
     const ms = rec.project.milestones[0];
     await page.waitForSelector(`.cal .ev[data-id="projects:${rec.project.id}~${ms.id}"]`);
-    await page.locator(`.cal .ev[data-id="projects:${rec.project.id}~${ms.id}"]`).dragTo(page.locator(`.cal .day[data-day="${dk(4)}"]`));
-    await expect.poll(async () => ((await (await call(env, `/records/projects/${rec.project.id}`, { cookie: adminCookie })).json()) as any).milestones[0].date).toBe(dk(4));
+    await page.locator(`.cal .ev[data-id="projects:${rec.project.id}~${ms.id}"]`).dragTo(page.locator(`.cal .day[data-day="${dk(d3 - 1)}"]`));
+    await expect.poll(async () => ((await (await call(env, `/records/projects/${rec.project.id}`, { cookie: adminCookie })).json()) as any).milestones[0].date).toBe(dk(d3 - 1));
     expect(errors).toEqual([]);
   });
 
