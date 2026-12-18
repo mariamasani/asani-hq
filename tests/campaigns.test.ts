@@ -413,7 +413,7 @@ describe('campaign results with Shopify and Meta Ads connected', () => {
       if (u.pathname.endsWith('/act_987/campaigns')) return ok({ data: [{ id: '111', name: 'Spring Glow – prospecting', effective_status: 'ACTIVE', start_time: at(-5) }, { id: '222', name: 'Always-on', effective_status: 'PAUSED', start_time: at(-90) }] });
       if (u.pathname.endsWith('/act_987/insights')) return ok({ data: [{ campaign_id: '111', campaign_name: 'Spring Glow – prospecting', spend: '50', impressions: '12000', clicks: '300',
         actions: [{ action_type: 'omni_purchase', value: '3' }, { action_type: 'purchase', value: '3' }], action_values: [{ action_type: 'omni_purchase', value: '150' }] }] });
-      if (u.pathname.endsWith('/act_987')) return ok({ name: 'Aśani ads', currency: 'GBP' });
+      if (u.pathname.endsWith('/act_987')) return ok({ name: 'Aṣani ads', currency: 'GBP' });
       return ok({});
     }) as any;
     for (const [p, values] of [['shopify', { SHOPIFY_STORE_DOMAIN: 'asani-test.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_test_123456' }], ['meta', { META_AD_ACCOUNT_ID: '987', META_ADS_TOKEN: 'EAAtest' }]] as const)
@@ -439,7 +439,7 @@ describe('campaign results with Shopify and Meta Ads connected', () => {
 
   it('Meta Ads: lists the ad campaigns, and reports the linked ones over the campaign dates', async () => {
     expect((await get('/admin/integrations')).find((i: any) => i.key === 'meta')).toMatchObject({ configured: true, detail: 'act_987' });
-    expect(await (await call(env, '/admin/integrations/meta/test', { method: 'POST', cookie: admin.cookie })).json()).toMatchObject({ message: expect.stringContaining('Aśani ads') });
+    expect(await (await call(env, '/admin/integrations/meta/test', { method: 'POST', cookie: admin.cookie })).json()).toMatchObject({ message: expect.stringContaining('Aṣani ads') });
     const list = await get('/marketing/meta/campaigns');
     expect(list.items.map((i: any) => i.name)).toEqual(['Spring Glow – prospecting', 'Always-on']);
     const camp = await (await call(env, '/records/campaigns', { method: 'POST', cookie: admin.cookie, ...j({ name: 'Paid push', start: day(-5), end: day(5) }) })).json() as any;

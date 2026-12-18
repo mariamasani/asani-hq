@@ -1,4 +1,4 @@
-// Meta Ads, read-only: the ad campaigns in one ad account, and five figures for the ones linked to an Aśani campaign:
+// Meta Ads, read-only: the ad campaigns in one ad account, and five figures for the ones linked to an Aṣani campaign:
 // spend, impressions, clicks, purchases and purchase value. Revenue here is what Meta credits to its ads, by its own
 // attribution settings; it's reported as Meta's figure and never added to Shopify's.
 import { cached, markSync, type Env } from './core';
@@ -27,7 +27,7 @@ export async function accountName(env: Env) {
   return { name: j.name as string, currency: j.currency as string };
 }
 
-// the ad campaigns, newest first, for picking which belong to an Aśani campaign
+// the ad campaigns, newest first, for picking which belong to an Aṣani campaign
 export async function adCampaigns(env: Env, force = false) {
   return cached(env, 'meta:campaigns', 900, async () => {
     const out: { id: string; name: string; status: string; start: string | null; stop: string | null }[] = [];
@@ -59,7 +59,7 @@ export function adFigures(rows: any[]) {
     roas: revenue != null && spend > 0 ? Math.round((revenue / spend) * 100) / 100 : null } };
 }
 
-// the linked ad campaigns' figures, over the Aśani campaign's dates (or their whole life when it has none)
+// the linked ad campaigns' figures, over the Aṣani campaign's dates (or their whole life when it has none)
 export async function adResults(env: Env, ids: string[], from?: string | null, to?: string | null) {
   if (!ids.length) return { campaigns: [], totals: null };
   const today = new Date().toISOString().slice(0, 10);

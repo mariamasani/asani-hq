@@ -332,7 +332,7 @@ function LaunchTab({ w, p, canEdit, reload }: PCtx) {
   const l = w.launch;
   const canPlan = can('products', 'create');
   if (!l) return <div className="pd-narrow pd-launch-empty">
-    <Empty title="No launch planned yet">Pick a launch date and Aśani HQ adds the launch tasks to your Planner, dated backwards from the day: finalise formulation, approve packaging, photography, website listing, gifting and PR, email, SMS and social content.</Empty>
+    <Empty title="No launch planned yet">Pick a launch date and Aṣani HQ adds the launch tasks to your Planner, dated backwards from the day: finalise formulation, approve packaging, photography, website listing, gifting and PR, email, SMS and social content.</Empty>
     {canPlan && <form className="row pd-plan" onSubmit={async e => {
       e.preventDefault(); if (!date) return;
       try { await api('/records/launches', { body: { name: `${p.name} launch`, product: p.id, target: date, status: 'planning' } }); bust('launches'); toast('Launch planned, tasks added to the Planner'); reload(); } catch (x: any) { toast(x.message); }

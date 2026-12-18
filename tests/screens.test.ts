@@ -1946,3 +1946,113 @@ describe('Finance', () => {
     expect(errors).toEqual([]);
   });
 });
+
+describe('On a phone', () => {
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
+  let p: Page, ctx: any, shop: ReturnType<typeof mockShopify>, pid = '';
+  const real = globalThis.fetch;
+  beforeAll(async () => {
+    ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    p = await ctx.newPage();
+    const post = async (path: string, body: any) => ((await (await call(env, path, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()) as any);
+    const dk = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+    pid = (await post('/records/projects', { name: 'Phone launch', status: 'active', start: dk(-5), deadline: dk(30), milestones: [{ title: 'Samples approved', date: dk(4) }] })).id;
+    await post('/records/tasks', { title: 'Send Anne final feedback', status: 'not started', due: new Date(Date.now() + 3600000).toISOString(), project: pid });
+    await post('/records/tasks', { title: 'Buy clothes for the shoot', status: 'not started', due: dk(12) + 'T17:00:00.000Z' });
+    await post('/records/expenses', { name: 'Brand strategy', amount: 100, date: dk(-1), category: 'marketing' });
+    shop = mockShopify({ orders: [], products: [
+      { id: 'gid://shopify/Product/9', title: 'Sundae Best Body Glaze', variants: [{ title: '100ml', sku: 'SBBG100', stock: 0 }] },
+      { id: 'gid://shopify/Product/8', title: 'Sweet Talk Body Glaze', variants: [{ title: '100ml', sku: 'STBG100', stock: 0 }] } ] });
+    await call(env, '/admin/integrations/shopify/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { SHOPIFY_STORE_DOMAIN: 'asani-test.myshopify.com', SHOPIFY_ADMIN_TOKEN: 'shpat_test_123456' } }) });
+    const j = (b: any) => new Response(JSON.stringify(b), { headers: { 'content-type': 'application/json' } });
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init?: any) => {
+      const u = new URL(typeof input === 'string' ? input : input.url ?? input.href);
+      if (u.hostname !== 'a.klaviyo.com') return inner(input, init);
+      if (u.pathname === '/api/metrics/') return j({ data: [{ id: 'M1', attributes: { name: 'Placed Order' } }] });
+      if (u.pathname.endsWith('-reports/')) return j({ data: { attributes: { results: [], date_times: [] } } });
+      return j({ data: [] });
+    }) as any;
+    await call(env, '/admin/integrations/klaviyo/keys', { method: 'PUT', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ values: { KLAVIYO_PRIVATE_KEY: 'pk_test_123456' } }) });
+  });
+  afterAll(async () => {
+    globalThis.fetch = real; shop?.restore(); await ctx?.close();
+    await call(env, '/admin/integrations/shopify/keys', { method: 'DELETE', cookie: adminCookie });
+    await call(env, '/admin/integrations/klaviyo/keys', { method: 'DELETE', cookie: adminCookie });
+    await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
+  });
+  const go = async (path: string, ready: string) => { await p.goto(base + path); await p.waitForSelector(ready); await p.waitForTimeout(400); };
+  // nothing on the page reaches past the screen's right edge
+  const overflow = () => p.evaluate(() => [...document.querySelectorAll('main *')].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > 391 && !e.closest('.scroll-x, .table-wrap, .seg-scroll'); })
+    .slice(0, 5).map(e => e.tagName.toLowerCase() + '.' + String((e as any).className).split(' ').join('.') + ' → ' + Math.round(e.getBoundingClientRect().right)));
+
+  const dk = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+  it('Email & SMS: the date ranges scroll inside their bar, so the cards fill the screen', async () => {
+    await go('/marketing/email', '.pmetric');
+    expect(await overflow()).toEqual([]);
+    expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const card = (await p.locator('.pmetric').first().boundingBox())!;
+    expect(card.width).toBeGreaterThan(150);                                         // two cards a row, across the full width
+    await p.screenshot({ path: `${shots}/phone-email.png` });
+  });
+  it('Inventory: an alert shows the product name in full, with its figures and status underneath', async () => {
+    await go('/commerce/inventory', '.alert-list li');
+    await p.screenshot({ path: `${shots}/phone-inventory.png`, fullPage: true });
+    expect(await overflow()).toEqual([]);
+    const name = (await p.locator('.alert-list li .al-main b').first().boundingBox())!, figs = (await p.locator('.alert-list li .al-figs').first().boundingBox())!;
+    expect((await p.locator('.alert-list li .al-main').first().boundingBox())!.width).toBeGreaterThan(180);   // the name has the row's width
+    expect(name.height).toBeLessThan(50);                                             // a line or two, not a word a line
+    expect(figs.y).toBeGreaterThan(name.y + name.height);                             // the figures sit underneath
+  });
+  it('Calendar: no big calendar; a date picked in the mini calendar opens that day', async () => {
+    await go('/planner/calendar', '.pl-rail .mini-grid');
+    expect(await p.isVisible('.pl-main')).toBe(false);
+    expect(await overflow()).toEqual([]);
+    await p.click(`.mini-day[data-day="${dk(4)}"]`);
+    await p.waitForSelector('.day-sheet');
+    await p.waitForSelector('.day-sheet .ds-chip:has-text("Samples approved")');
+    expect(await p.textContent('.day-sheet .ds-title b')).toBe(new Date(dk(4) + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }));
+    await p.screenshot({ path: `${shots}/phone-day.png` });
+    await p.click('.day-sheet [aria-label="Previous day"]');
+    await p.waitForFunction(t => document.querySelector('.day-sheet .ds-title b')?.textContent === t, new Date(dk(3) + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }));
+    await p.click('.day-sheet .ds-close');
+    expect(await p.$('.day-sheet')).toBeNull();
+    // today: the task due in an hour is listed in time order
+    await p.click(`.mini-day[data-day="${dk(0)}"]`);
+    await p.waitForSelector('.day-sheet .ds-list li:has-text("Send Anne final feedback")');
+    await p.click('.day-sheet .ds-close');
+  });
+  it('Tasks: the day strip steps forward a week at a time, and a day shows just its tasks', async () => {
+    await go('/planner/tasks', '.week-strip');
+    expect(await p.textContent('.ws-range')).toBe('Next 7 days');
+    await p.click('.ws-head [aria-label="Next week"]');
+    await p.waitForSelector(`.ws-day[data-day="${dk(7)}"]`);
+    expect(await p.$(`.ws-day[data-day="${dk(0)}"]`)).toBeNull();
+    await p.click(`.ws-day[data-day="${dk(12)}"]`);
+    await p.waitForSelector('.ws-showing');
+    expect(await p.$$eval('.tk-groups .tk .tk-title, .tk-groups .tk', l => l.length)).toBeGreaterThan(0);
+    expect(await p.textContent('.tk-groups')).toContain('Buy clothes for the shoot');
+    expect(await p.textContent('.tk-groups')).not.toContain('Send Anne final feedback');
+    await p.screenshot({ path: `${shots}/phone-tasks.png` });
+    await p.click('.ws-showing button');
+    expect(await p.textContent('.tk-groups')).toContain('Send Anne final feedback');
+    await p.click('.ws-head button:has-text("Back to today")');
+    expect(await p.textContent('.ws-range')).toBe('Next 7 days');
+    expect(await overflow()).toEqual([]);
+  });
+  it('a project: every card fits the screen', async () => {
+    await go(`/planner/projects/${pid}`, '.pj-hero');
+    expect(await overflow()).toEqual([]);
+    const hero = (await p.locator('.pj-hero').boundingBox())!;
+    for (const b of await p.locator('.pj-body .pl-panel').all()) expect(Math.abs((await b.boundingBox())!.width - hero.width)).toBeLessThan(2);
+    await p.screenshot({ path: `${shots}/phone-project.png`, fullPage: true });
+  });
+  it('Expenses: the brand name is spelt Aṣani', async () => {
+    await go('/finance/expenses', 'h1');
+    const t = await p.textContent('body');
+    expect(t).toContain('Everything Aṣani spends'); expect(t).not.toContain('Aśani');
+    expect(await overflow()).toEqual([]);
+  });
+});

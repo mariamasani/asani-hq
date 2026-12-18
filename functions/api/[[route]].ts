@@ -1203,7 +1203,7 @@ app.put('/campaigns/:id/activity-cost', async c => {
   return c.json({ ok: true, touchpoint: tid, expense: expenseId || next.expense || null });
 });
 
-// the ad campaigns in the connected Meta ad account, to link to an Aśani campaign
+// the ad campaigns in the connected Meta ad account, to link to an Aṣani campaign
 app.get('/marketing/meta/campaigns', async c => {
   if (!may(c, 'marketing')) return forbid(c);
   if (!meta.metaConfigured(c.env)) return c.json({ connected: false, items: [] });

@@ -15,7 +15,7 @@ export default function Finance() {
     <PageHead title={sub.label} />
     {tab === 'overview' && <Overview />}
     {tab === 'expenses' && <CollectionView collection="expenses" defaults={{ date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }}
-      intro="Everything Aśani spends, with its receipt or invoice kept on the expense. Click an expense to edit it or replace its receipt. Link one to a campaign and it counts towards that campaign’s budget." />}
+      intro="Everything Aṣani spends, with its receipt or invoice kept on the expense. Click an expense to edit it or replace its receipt. Link one to a campaign and it counts towards that campaign’s budget." />}
   </>;
 }
 

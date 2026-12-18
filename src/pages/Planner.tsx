@@ -51,10 +51,13 @@ function CalendarHub() {
   const [menu, setMenu] = useState(false);
   const cal = useCalendar(view, anchor);
   const todayCal = useCalendar('day', new Date());
+  // on a phone the big calendar is hidden: picking a date opens that one day in a sheet
+  const [sheet, setSheet] = useState<string | null>(null);
+  const sheetCal = useCalendar('day', sheet ? new Date(sheet + 'T12:00:00') : new Date());
   const tasks = useRecords('tasks');
   const search = useRef<HTMLInputElement>(null);
   const point = useRef({ x: 0, y: 0 });
-  const refresh = () => { cal.reload(); todayCal.reload(); tasks.reload(); };
+  const refresh = () => { cal.reload(); todayCal.reload(); sheetCal.reload(); tasks.reload(); };
   useEffect(refresh, [version]);
   // two-way: changes made in Google Calendar show here within a minute, and straight away when you come back to the tab
   useEffect(() => {
@@ -128,7 +131,7 @@ function CalendarHub() {
 
   return <div className="pl-hub">
     <aside className="pl-rail">
-      <MiniMonth anchor={anchor} onPick={d => { setAnchor(d); if (view === 'agenda') setView('day'); }} marks={useMemo(() => new Set(items.map(i => itemDay(i.start))), [items])} />
+      <MiniMonth anchor={anchor} onPick={d => { setAnchor(d); if (window.matchMedia('(max-width: 700px)').matches) setSheet(dayKey(d)); else if (view === 'agenda') setView('day'); }} marks={useMemo(() => new Set(items.map(i => itemDay(i.start))), [items])} />
       <TodayPanel cal={todayCal.data?.items || null} tasks={tasks.rows} onTick={refresh} onItem={openItem} />
       <section className="pl-card" aria-label="To schedule">
         <header><h3>To schedule</h3><span className="pl-count">{unscheduled.length}</span></header>
@@ -187,12 +190,59 @@ function CalendarHub() {
       </div>
       <p className="pl-foot tiny muted">Drag to move · drag the bottom of a meeting to change its length · double-click an empty time to add · keys: T today, D W M A views, ← → move, / search, N new</p>
     </section>
+    {sheet && <DaySheet day={sheet} items={(sheetCal.data?.items || []).filter(i => itemDay(i.start) === sheet && i.myResponse !== 'declined')} loading={!sheetCal.data}
+      onDay={setSheet} onClose={() => setSheet(null)} onItem={openItem} canEvent={canEvent} canTask={canTask}
+      onNewEvent={() => newEvent(sheet)} onNewTask={() => newTask(sheet)} />}
     {chooser && <><div className="pop-scrim" onClick={() => setChooser(null)} /><div className="pop pl-chooser" style={{ left: Math.min(chooser.x, window.innerWidth - 230), top: Math.min(chooser.y, window.innerHeight - 120) }} role="menu">
       <div className="tiny muted" style={{ padding: '4px 10px 6px' }}>{new Date(chooser.day + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}{chooser.hour != null ? ` · ${String(chooser.hour).padStart(2, '0')}:${String(chooser.minute || 0).padStart(2, '0')}` : ''}</div>
       <button role="menuitem" onClick={() => { newEvent(chooser.day, chooser.hour, chooser.minute); setChooser(null); }}>{I.calendar} New event</button>
       <button role="menuitem" onClick={() => { newTask(chooser.day, chooser.hour, chooser.minute); setChooser(null); }}>{I.check} New task</button>
     </div></>}
   </div>;
+}
+// one day on a phone: a sheet from the bottom with the day's meetings, tasks, posts and milestones in time order
+function DaySheet({ day, items, loading, onDay, onClose, onItem, canEvent, canTask, onNewEvent, onNewTask }: { day: string; items: CalItem[]; loading: boolean; onDay: (d: string) => void; onClose: () => void;
+  onItem: (i: CalItem) => void; canEvent: boolean; canTask: boolean; onNewEvent: () => void; onNewTask: () => void }) {
+  const colour = useColour();
+  const d = new Date(day + 'T12:00:00'), today = dayKey(new Date());
+  const shift = (n: number) => onDay(dayKey(addDays(d, n)));
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [onClose]);
+  const allDay = items.filter(i => i.allDay || i.start.length <= 10);
+  const timed = items.filter(i => !(i.allDay || i.start.length <= 10)).sort((a, b) => a.start.localeCompare(b.start));
+  const kind = (i: CalItem) => i.source === 'google' ? 'Meeting' : i.kind === 'milestone' ? 'Milestone' : i.kind === 'deadline' ? 'Deadline' : sourceLabel(i.collection);
+  const tint = (i: CalItem) => i.source === 'google' ? MEETING : i.colour || colour(i.category);
+  const end = (i: CalItem) => i.end && i.end.length > 10 ? new Date(i.end).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
+  return <>
+    <div className="ds-scrim" onClick={onClose} />
+    <section className="day-sheet" role="dialog" aria-modal="true" aria-label={d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}>
+      <span className="ds-grip" aria-hidden="true" />
+      <header className="ds-head">
+        <button className="icon-btn" onClick={() => shift(-1)} aria-label="Previous day">{I.left}</button>
+        <div className="ds-title"><span className="ds-wd">{day === today ? 'Today' : d.toLocaleDateString('en-GB', { weekday: 'long' })}</span>
+          <b>{d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}</b></div>
+        <button className="icon-btn" onClick={() => shift(1)} aria-label="Next day">{I.right}</button>
+        <button className="icon-btn ds-close" onClick={onClose} aria-label="Close">{I.x}</button>
+      </header>
+      <div className="ds-body">
+        {loading ? <Shimmer rows={3} /> : !items.length ? <div className="ds-empty"><span className="pl-empty-ic">{I.calendar}</span><b>A clear day</b><span className="small muted">Nothing is planned yet.</span></div> : <>
+          {allDay.length > 0 && <div className="ds-allday">{allDay.map(i => <button key={i.collection + i.id} className="ds-chip" style={{ ['--c' as any]: tint(i) }} onClick={() => onItem(i)} data-id={i.collection + ':' + i.id}>
+            {i.kind === 'milestone' && <span className="ms-mark">{I.diamond}</span>}<span className="pl-ell">{i.title}</span></button>)}</div>}
+          <ol className="ds-list">{timed.map(i => <li key={i.collection + i.id} data-id={i.collection + ':' + i.id} className={i.done || i.status === 'completed' ? 'done' : ''}>
+            <span className="ds-time"><b>{itemTime(i)}</b>{end(i) && <span>{end(i)}</span>}</span>
+            <button className="ds-item" style={{ ['--c' as any]: tint(i) }} onClick={() => onItem(i)}>
+              <span className="ds-item-t">{i.title}</span>
+              <span className="ds-item-s">{[kind(i), i.location].filter(Boolean).join(' · ')}</span>
+            </button>
+            {i.meet && <a className="btn sm ds-join" href={i.meet} target="_blank" rel="noreferrer">Join</a>}
+          </li>)}</ol>
+        </>}
+      </div>
+      {(canEvent || canTask) && <footer className="ds-foot">
+        {canTask && <button className="btn ghost sm" onClick={onNewTask}>{I.plus} Task</button>}
+        {canEvent && <button className="btn sm" onClick={onNewEvent}>{I.plus} Event</button>}
+      </footer>}
+    </section>
+  </>;
 }
 const cap = (x: string) => x ? x[0].toUpperCase() + x.slice(1) : x;
 const catColour = (me: any, id?: string) => me.categories.find((c: any) => c.id === id)?.colour || 'var(--powder)';
@@ -216,7 +266,7 @@ export function MiniMonth({ anchor, onPick, marks }: { anchor: Date; onPick: (d:
         <button className="icon-btn sm" aria-label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>{I.right}</button></span></header>
     <div className="mini-grid">
       {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, n) => <span key={n} className="mini-dow">{d}</span>)}
-      {days.map(d => { const k = dayKey(d); return <button key={k} className={'mini-day' + (d.getMonth() !== month.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (k === sel ? ' sel' : '') + (has.has(k) ? ' has' : '')}
+      {days.map(d => { const k = dayKey(d); return <button key={k} data-day={k} className={'mini-day' + (d.getMonth() !== month.getMonth() ? ' other' : '') + (k === today ? ' today' : '') + (k === sel ? ' sel' : '') + (has.has(k) ? ' has' : '')}
         aria-label={d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} onClick={() => onPick(d)}>{d.getDate()}</button>; })}
     </div>
   </section>;
@@ -333,17 +383,32 @@ export function TaskList({ rows, projects, onChanged, showProject = true, empty 
 }
 
 // a week of days to drop tasks onto, right on the Tasks page
-function WeekStrip({ rows, onDrop }: { rows: Rec[]; onDrop: (t: any, day: string) => void }) {
+// seven days at a time, from today; ‹ › step a week back or forward, and tapping a day shows only that day's tasks
+function WeekStrip({ rows, onDrop, picked, onPick }: { rows: Rec[]; onDrop: (t: any, day: string) => void; picked: string | null; onPick: (day: string | null) => void }) {
   const [over, setOver] = useState<string | null>(null);
-  const days = Array.from({ length: 7 }, (_, n) => addDays(new Date(), n));
-  return <div className="week-strip" aria-label="Schedule by dragging">
-    {days.map((d, n) => { const k = dayKey(d); const c = rows.filter(t => t.status !== 'completed' && t.due && (t.due.length <= 10 ? t.due : dayKey(new Date(t.due))) === k).length;
-      return <div key={k} data-day={k} className={'ws-day' + (over === k ? ' drop' : '') + (n === 0 ? ' today' : '')} onDragOver={e => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver(null)}
+  const [page, setPage] = useState(0);
+  const days = Array.from({ length: 7 }, (_, n) => addDays(new Date(), page * 7 + n));
+  const fmt = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return <div className="ws-wrap">
+    <div className="ws-head">
+      <button className="icon-btn sm" onClick={() => setPage(page - 1)} disabled={page <= 0} aria-label="Previous week">{I.left}</button>
+      <span className="ws-range">{page === 0 ? 'Next 7 days' : `${fmt(days[0])} – ${fmt(days[6])}`}</span>
+      <button className="icon-btn sm" onClick={() => setPage(page + 1)} aria-label="Next week">{I.right}</button>
+      {page > 0 && <button className="btn link tiny" onClick={() => setPage(0)}>Back to today</button>}
+    </div>
+    <div className="week-strip" aria-label="Schedule by dragging">
+    {days.map(d => { const k = dayKey(d); const n = Math.round((+new Date(k + 'T12:00:00') - +new Date(dayKey(new Date()) + 'T12:00:00')) / 86400000);
+      const c = rows.filter(t => t.status !== 'completed' && t.due && (t.due.length <= 10 ? t.due : dayKey(new Date(t.due))) === k).length;
+      return <div key={k} data-day={k} role="button" tabIndex={0} aria-pressed={picked === k} title={picked === k ? 'Show every day' : 'Show this day’s tasks'}
+        className={'ws-day' + (over === k ? ' drop' : '') + (n === 0 ? ' today' : '') + (picked === k ? ' on' : '')}
+        onClick={() => onPick(picked === k ? null : k)} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(picked === k ? null : k); } }}
+        onDragOver={e => { e.preventDefault(); setOver(k); }} onDragLeave={() => setOver(null)}
         onDrop={e => { e.preventDefault(); setOver(null); const raw = e.dataTransfer.getData('text/cal'); if (raw) onDrop(JSON.parse(raw), k); }}>
         <span className="ws-name">{n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : d.toLocaleDateString('en-GB', { weekday: 'short' })}</span>
         <span className="ws-date">{d.getDate()}</span>
         <span className="ws-n">{c ? `${c} due` : '–'}</span>
       </div>; })}
+    </div>
   </div>;
 }
 
@@ -359,13 +424,15 @@ function Tasks() {
   const [category, setCategory] = useState('');
   const [project, setProject] = useState('');
   const [q, setQ] = useState('');
+  const [day, setDay] = useState<string | null>(null);
   useEffect(() => { tasks.reload(); projects.reload(); }, [version]);
   const all = tasks.rows || [];
   const rows = all.filter(t => (who === 'all' || !t.assignee || t.assignee === me.user.id)
     && (status === 'all' || (status === 'open' ? t.status !== 'completed' : t.status === status))
     && (!priority || (t.priority || 'normal') === priority) && (!category || t.category === category) && (!project || (project === '-' ? !t.project : t.project === project))
-    && (!q || [t.title, t.description, ...(t.subtasks || []).map((x: any) => x.text)].some(x => x && String(x).toLowerCase().includes(q.toLowerCase()))));
-  const filtered = !!(priority || category || project || q || status !== 'open');
+    && (!q || [t.title, t.description, ...(t.subtasks || []).map((x: any) => x.text)].some(x => x && String(x).toLowerCase().includes(q.toLowerCase())))
+    && (!day || (!!t.due && (t.due.length <= 10 ? t.due : dayKey(new Date(t.due))) === day)));
+  const filtered = !!(priority || category || project || q || day || status !== 'open');
   const schedule = async (t: any, day: string) => {
     const v = movedValue({ ...t, start: t.start || '' } as CalItem, day);
     try { await api(`/records/tasks/${t.id}`, { method: 'PATCH', body: { due: v } }); toast(`Scheduled for ${fmtDate(day)}`); tasks.reload(); } catch (e: any) { toast(e.message); }
@@ -391,16 +458,17 @@ function Tasks() {
           <select className="select input sm" value={priority} onChange={e => setPriority(e.target.value)} aria-label="Priority"><option value="">Any priority</option>{['urgent', 'high', 'normal', 'low'].map(p => <option key={p} value={p}>{optionLabel(p)}</option>)}</select>
           <select className="select input sm" value={category} onChange={e => setCategory(e.target.value)} aria-label="Category"><option value="">Any category</option>{me.categories.map(c => <option key={c.id} value={c.id}>{c.label}</option>)}</select>
           <select className="select input sm" value={project} onChange={e => setProject(e.target.value)} aria-label="Project"><option value="">Any project</option><option value="-">No project</option>{(projects.rows || []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
-          {filtered && <button className="btn link small" onClick={() => { setQ(''); setPriority(''); setCategory(''); setProject(''); setStatus('open'); }}>Clear</button>}
+          {filtered && <button className="btn link small" onClick={() => { setQ(''); setPriority(''); setCategory(''); setProject(''); setDay(null); setStatus('open'); }}>Clear</button>}
           <span className="spacer" />
           <Seg value={layout} onChange={setLayout} items={[{ key: 'list', label: 'List' }, { key: 'board', label: 'Board' }]} />
           {can('planner', 'create') && <button className="btn ghost sm" onClick={() => create('tasks', { status: 'not started', assignee: me.user.id, priority: 'normal' })}>{I.plus} Task</button>}
         </div>
       </div>
-      {layout === 'list' && <WeekStrip rows={all} onDrop={schedule} />}
+      {layout === 'list' && <WeekStrip rows={all} onDrop={schedule} picked={day} onPick={setDay} />}
+      {layout === 'list' && day && <div className="ws-showing small">Showing {new Date(day + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}<button className="btn link small" onClick={() => setDay(null)}>Show every day</button></div>}
       {!tasks.rows ? <Shimmer rows={5} /> : layout === 'list'
         ? <TaskList rows={rows} projects={projects.rows || []} onChanged={tasks.reload}
-          empty={<div className="pl-empty"><span className="pl-empty-ic">{I.check}</span><b>{filtered ? 'No tasks match' : all.length ? 'All clear' : 'No tasks yet'}</b>
+          empty={<div className="pl-empty"><span className="pl-empty-ic">{I.check}</span><b>{day ? 'Nothing due that day' : filtered ? 'No tasks match' : all.length ? 'All clear' : 'No tasks yet'}</b>
             <span className="small muted">{filtered ? 'Try clearing a filter.' : all.length ? 'Everything open is done. Add the next thing above.' : 'Type one above.'}</span></div>} />
         : <Board rows={rows} projects={projects.rows || []} onStatus={setStatusOf} />}
     </div>
