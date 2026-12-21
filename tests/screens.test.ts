@@ -2609,11 +2609,15 @@ describe('Inbox', () => {
   }, 40000);
 
   it('on a phone: the list, then the email on its own screen', async () => {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState(),
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
     await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
     const p = await ctx.newPage();
     try {
       await p.goto(base + '/inbox'); await p.waitForSelector('.ib-row');
+      // an iPhone doesn't zoom in when you tap Reply (or any text box); a computer's page is left alone
+      expect(await p.getAttribute('meta[name="viewport"]', 'content')).toContain('maximum-scale=1');
+      expect(await page.getAttribute('meta[name="viewport"]', 'content')).not.toContain('maximum-scale');
       expect(await p.isVisible('.ib-read')).toBe(false);
       // the tab bar: just the mailboxes, then an arrow for everything else
       const shown = () => p.$$eval('.ib-rail .ib-item', b => b.filter(x => (x as HTMLElement).offsetParent).map(x => (x as HTMLElement).innerText.trim()));
@@ -2631,12 +2635,12 @@ describe('Inbox', () => {
       expect(await p.isVisible('.ib-list')).toBe(false);
       await p.waitForTimeout(300);
       await p.screenshot({ path: `${shots}/inbox-phone.png` });
-      // replying doesn't zoom the page in: the text boxes are 16px
+      // the reply box keeps the usual text size (not blown up to 16px)
       await p.click('.ib-tools .ib-tool:has-text("Reply")');
       await p.waitForSelector('.ib-compose');
       const sizes = await p.$$eval('.ib-compose input, .ib-compose textarea, .ib-compose [contenteditable]', e => e.map(x => parseFloat(getComputedStyle(x).fontSize)));
       expect(sizes.length).toBeGreaterThan(0);
-      expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
+      expect(Math.max(...sizes)).toBeLessThan(16);
       await p.click('.ib-compose button:has-text("Discard")');
       await p.click('.ib-back');
       await p.waitForSelector('.ib-list');

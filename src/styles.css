@@ -2831,10 +2831,6 @@ table.t th { color: var(--ink-3); }
 .ib-msgs-more span { position: relative; z-index: 1; margin-left: 6px; min-width: 30px; height: 30px; padding: 0 8px; border-radius: 99px; background: var(--neutral-50); border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .ib-msgs-more:hover span { background: var(--blush-50); }
 .ib-whole { margin: 6px 0 2px; font-size: 12.5px; font-weight: 600; color: var(--accent-pink); }
-/* phones: text boxes at 16px so iPhone doesn't zoom in when you tap to reply */
-@media (max-width: 900px) {
-  :is(.ib, .ib-compose, .drawer, .page-head) :is(input, textarea, select, [contenteditable]) { font-size: 16px !important; }
-}
 
 /* the arrow that opens the other filters is for phones only */
 .ib-rail-more { display: none; }

@@ -1,5 +1,14 @@
 import { Fragment, StrictMode, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+
+// iPhone and iPad zoom in when you tap a text box whose text is under 16px (Reply, search…). Telling them the page
+// is already at its largest stops that, and text keeps its usual size; iOS still lets you pinch to zoom.
+function noTapZoom(ua = navigator.userAgent, touch = navigator.maxTouchPoints) {
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touch > 1);
+  const meta = document.querySelector('meta[name="viewport"]');
+  if (ios && meta && !/maximum-scale/.test(meta.getAttribute('content') || '')) meta.setAttribute('content', meta.getAttribute('content') + ', maximum-scale=1');
+}
+noTapZoom();
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import '@fontsource/montserrat/400.css';
 import '@fontsource/montserrat/500.css';
