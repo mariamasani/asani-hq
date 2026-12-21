@@ -1,6 +1,6 @@
 // A product's own page (overview, development, packaging, documents, launch) and a supplier's page.
 // Everything stays a record of its own: compliance documents, launch plans, Planner tasks, scenarios and suppliers are linked, not copied.
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { optionLabel } from '../../shared/collections';
 import { COMPLIANCE_OTHER, COMPLIANCE_STATUS, DEV_PIPELINE, LOG_KINDS, PRODUCT_STATUS, REVIEW_CRITERIA, VERDICTS, costing, logKind, logVersions, scenarioInputs, sortLog, stageAfterEntry, statusForStage, type LogEntry, type LogFile, type DocFolder } from '../../shared/products';
@@ -8,6 +8,7 @@ import { api, fmtDate, money, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { FieldInput, bust, useRecords, type Rec } from '../records';
 import { Empty, I, MoreMenu, Tabs } from '../ui';
+import { RichArea, RichText } from '../rich';
 import { Bar, FormModal, ProductImage, STATUS_TONE, SUPPLIER_GROUPS, daysUntil, field, pctOf, productPath, today } from './Products';
 
 // ─────────────── a product's own page ───────────────
@@ -93,7 +94,9 @@ function Editable({ title, keys, p, canEdit, patch, children, empty, collection 
     <div className="pd-block-head"><h2>{title}</h2>{canEdit && !form && <button className="btn link sm" onClick={() => setForm(Object.fromEntries(keys.map(k => [k, p[k] ?? null])))}>{empty ? 'Add' : 'Edit'}</button>}</div>
     {form ? <div className="pd-edit">
       <div className="form-grid">{keys.map(k => { const f = field(collection, k);
-        return <label key={k} className={'field' + (f.type === 'longtext' || f.type === 'relations' || keys.length === 1 ? ' wide' : '')}>{f.label}
+        if (f.type === 'longtext') return <div key={k} className="field wide">{f.label}
+          <RichArea value={form[k] || ''} onChange={v => setForm(s => ({ ...s!, [k]: v || null }))} label={f.label} />{f.help && <span className="help">{f.help}</span>}</div>;
+        return <label key={k} className={'field' + (f.type === 'relations' || keys.length === 1 ? ' wide' : '')}>{f.label}
           <FieldInput f={f} value={form[k]} onChange={v => setForm(s => ({ ...s!, [k]: v }))} />{f.help && <span className="help">{f.help}</span>}</label>; })}</div>
       <div className="row" style={{ marginTop: 12 }}><button className="btn sm" onClick={save}>Save</button><button className="btn ghost sm" onClick={() => setForm(null)}>Cancel</button></div>
     </div> : children}
@@ -112,7 +115,7 @@ function OverviewTab({ w, p, canEdit, patch, go }: PCtx) {
   return <div className="pd-split">
     <div className="pd-main">
       <Editable title="About" keys={['description']} p={p} canEdit={canEdit} patch={patch} empty={!p.description}>
-        {p.description ? <p className="pd-prose">{p.description}</p> : <p className="muted small">A line or two on what it is and who it’s for.</p>}
+        {p.description ? <RichText className="pd-prose" text={p.description} /> : <p className="muted small">A line or two on what it is and who it’s for.</p>}
       </Editable>
       <Editable title="Details" keys={['category', 'size', 'sku']} p={p} canEdit={canEdit} patch={patch}>
         <Facts rows={[['Category', p.category], ['Size / volume', p.size], ['SKU', p.sku]]} />
@@ -127,7 +130,7 @@ function OverviewTab({ w, p, canEdit, patch, go }: PCtx) {
       <details className="pd-more">
         <summary>More details</summary>
         <Editable title="Links and stock" keys={['manufacturer', 'launch_date', 'reorder_point', 'shopify', 'docs']} p={p} canEdit={canEdit} patch={patch}>
-          <Facts rows={[['Manufacturer', maker ? <Link to={`/products/manufacturers/${maker.id}`}>{maker.name}</Link> : null], ['Launch date', p.launch_date ? fmtDate(p.launch_date) : null],
+          <Facts rows={[['Formulator', maker ? <Link to={`/products/manufacturers/${maker.id}`}>{maker.name}</Link> : null], ['Launch date', p.launch_date ? fmtDate(p.launch_date) : null],
             ['Reorder at', p.reorder_point != null ? `${p.reorder_point} units` : null], ['Shopify', p.shopify ? <ExtLink href={p.shopify}>Product listing</ExtLink> : null],
             ['Drive folder', p.docs ? <ExtLink href={p.docs}>Open folder</ExtLink> : null]]} />
         </Editable>
@@ -146,8 +149,8 @@ function OverviewTab({ w, p, canEdit, patch, go }: PCtx) {
   </div>;
 }
 
-// ── Development: the stage, and a timeline of manufacturer conversations and samples (requested → received → reviewed) ──
-const KIND_LABEL: Record<string, string> = { conversation: 'Manufacturer conversation', 'sample requested': 'Sample requested', 'sample received': 'Sample received', 'sample review': 'Sample review' };
+// ── Development: the stage, and a timeline of formulator conversations and samples (requested → received → reviewed) ──
+const KIND_LABEL: Record<string, string> = { conversation: 'Formulator conversation', 'sample requested': 'Sample requested', 'sample received': 'Sample received', 'sample review': 'Sample review' };
 const KIND_SHORT: Record<string, string> = { conversation: 'Conversation', 'sample requested': 'Requested', 'sample received': 'Received', 'sample review': 'Review' };
 const VERDICT_TONE: Record<string, string> = { approved: 'good', 'approved with changes': 'warn', 'needs another round': 'warn', rejected: 'bad' };
 const newId = () => Math.random().toString(36).slice(2, 10);
@@ -204,13 +207,13 @@ function DevelopmentTab({ w, p, canEdit, patch }: PCtx) {
       </section>
     </div>
     <aside className="pd-side">
-      <Editable title="Manufacturer" keys={['manufacturer']} p={p} canEdit={canEdit} patch={patch} empty={!maker}>
+      <Editable title="Formulator" keys={['manufacturer']} p={p} canEdit={canEdit} patch={patch} empty={!maker}>
         {maker ? <div className="pd-maker"><Link to={`/products/manufacturers/${maker.id}`} className="strong">{maker.name}</Link>
           <span className="small soft">{[maker.contact, maker.lead && `Lead time ${maker.lead}`, maker.moq && `MOQ ${maker.moq}`].filter(Boolean).join(' · ')}</span></div>
-          : <p className="muted small">No manufacturer yet.</p>}
+          : <p className="muted small">No formulator yet.</p>}
       </Editable>
       <Editable title="Formulation notes" keys={['formulation']} p={p} canEdit={canEdit} patch={patch} empty={!p.formulation}>
-        {p.formulation ? <p className="pd-prose small">{p.formulation}</p> : <p className="muted small">Ingredients, shades, texture, what’s changed between versions.</p>}
+        {p.formulation ? <RichText className="pd-prose small" text={p.formulation} /> : <p className="muted small">Ingredients, shades, texture, what’s changed between versions.</p>}
       </Editable>
     </aside>
   </div>;
@@ -228,34 +231,44 @@ function TimelineEntry({ e, log, makers, canEdit, onEdit, onDelete }: { e: LogEn
   const sample = e.kind === 'sample review' && e.sample ? log.find(x => x.id === e.sample) : null;
   const request = e.kind === 'sample received' ? sortLog(log, true).find(x => x.kind === 'sample requested' && x.date <= e.date && (!e.version || x.version === e.version)) : null;
   const reviews = e.kind === 'sample received' ? log.filter(x => x.kind === 'sample review' && x.sample === e.id) : [];
+  const crits = REVIEW_CRITERIA.filter(k => e.criteria?.[k]);
+  const short = (t: string) => t.replace(/[*_]/g, '').replace(/\s+/g, ' ').trim();
+  // the line under the title: version, formulator, and what this entry belongs to
+  const sub: ReactNode[] = [];
+  if (e.version) sub.push(<span key="v" className="dl-ver">{e.version}</span>);
+  if (maker) sub.push(<Link key="m" className="dl-maker" to={`/products/manufacturers/${maker.id}`}>{maker.name}</Link>);
+  if (sample) sub.push(<span key="s">Sample received {fmtDate(sample.date)}{sample.reference ? ` · ${sample.reference}` : ''}</span>);
+  if (e.reference) sub.push(<span key="r">Ref. {e.reference}</span>);
   return <li className={'dl-entry k-' + e.kind.replace(/ /g, '-')} data-kind={e.kind}>
     <span className="dl-when"><b>{new Date(e.date + 'T12:00:00').getDate()}</b>{new Date(e.date + 'T12:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' })}</span>
     <span className="dl-node" aria-hidden="true" />
-    <div className="dl-card">
-      <div className="dl-top">
-        <span className="dl-kind">{KIND_LABEL[e.kind]}</span>
-        {e.version && <span className="dl-ver">{e.version}</span>}
-        {maker && <Link className="dl-maker" to={`/products/manufacturers/${maker.id}`}>{maker.name}</Link>}
-        {e.verdict && <span className={'dl-verdict ' + (VERDICT_TONE[e.verdict] || '')}>{optionLabel(e.verdict)}</span>}
-        <span className="spacer" />
+    <article className="dl-card">
+      <header className="dl-head">
+        <div className="dl-head-main">
+          <span className="dl-kind">{KIND_LABEL[e.kind]}</span>
+          {sub.length > 0 && <div className="dl-sub">{sub.map((x, i) => <Fragment key={i}>{i > 0 && <span className="dl-sep" aria-hidden="true">·</span>}{x}</Fragment>)}</div>}
+        </div>
+        {e.verdict && <span className={'dl-verdict ' + (VERDICT_TONE[e.verdict] || '')}><i />{optionLabel(e.verdict)}</span>}
         {canEdit && <MoreMenu label="Entry options" items={[{ label: 'Edit', onClick: onEdit }, { label: 'Delete', danger: true, onClick: onDelete }]} />}
-      </div>
-      {e.kind === 'sample requested' && e.text && <p className="dl-text"><span className="dl-lab">Requested</span>{e.text}</p>}
-      {e.kind !== 'sample requested' && e.text && <p className="dl-text">{e.text}</p>}
-      {e.quote && <p className="dl-meta"><span className="dl-lab">Quote / terms</span>{e.quote}</p>}
-      {e.expected && <p className="dl-meta"><span className="dl-lab">Expected</span>{fmtDate(e.expected)}</p>}
-      {e.reference && <p className="dl-meta"><span className="dl-lab">Reference</span>{e.reference}</p>}
-      {request && <p className="dl-meta soft">Requested {fmtDate(request.date)}{request.text ? `: ${request.text.length > 80 ? request.text.slice(0, 80) + '…' : request.text}` : ''}</p>}
-      {sample && <p className="dl-meta soft">Sample received {fmtDate(sample.date)}{sample.reference ? ` · ${sample.reference}` : ''}</p>}
-      {e.criteria && <dl className="dl-criteria">{REVIEW_CRITERIA.filter(k => e.criteria?.[k]).map(k => <div key={k}>
-        <dt>{optionLabel(k)}</dt><dd>{e.criteria![k]!.rating ? <Dots value={e.criteria![k]!.rating} label={optionLabel(k)} /> : null}{e.criteria![k]!.note && <span>{e.criteria![k]!.note}</span>}</dd></div>)}</dl>}
-      {e.changes && <p className="dl-text dl-changes"><span className="dl-lab">Changes requested</span>{e.changes}</p>}
+      </header>
+      {e.kind === 'sample requested' && e.text && <div className="dl-sec"><span className="dl-lab">Requested</span><RichText className="dl-text" text={e.text} /></div>}
+      {e.kind !== 'sample requested' && e.kind !== 'sample review' && e.text && <RichText className="dl-text" text={e.text} />}
+      {(e.quote || e.expected) && <dl className="dl-facts">
+        {e.quote && <div><dt>Quote / terms</dt><dd>{e.quote}</dd></div>}
+        {e.expected && <div><dt>Expected</dt><dd>{fmtDate(e.expected)}</dd></div>}</dl>}
+      {request && <p className="dl-meta">Requested {fmtDate(request.date)}{request.text ? `: ${short(request.text).length > 80 ? short(request.text).slice(0, 80) + '…' : short(request.text)}` : ''}</p>}
+      {crits.length > 0 && <dl className="dl-criteria">{crits.map(k => { const c = e.criteria![k]!;
+        return <div key={k} className="dl-crit-row" data-criterion={k}><dt>{optionLabel(k)}</dt>
+          <dd className="dl-crit-score">{c.rating ? <Dots value={c.rating} label={optionLabel(k)} /> : <span className="dl-none">–</span>}</dd>
+          <dd className="dl-crit-note">{c.note || ''}</dd></div>; })}</dl>}
+      {e.kind === 'sample review' && e.text && <RichText className="dl-text dl-overall" text={e.text} />}
       {e.files && e.files.length > 0 && <div className="dl-files">{e.files.map(f => /^image\//.test(f.mime || '') || /\.(jpe?g|png|webp|gif|heic)$/i.test(f.name)
         ? <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="dl-thumb" title={f.name}><img src={f.url} alt={f.name} loading="lazy" /></a>
         : <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="dl-file">{I.clip}<span>{f.name}</span></a>)}</div>}
       {e.link && <ExtLink href={e.link}>Open link</ExtLink>}
-      {reviews.length > 0 && <p className="dl-meta soft">Reviewed: {reviews.map(r => optionLabel(r.verdict || 'notes')).join(', ')}</p>}
-    </div>
+      {reviews.length > 0 && <p className="dl-meta">Reviewed: {reviews.map(r => optionLabel(r.verdict || 'notes')).join(', ')}</p>}
+      {e.changes && <section className="dl-changes"><span className="dl-lab">Changes requested</span><RichText text={e.changes} /></section>}
+    </article>
   </li>;
 }
 
@@ -276,25 +289,25 @@ function LogForm({ entry, log, makers, versions, onSave, onCancel }: { entry: Lo
       set({ files: [...(e.files || []), ...added] });
     } catch (x: any) { toast(x.message); } finally { setBusy(false); }
   };
-  const makerField = <label className="field">Manufacturer<select className="select input" value={e.maker || ''} onChange={x => set({ maker: x.target.value || null })}>
+  const makerField = <label className="field">Formulator<select className="select input" value={e.maker || ''} onChange={x => set({ maker: x.target.value || null })}>
     <option value="">None</option>{makers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>;
   const versionField = <label className="field">Version<input className="input" list="dl-versions" value={e.version || ''} onChange={x => set({ version: x.target.value })} placeholder="e.g. V2, Shade 3" />
     <datalist id="dl-versions">{versions.map(v => <option key={v} value={v} />)}</datalist></label>;
   const dateField = (label = 'Date') => <label className="field">{label}<input className="input" type="date" value={e.date} onChange={x => set({ date: x.target.value })} /></label>;
   return <form className={'pd-logform dl-form k-' + e.kind.replace(/ /g, '-')} data-kind={e.kind} onSubmit={ev => { ev.preventDefault(); if (ok) onSave({ ...e, text: e.text.trim() }); }}>
     <div className="dl-form-head"><span className="dl-kind">{KIND_LABEL[e.kind]}</span>{!entry.id && <span className="small soft">{{
-      conversation: 'A discussion, quote, negotiation or update.', 'sample requested': 'What you’ve asked the manufacturer to send.',
+      conversation: 'A discussion, quote, negotiation or update.', 'sample requested': 'What you’ve asked the formulator to send.',
       'sample received': 'A sample that has arrived.', 'sample review': 'The team’s assessment of a sample.' }[e.kind]}</span>}</div>
     <div className="form-grid">
       {e.kind === 'conversation' && <>
         {makerField}{dateField()}
-        <label className="field wide">What was discussed<textarea className="input" autoFocus value={e.text} onChange={x => set({ text: x.target.value })} placeholder="Pricing, timelines, formulation changes, next steps…" /></label>
+        <div className="field wide">What was discussed<RichArea value={e.text} onChange={v => set({ text: v })} label="What was discussed" autoFocus placeholder="Pricing, timelines, formulation changes, next steps…" /></div>
         <label className="field">Quote or terms <span className="soft">(optional)</span><input className="input" value={e.quote || ''} onChange={x => set({ quote: x.target.value })} placeholder="£2.10/unit at 1,000 MOQ" /></label>
         <label className="field">Link <span className="soft">(optional)</span><input className="input" value={e.link || ''} onChange={x => set({ link: x.target.value })} placeholder="Email or quote in Drive" /></label>
       </>}
       {e.kind === 'sample requested' && <>
         {makerField}{versionField}
-        <label className="field wide">What’s requested<textarea className="input" autoFocus value={e.text} onChange={x => set({ text: x.target.value })} placeholder="3 shades of the tinted balm, 50ml each, with the softer fragrance" /></label>
+        <div className="field wide">What’s requested<RichArea value={e.text} onChange={v => set({ text: v })} label="What’s requested" autoFocus placeholder="3 shades of the tinted balm, 50ml each, with the softer fragrance" /></div>
         {dateField('Requested on')}
         <label className="field">Expected by <span className="soft">(optional)</span><input className="input" type="date" value={e.expected || ''} onChange={x => set({ expected: x.target.value || null })} /></label>
       </>}
@@ -302,7 +315,7 @@ function LogForm({ entry, log, makers, versions, onSave, onCancel }: { entry: Lo
         {dateField('Arrived')}{versionField}
         {makerField}
         <label className="field">Reference <span className="soft">(optional)</span><input className="input" value={e.reference || ''} onChange={x => set({ reference: x.target.value })} placeholder="Batch or sample number" /></label>
-        <label className="field wide">Notes <span className="soft">(optional)</span><textarea className="input" value={e.text} onChange={x => set({ text: x.target.value })} placeholder="What arrived, condition, anything missing" /></label>
+        <div className="field wide">Notes <span className="soft">(optional)</span><RichArea value={e.text} onChange={v => set({ text: v })} label="Notes" placeholder="What arrived, condition, anything missing" /></div>
         <div className="field wide"><span>Photos and files</span>
           <div className="dl-files">{(e.files || []).map(f => <span key={f.id} className="dl-file">{I.clip}<span>{f.name}</span>
             <button type="button" className="icon-btn sm" aria-label={`Remove ${f.name}`} onClick={() => set({ files: (e.files || []).filter(x => x.id !== f.id) })}>{I.x}</button></span>)}
@@ -318,8 +331,8 @@ function LogForm({ entry, log, makers, versions, onSave, onCancel }: { entry: Lo
             <input className="input sm" value={c.note || ''} onChange={x => put({ note: x.target.value })} placeholder="Notes" aria-label={`${optionLabel(k)} notes`} /></div>; })}</div></div>
         <div className="field wide"><span>Verdict</span><div className="seg dl-verdicts" role="radiogroup" aria-label="Verdict">{VERDICTS.map(v =>
           <button key={v} type="button" role="radio" aria-checked={e.verdict === v} className={e.verdict === v ? 'on' : ''} onClick={() => set({ verdict: e.verdict === v ? null : v })}>{optionLabel(v)}</button>)}</div></div>
-        <label className="field wide">Changes requested <span className="soft">(optional)</span><textarea className="input" value={e.changes || ''} onChange={x => set({ changes: x.target.value })} placeholder="Less wax, a touch more pigment, softer scent" /></label>
-        <label className="field wide">Overall notes <span className="soft">(optional)</span><textarea className="input" value={e.text} onChange={x => set({ text: x.target.value })} /></label>
+        <div className="field wide">Changes requested <span className="soft">(optional)</span><RichArea value={e.changes || ''} onChange={v => set({ changes: v })} label="Changes requested" placeholder="Less wax, a touch more pigment, softer scent" /></div>
+        <div className="field wide">Overall notes <span className="soft">(optional)</span><RichArea value={e.text} onChange={v => set({ text: v })} label="Overall notes" /></div>
       </>}
     </div>
     <div className="row" style={{ marginTop: 10 }}><button className="btn sm" disabled={!ok || busy}>{entry.id ? 'Save' : 'Add to timeline'}</button><button type="button" className="btn ghost sm" onClick={onCancel}>Cancel</button></div>
@@ -332,7 +345,7 @@ function PackagingTab({ w, p, canEdit, patch }: PCtx) {
   return <div className="pd-split">
     <div className="pd-main">
       <Editable title="Specification" keys={['packaging', 'pack_materials', 'pack_dimensions']} p={p} canEdit={canEdit} patch={patch} empty={!p.packaging && !p.pack_materials && !p.pack_dimensions}>
-        {p.packaging && <p className="pd-prose">{p.packaging}</p>}
+        {p.packaging && <RichText className="pd-prose" text={p.packaging} />}
         <Facts rows={[['Materials', p.pack_materials], ['Dimensions', p.pack_dimensions]]} />
       </Editable>
       <Editable title="Files" keys={['pack_drive']} p={p} canEdit={canEdit} patch={patch} empty={!p.pack_drive}>
@@ -527,7 +540,7 @@ export function SupplierPage() {
         <section className="pd-block"><div className="pd-block-head"><h2>Terms</h2></div>
           <Facts rows={[['MOQ', s.moq], ['Lead time', s.lead], ['Payment terms', s.terms]]} /></section>
         <section className="pd-block"><div className="pd-block-head"><h2>Communication notes</h2></div>
-          {s.notes ? <p className="pd-prose">{s.notes}</p> : <p className="muted small">Nothing noted yet. Conversations about a specific product can also go in that product’s development log.</p>}</section>
+          {s.notes ? <RichText className="pd-prose" text={s.notes} /> : <p className="muted small">Nothing noted yet. Conversations about a specific product can also go in that product’s development log.</p>}</section>
       </div>
       <aside className="pd-side">
         <section className="pd-block"><div className="pd-block-head"><h2>Quotes and documents</h2></div>

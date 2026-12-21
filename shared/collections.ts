@@ -311,7 +311,7 @@ export const COLLECTIONS: Collection[] = [
       { key: 'rrp', label: 'Retail price (inc VAT)', type: 'money' },
       { key: 'wholesale', label: 'Wholesale price (ex VAT)', type: 'money' },
       { key: 'unit_cost', label: 'Landed unit cost', type: 'money', help: 'Used for profitability in Finance.' },
-      { key: 'manufacturer', label: 'Manufacturer', type: 'relation', relation: 'manufacturers' },
+      { key: 'manufacturer', label: 'Formulator', type: 'relation', relation: 'manufacturers' },
       { key: 'launch_date', label: 'Launch date', type: 'date' },
       { key: 'reorder_point', label: 'Reorder when stock falls to', type: 'number' },
       { key: 'shopify', label: 'Shopify link', type: 'url' },

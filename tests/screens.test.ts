@@ -1752,21 +1752,37 @@ describe('Products', () => {
     await page.click('.tabs button:has-text("Development")');
     await page.waitForSelector('.pd-steps');
     expect(await page.textContent('.pd-steps li.on')).toBe('Reviewing samples');
-    expect(await page.$$eval('.dl-add button', b => b.map(x => x.textContent))).toEqual(['Manufacturer conversation', 'Sample requested', 'Sample received', 'Sample review']);
+    expect(await page.$$eval('.dl-add button', b => b.map(x => x.textContent))).toEqual(['Formulator conversation', 'Sample requested', 'Sample received', 'Sample review']);
     const labels = () => page.$$eval('.dl-form .form-grid > .field', f => f.map(x => (x.firstChild?.textContent || '').trim()));
     // a manufacturer conversation
-    await page.click('.dl-add button:has-text("Manufacturer conversation")');
-    expect(await labels()).toEqual(['Manufacturer', 'Date', 'What was discussed', 'Quote or terms', 'Link']);
-    await page.selectOption('.dl-form label.field:has-text("Manufacturer") select', { label: 'Lumi Labs' });
+    await page.click('.dl-add button:has-text("Formulator conversation")');
+    expect(await labels()).toEqual(['Formulator', 'Date', 'What was discussed', 'Quote or terms', 'Link']);
+    await page.selectOption('.dl-form label.field:has-text("Formulator") select', { label: 'Lumi Labs' });
     await page.fill('.dl-form label.field:has-text("Date") input', '2026-01-12');
-    await page.fill('.dl-form textarea', 'Agreed a tinted version; they’ll send shades');
+    // formatted notes: the toolbar makes a word bold and the lines a bulleted list
+    await page.fill('.dl-form textarea', 'Agreed a tinted version');
+    await page.$eval('.dl-form textarea', (t: any) => t.setSelectionRange(9, 15));   // "tinted"
+    await page.click('.dl-form .rich-tool[aria-label="Bold"]');
+    expect(await page.inputValue('.dl-form textarea')).toBe('Agreed a **tinted** version');
+    await page.focus('.dl-form textarea'); await page.keyboard.press('End');
+    await page.keyboard.press('Enter'); await page.keyboard.type('Three shades');
+    await page.keyboard.press('Shift+Enter'); await page.keyboard.type('Samples by Feb');
+    await page.$eval('.dl-form textarea', (t: any) => t.setSelectionRange(t.value.indexOf('Three'), t.value.length));   // the last two lines
+    await page.click('.dl-form .rich-tool[aria-label="Bulleted list"]');
+    expect(await page.inputValue('.dl-form textarea')).toBe('Agreed a **tinted** version\n- Three shades\n- Samples by Feb');
+    await page.keyboard.press('End'); await page.keyboard.press('Enter');
+    expect(await page.inputValue('.dl-form textarea')).toMatch(/\n- $/);                 // Enter carries the list on
+    await page.keyboard.press('Enter');
+    expect(await page.inputValue('.dl-form textarea')).toBe('Agreed a **tinted** version\n- Three shades\n- Samples by Feb\n');   // and twice ends it
     await page.fill('.dl-form label.field:has-text("Quote") input', '£2.10/unit at 1,000');
     await page.click('.dl-form button:has-text("Add to timeline")');
     await page.waitForSelector('.dl-entry[data-kind="conversation"]');
+    expect(await page.textContent('.dl-entry[data-kind="conversation"] .dl-text strong')).toBe('tinted');
+    expect(await page.$$eval('.dl-entry[data-kind="conversation"] .dl-text ul li', l => l.map(x => x.textContent))).toEqual(['Three shades', 'Samples by Feb']);
     // a sample request: version and what's asked for
     await page.click('.dl-add button:has-text("Sample requested")');
-    expect(await labels()).toEqual(['Manufacturer', 'Version', 'What’s requested', 'Requested on', 'Expected by']);
-    expect(await page.inputValue('.dl-form label.field:has-text("Manufacturer") select')).toBe(lab);   // the product has no manufacturer set, so the last one logged
+    expect(await labels()).toEqual(['Formulator', 'Version', 'What’s requested', 'Requested on', 'Expected by']);
+    expect(await page.inputValue('.dl-form label.field:has-text("Formulator") select')).toBe(lab);   // the product has no manufacturer set, so the last one logged
     await page.fill('.dl-form label.field:has-text("Version") input', 'V2');
     await page.fill('.dl-form label.field:has-text("Requested on") input', '2026-01-20');
     await page.fill('.dl-form textarea', 'Three shades, 15ml each');
@@ -1774,7 +1790,7 @@ describe('Products', () => {
     await page.waitForSelector('.dl-entry[data-kind="sample requested"]');
     // the sample arrives: the version and maker carry over from the request; a photo is attached
     await page.click('.dl-add button:has-text("Sample received")');
-    expect(await labels()).toEqual(['Arrived', 'Version', 'Manufacturer', 'Reference', 'Notes', 'Photos and files']);
+    expect(await labels()).toEqual(['Arrived', 'Version', 'Formulator', 'Reference', 'Notes', 'Photos and files']);
     expect(await page.inputValue('.dl-form label.field:has-text("Version") input')).toBe('V2');
     await page.fill('.dl-form label.field:has-text("Arrived") input', '2026-02-03');
     await page.fill('.dl-form label.field:has-text("Reference") input', 'LUMI-114');
@@ -1791,7 +1807,7 @@ describe('Products', () => {
     await page.fill('.dl-crit[data-criterion="texture"] input', 'Silky, no drag');
     await page.click('.dl-crit[data-criterion="scent"] [aria-label="5 out of 5"]');
     await page.click('.dl-verdicts button:has-text("Approved")');
-    await page.fill('.dl-form label.field:has-text("Changes requested") textarea', 'A touch less wax');
+    await page.fill('.dl-form .field:has-text("Changes requested") textarea', 'A touch less wax');
     await page.click('.dl-form button:has-text("Add to timeline")');
     await page.waitForSelector('.dl-entry[data-kind="sample review"]');
     await expect.poll(async () => (await data(balm)).dev_stage).toBe('approved');
@@ -1804,6 +1820,20 @@ describe('Products', () => {
     expect(await page.textContent('.dl-entry[data-kind="sample received"]')).toContain('Requested 20 Jan');
     expect(await page.textContent('.dl-entry[data-kind="sample review"]')).toContain('Sample received 3 Feb · LUMI-114');
     expect(await page.textContent('.dl-entry[data-kind="sample review"] .dl-verdict')).toBe('Approved');
+    // the review card: version, sample and verdict in one header; one row per criterion, score and note lined up; changes set apart at the bottom
+    const review = page.locator('.dl-entry[data-kind="sample review"]');
+    expect(await review.locator('.dl-head .dl-sub').textContent()).toBe('V2·Lumi Labs·Sample received 3 Feb · LUMI-114');
+    const rows = await review.locator('.dl-crit-row').evaluateAll(r => r.map(x => { const b = x.getBoundingClientRect(), s = x.querySelector('.dl-crit-score')!.getBoundingClientRect(), n = x.querySelector('.dl-crit-note')!.getBoundingClientRect();
+      return { k: x.getAttribute('data-criterion'), x: b.left, y: b.top, score: s.left, note: n.left, dot: (x.querySelector('.dl-dots i') as HTMLElement).getBoundingClientRect().width }; }));
+    expect(rows.map(r => r.k)).toEqual(['texture', 'scent']);
+    expect(rows[1].y).toBeGreaterThan(rows[0].y); expect(rows[1].x).toBe(rows[0].x);            // stacked, not side by side
+    expect(rows[1].score).toBe(rows[0].score); expect(rows[1].note).toBe(rows[0].note);          // columns line up
+    expect(rows[0].dot).toBeLessThanOrEqual(7);                                                    // small dots
+    expect(await review.locator('.dl-crit-row[data-criterion="texture"] .dl-crit-note').textContent()).toBe('Silky, no drag');
+    const changes = (await review.locator('.dl-changes').boundingBox())!, lastRow = (await review.locator('.dl-crit-row').last().boundingBox())!;
+    expect(changes.y).toBeGreaterThan(lastRow.y);
+    expect(await review.locator('.dl-changes').evaluate(x => getComputedStyle(x).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+    await review.screenshot({ path: `${shots}/products-review-card.png` });
     const log = (await data(balm)).dev_log;
     expect(log).toHaveLength(4);
     const rec = log.find((e: any) => e.kind === 'sample received'), rev = log.find((e: any) => e.kind === 'sample review');
