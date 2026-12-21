@@ -1,7 +1,7 @@
 import { cached, type Env } from './core';
 import { googleAccess, googleConfigured } from './gcal';
 import {
-  RECORD_TAGS, withCustomerRule, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, parseAddrs, tagQuery,
+  RECORD_TAGS, withCustomerRule, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, inMailbox, parseAddrs, tagQuery,
   type Addr, type KnownContact, type Mailbox, type TagRule, type View,
 } from '../../shared/inbox';
 
@@ -120,6 +120,8 @@ export async function knownContacts(env: Env): Promise<KnownContact[]> {
 export type ThreadSummary = {
   id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; trashed: boolean; count: number;
   from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean;
+  // who the messages were written to (To and Cc, not who Gmail delivered them to)
+  addressed: string[];
 };
 
 const VIEW_Q: Record<View, string> = { inbox: 'in:inbox', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash', trash: 'in:trash' };
@@ -135,8 +137,9 @@ function summarise(th: any, boxes: Mailbox[], known: KnownContact[], rules: TagR
   const msgs: any[] = th.messages || [];
   const first = msgs[0] || {}, last = msgs[msgs.length - 1] || {};
   const self = boxes.map(b => b.address);
-  const from: Addr[] = [], to: Addr[] = [];
+  const from: Addr[] = [], to: Addr[] = [], addressed = new Set<string>();
   for (const m of msgs) {
+    for (const a of [...parseAddrs(header(m, 'To')), ...parseAddrs(header(m, 'Cc'))]) addressed.add(a.email);
     for (const a of parseAddrs(header(m, 'From'))) if (!from.some(x => x.email === a.email)) from.push(a);
     for (const a of [...parseAddrs(header(m, 'To')), ...parseAddrs(header(m, 'Cc')), ...parseAddrs(header(m, 'Delivered-To'))]) if (!to.some(x => x.email === a.email)) to.push(a);
   }
@@ -147,7 +150,7 @@ function summarise(th: any, boxes: Mailbox[], known: KnownContact[], rules: TagR
   return {
     id: th.id, subject, snippet: decodeEntities(last.snippet || ''), date: new Date(+last.internalDate || Date.now()).toISOString(),
     unread: labels.has('UNREAD'), starred: labels.has('STARRED'), trashed: labels.has('TRASH'), count: msgs.length, from, to, mailbox, tags: auto, auto,
-    attachments: msgs.some(m => (m.payload?.parts || []).some((p: any) => p.filename)),
+    attachments: msgs.some(m => (m.payload?.parts || []).some((p: any) => p.filename)), addressed: [...addressed],
   } as ThreadSummary;
 }
 const decodeEntities = (s: string) => s.replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
@@ -169,20 +172,28 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   if (o.contact) parts.push(`{from:${o.contact} to:${o.contact} cc:${o.contact}}`);
   if (o.q) parts.push(String(o.q).slice(0, 200));
   const q = parts.filter(Boolean).join(' ');
-  const ids: string[] = [];
-  let next: string | null = null;
-  if (!o.tag || tagQueryOk(o.tag, known, rules, boxes)) {
-    const list = await gget(t, '/threads?' + new URLSearchParams({ q, maxResults: '20', ...(o.page ? { pageToken: o.page } : {}) }));
-    ids.push(...(list.threads || []).map((x: any) => x.id));
-    next = list.nextPageToken || null;
-  }
-  if (!o.page) for (const m of manual) if (!ids.includes(m)) ids.push(m);
   const meta = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Delivered-To';
-  // a few at a time, which Gmail accepts, rather than all twenty at once
-  const got = await pool(ids, 5, id => gget(t, `/threads/${id}?${meta}`).catch(e => (e instanceof GmailError && e.status === 404 ? 'gone' : null)));
-  // emails Gmail still wouldn't give are counted, so the page can say so and offer to try again
-  const failed = got.filter(x => x === null).length;
-  const threads = got.filter(x => x && x !== 'gone').map(th => summarise(th, boxes, known, rules));
+  // Main is sorted out here, not by Gmail: up to three pages of your mail are looked through to fill a page of Main
+  const box = boxes.find(b => b.address === o.mailbox);
+  const sorting = !!box?.primary && boxes.some(b => !b.primary);
+  const threads: ThreadSummary[] = [];
+  let next: string | null = null, page = o.page || null, failed = 0;
+  for (let round = 0; round < (sorting ? 3 : 1); round++) {
+    const ids: string[] = [];
+    if (!o.tag || tagQueryOk(o.tag, known, rules, boxes)) {
+      const list = await gget(t, '/threads?' + new URLSearchParams({ q, maxResults: sorting ? '25' : '20', ...(page ? { pageToken: page } : {}) }));
+      ids.push(...(list.threads || []).map((x: any) => x.id));
+      next = list.nextPageToken || null;
+    }
+    if (!o.page && round === 0) for (const m of manual) if (!ids.includes(m)) ids.push(m);
+    // a few at a time, which Gmail accepts, rather than all twenty at once
+    const got = await pool(ids, 5, id => gget(t, `/threads/${id}?${meta}`).catch(e => (e instanceof GmailError && e.status === 404 ? 'gone' : null)));
+    // emails Gmail still wouldn't give are counted, so the page can say so and offer to try again
+    failed += got.filter(x => x === null).length;
+    for (const th of got) if (th && th !== 'gone') { const s = summarise(th, boxes, known, rules); if (!sorting || inMailbox(s, box!.address, boxes)) threads.push(s); }
+    if (!next || threads.length >= 20) break;
+    page = next;
+  }
   const ov = await overrides(env, userId, threads.map(x => x.id));
   for (const th of threads) { const o2 = ov.get(th.id); if (o2) th.tags = applyOverrides(th.auto, o2.added, o2.removed); }
   // a tag filter shows only threads that still carry the tag after your changes

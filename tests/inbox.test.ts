@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildMime, encodeWord, forwardSubject, replyRecipients, replySubject, richToHtml, richToText,
-  applyOverrides, autoTags, bodyOf, cleanRules, withCustomerRule, CUSTOMER_WORDS, mailboxOf, mailboxQuery, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
+  applyOverrides, autoTags, bodyOf, cleanRules, withCustomerRule, CUSTOMER_WORDS, mailboxOf, mailboxQuery, inMailbox, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
   type KnownContact, type Mailbox,
 } from '../shared/inbox';
 import type { Env } from '../functions/_lib/core';
@@ -25,7 +25,15 @@ describe('inbox rules', () => {
     expect(mailboxOf([{ name: null, email: 'hello@asani.test' }], boxes)).toBe('hello@asani.test');
     expect(mailboxOf([{ name: null, email: 'me@asani.test' }], boxes)).toBe('me@asani.test');
     expect(mailboxQuery('hello@asani.test', boxes)).toBe('{to:hello@asani.test cc:hello@asani.test deliveredto:hello@asani.test}');
-    expect(mailboxQuery('me@asani.test', boxes)).toBe('-to:hello@asani.test -cc:hello@asani.test');
+    // Main isn't a "minus hello@" Gmail search (that dropped conversations that also came to you): it's sorted per thread
+    expect(mailboxQuery('me@asani.test', boxes)).toBe('');
+    const th = (to: string[], cc: string[] = []) => ({ addressed: [...to, ...cc], to: [...to, ...cc].map(email => ({ name: null, email })) });
+    expect(inMailbox(th(['me@asani.test']), 'me@asani.test', boxes)).toBe(true);
+    expect(inMailbox(th(['hello@asani.test']), 'me@asani.test', boxes)).toBe(false);                       // purely for hello@
+    expect(inMailbox(th(['hello@asani.test'], ['me@asani.test']), 'me@asani.test', boxes)).toBe(true);     // to both: in both
+    expect(inMailbox(th(['hello@asani.test'], ['me@asani.test']), 'hello@asani.test', boxes)).toBe(true);
+    expect(inMailbox(th(['list@news.test']), 'me@asani.test', boxes)).toBe(true);                         // newsletters, Bcc
+    expect(inMailbox(th(['me@asani.test']), 'hello@asani.test', boxes)).toBe(false);
     expect(mailboxQuery(null, boxes)).toBe('');
   });
 
@@ -230,6 +238,33 @@ describe('the Inbox API with Gmail connected', () => {
     expect((await json('/inbox/threads')).body.threads[0].id).toBe('new1');
     state.threads.pop();
     expect((await json('/inbox/changes', 'GET', undefined, other.cookie)).status).toBe(409);
+  });
+
+  it('Main shows everything that came to you, including conversations that also involved hello@, however busy hello@ is', async () => {
+    const keep = state.threads;
+    state.threads = [...keep,
+      // a customer who wrote to hello@ and copied you in
+      { id: 'both', labels: ['INBOX'], messages: [{ id: 'bo1', from: 'Kemi <kemi@shop.test>', to: 'hello@asani.test', cc: 'me@asani.test', subject: 'Stockist question', date: ago(1), text: 'Hi both' }] },
+      // a conversation that started at hello@ and carried on with you directly
+      { id: 'moved', labels: ['INBOX'], messages: [
+        { id: 'mv1', from: 'Dee <dee@studio.test>', to: 'hello@asani.test', subject: 'Collab', date: ago(9), text: 'Hello' },
+        { id: 'mv2', from: 'Dee <dee@studio.test>', to: 'me@asani.test', subject: 'Re: Collab', date: ago(8), text: 'Writing to you directly' }] },
+      // 40 newer emails only for hello@, pushing an email to you off Gmail's first page
+      ...Array.from({ length: 40 }, (_, i) => ({ id: 'h' + i, labels: ['INBOX'], messages: [{ id: 'hm' + i, from: `c${i}@shop.test`, to: 'hello@asani.test', subject: 'Hi ' + i, date: ago(0.5 + i / 100), text: 'Hi' }] })),
+      { id: 'mine', labels: ['INBOX'], messages: [{ id: 'mn1', from: 'Ana <ana@lumilabs.test>', to: 'me@asani.test', subject: 'Invoice 88', date: ago(1.5), text: 'Attached' }] },
+    ];
+    try {
+      const main = (await json('/inbox/threads?mailbox=me@asani.test')).body.threads.map((t: any) => t.id);
+      expect(main).toEqual(expect.arrayContaining(['both', 'moved', 'mine', 't1', 't3']));
+      expect(main.some((id: string) => /^h\d+$/.test(id) || id === 't2')).toBe(false);
+      // Gmail is never asked for "minus hello@"
+      expect(g.calls.filter(c => c.path === '/threads').every(c => !/-to:|-cc:/.test(c.query.q || ''))).toBe(true);
+      // and the conversations that involved hello@ are in Hello too
+      const inHello = async (q: string) => (await json('/inbox/threads?mailbox=hello@asani.test&q=' + q)).body.threads.map((t: any) => t.id);
+      expect(await inHello('Stockist')).toEqual(['both']);
+      expect(await inHello('Collab')).toEqual(['moved']);
+      expect(await inHello('Invoice')).toEqual([]);
+    } finally { state.threads = keep; }
   });
 
   it('separates the hello@ alias from the main mailbox, and shows favourites and sent mail', async () => {

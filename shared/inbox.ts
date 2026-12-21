@@ -94,9 +94,22 @@ export function mailboxOf(to: Addr[], mailboxes: Mailbox[]): string | null {
 export function mailboxQuery(address: string | null | undefined, mailboxes: Mailbox[]): string {
   const box = mailboxes.find(m => m.address === address);
   if (!box) return '';
-  const aliases = mailboxes.filter(m => !m.primary);
   if (!box.primary) return `{to:${box.address} cc:${box.address} deliveredto:${box.address}}`;
-  return aliases.map(a => `-to:${a.address} -cc:${a.address}`).join(' ');
+  // the main mailbox isn't a Gmail search: a "minus hello@" search drops whole conversations that also came to
+  // you, and Gmail matches it loosely. Main is worked out from each thread instead (see inMailbox).
+  return '';
+}
+
+// Is this thread in that mailbox? An alias's mailbox: anything addressed to the alias. The main mailbox:
+// everything else in your mail — anything addressed to you directly, and anything not addressed to an alias
+// (newsletters, Bcc, lists). Only mail written purely to an alias stays out of Main; mail to both is in both.
+export function inMailbox(t: { addressed?: string[]; to: Addr[] }, address: string | null | undefined, mailboxes: Mailbox[]): boolean {
+  const box = mailboxes.find(m => m.address === address);
+  if (!box) return true;
+  const sent = t.addressed || t.to.map(a => a.email);
+  if (!box.primary) return t.to.some(a => a.email === box.address);
+  const aliases = mailboxes.filter(m => !m.primary).map(m => m.address);
+  return sent.includes(box.address) || !sent.some(e => aliases.includes(e));
 }
 
 // ── automatic tags ───────────────────────────────────────────────────────

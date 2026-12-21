@@ -84,7 +84,7 @@ The **Inbox** sits in the main menu, just under Home. Each person sees only thei
 3. Open **Inbox** and press **Connect Gmail**. Your calendar stays connected.
 
 **What it does:**
-- **Mailboxes.** Your main address and your "Send mail as" aliases (such as hello@) are found in Gmail and listed separately. Mail sent to an alias shows in that alias's mailbox; everything else is in your main one. **All** shows both. You can rename them or add an alias by hand under **Tags & mailboxes**.
+- **Mailboxes.** Your main address and your "Send mail as" aliases (such as hello@) are found in Gmail and listed separately. Mail sent to an alias shows in that alias's mailbox. **Main** has everything else in your inbox: anything written to you directly, plus newsletters, Bcc and anything else not addressed to an alias. Only mail written purely to an alias stays out of Main; a conversation that involved both (say a customer wrote to hello@ and copied you, or carried on with you directly) shows in both. Main is worked out per conversation, not with a "minus hello@" Gmail search, which dropped such conversations. **All** shows everything. You can rename them or add an alias by hand under **Tags & mailboxes**.
 - **Views.** Inbox, **Favourites** (your Gmail stars: starring here stars in Gmail, and the other way round), Sent, All mail and **Deleted** (Gmail's Bin). Search uses Gmail's own search.
 - **Automatic tags,** worked out each time you look, never guessed:
   - Anyone whose email is on a supplier in Products > Manufacturers (or who shares that supplier's company domain) is tagged **Manufacturer**, **Packaging** or **Supplier** by the supplier's type. Public mail services like gmail.com don't count.
