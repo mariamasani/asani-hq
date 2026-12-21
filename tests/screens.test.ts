@@ -2264,8 +2264,26 @@ describe('Inbox', () => {
   it('a tag added by hand can become a rule for everyone at that company', async () => {
     await visit('/inbox?t=th3', '.ib-read-head h2');
     expect(await page.$$eval('.ib-read-tags .ib-tag', t => t.length)).toBe(0);
-    await page.fill('.ib-tag-add input', 'Designer');
-    await page.press('.ib-tag-add input', 'Enter');
+    // "+ Tag" opens a drop-down of your tags, each in its colour
+    await page.click('.ib-tag-btn');
+    await page.waitForSelector('.ib-tag-menu li');
+    expect(await page.$$eval('.ib-tag-menu li .ib-tag', t => t.map(x => x.textContent))).toEqual(expect.arrayContaining(['Manufacturer', 'PR', 'Customer']));
+    const bg = await page.$eval('.ib-tag-menu li .ib-tag', e => getComputedStyle(e).backgroundColor);
+    expect(bg).not.toBe('rgba(0, 0, 0, 0)');
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: `${shots}/inbox-tag-menu.png` });
+    // pick one from the list by clicking it, then take it off again
+    await page.click('.ib-tag-menu li:has-text("PR")');
+    await page.waitForSelector('.ib-read-tags .ib-tag:has-text("PR")');
+    await page.click('.ib-learn .link-btn');
+    await page.click('.ib-read-tags .ib-tag:has-text("PR") button');
+    await page.waitForFunction(() => !document.querySelector('.ib-read-tags .ib-tag'));
+    // typing narrows the list; a new name can be made
+    await page.click('.ib-tag-btn');
+    await page.fill('.ib-tag-menu input', 'Desig');
+    expect(await page.textContent('.ib-tag-menu li')).toBe('Make “Desig”');
+    await page.fill('.ib-tag-menu input', 'Designer');
+    await page.press('.ib-tag-menu input', 'Enter');
     await page.waitForSelector('.ib-read-tags .ib-tag:has-text("Designer")');
     expect(await page.textContent('.ib-learn')).toContain('Tag every email from @northstudio.test as Designer?');
     await page.click('.ib-learn button:has-text("Always")');
@@ -2275,6 +2293,39 @@ describe('Inbox', () => {
     await page.waitForSelector('.ib-tag-item:has-text("Designer")');
     await page.click('.ib-read-tags .ib-tag:has-text("Designer") button');
     await page.waitForFunction(() => !document.querySelector('.ib-read-tags .ib-tag'));
+  });
+
+  it('the sidebar’s tags: coloured pills on emails, fold the list away, drag them into your own order', async () => {
+    await visit('/inbox', '.ib-tag-item');
+    // pills on each email are tinted with the tag's colour
+    const pill = await page.$eval('.ib-row[data-thread="th1"] .ib-tag', e => ({ bg: getComputedStyle(e).backgroundColor, tag: e.getAttribute('style') }));
+    expect(pill.tag).toContain('--tag');
+    expect(pill.bg).not.toBe('rgba(0, 0, 0, 0)');
+    const names = () => page.$$eval('.ib-tag-list .ib-tag-item', t => t.map(x => x.getAttribute('data-tag')));
+    const first = await names();
+    expect(first.length).toBeGreaterThan(2);
+    // drag the last one to the top
+    await page.dragAndDrop(`.ib-tag-item[data-tag="${first.at(-1)}"]`, `.ib-tag-item[data-tag="${first[0]}"]`);
+    const moved = [first.at(-1)!, ...first.slice(0, -1)];
+    await page.waitForFunction(w => JSON.stringify([...document.querySelectorAll('.ib-tag-list .ib-tag-item')].map(x => x.getAttribute('data-tag'))) === w, JSON.stringify(moved));
+    await expect.poll(async () => ((await (await json('/inbox/status')).json()) as any).tags.map((t: any) => t.tag)).toEqual(moved);
+    // or from the keyboard
+    await page.focus(`.ib-tag-item[data-tag="${moved[0]}"]`);
+    await page.keyboard.press('Alt+ArrowDown');
+    const keyed = [moved[1], moved[0], ...moved.slice(2)];
+    await page.waitForFunction(w => JSON.stringify([...document.querySelectorAll('.ib-tag-list .ib-tag-item')].map(x => x.getAttribute('data-tag'))) === w, JSON.stringify(keyed));
+    // kept after a reload
+    await visit('/inbox', '.ib-tag-item');
+    expect(await names()).toEqual(keyed);
+    // fold the tags away, and they stay folded
+    await page.click('.ib-lab-toggle');
+    await page.waitForSelector('.ib-tag-list', { state: 'hidden' });
+    expect(await page.getAttribute('.ib-lab-toggle', 'aria-expanded')).toBe('false');
+    await visit('/inbox', '.ib-row');
+    expect(await page.isVisible('.ib-tag-list')).toBe(false);
+    await page.click('.ib-lab-toggle');
+    await page.waitForSelector('.ib-tag-list', { state: 'visible' });
+    await json('/inbox/prefs', 'PUT', { tagOrder: [] });
   });
 
   it('Contacts: people you email with and the records’ contacts, each opening their emails', async () => {
@@ -2449,6 +2500,53 @@ describe('Inbox', () => {
       state.threads[3].messages = state.threads[3].messages.filter(m => m.id !== 'ms10');
     }
   });
+
+  it('every email you’ve received is in the Inbox, including a favourite Gmail moved out of its inbox', async () => {
+    state.threads.push({ id: 'th7', labels: ['STARRED'], messages: [{ id: 'ms7', from: 'Ana Lima <ana@petalform.test>', to: 'me@asani.test', subject: 'Signed formula sheet', date: new Date(Date.now() - 2 * 3600000).toISOString(), text: 'Signed and attached.' }] });
+    try {
+      await visit('/inbox', '.ib-row');
+      await page.waitForSelector('.ib-row[data-thread="th7"]');
+      expect(await page.getAttribute('.ib-row[data-thread="th7"] .ib-star', 'aria-pressed')).toBe('true');
+      await page.click('.ib-item:has-text("Main")');
+      await page.waitForSelector('.ib-row[data-thread="th7"]');
+    } finally { state.threads = state.threads.filter(t => t.id !== 'th7'); }
+  });
+
+  it('new mail: the bell shows it on any page, with a note on screen and a desktop alert once allowed', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: await page.context().storageState() });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    // checked every second here, and the desktop alerts are recorded
+    await ctx.addInitScript(() => {
+      (globalThis as any).__mailCheckMs = 1000;
+      const shown: any[] = (window as any).__alerts = [];
+      class N { static permission = 'default'; static async requestPermission() { N.permission = 'granted'; return 'granted'; } onclick: any; constructor(t: string, o: any) { shown.push({ t, ...o }); } close() {} }
+      (window as any).Notification = N;
+    });
+    const p = await ctx.newPage();
+    try {
+      await p.goto(base + '/planner'); await p.waitForSelector('[aria-label="Notifications"]');
+      await p.click('[aria-label="Notifications"]');
+      await p.click('.notes-allow');
+      await p.waitForSelector('.notes-allow', { state: 'detached' });
+      // the menu stays open: the new email appears in it as it arrives
+      state.threads.push({ id: 'th8', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'ms8', from: 'Grace Obi <grace@shop.test>', to: 'hello@asani.test', subject: 'Is the balm vegan?', date: new Date().toISOString(), text: 'Thanks!' }] });
+      await p.waitForSelector('.toast:has-text("Is the balm vegan?")', { timeout: 8000 });
+      expect(await p.textContent('.toast')).toBe('New email from Grace Obi: “Is the balm vegan?”');
+      await expect.poll(() => p.evaluate(() => (window as any).__alerts.map((a: any) => a.body))).toEqual(['Grace Obi: “Is the balm vegan?”']);
+      await p.waitForSelector('.dot-count');
+      await p.waitForSelector('.note:has-text("Is the balm vegan?")');
+      await p.screenshot({ path: `${shots}/inbox-new-mail-bell.png` });
+      await p.click('.note:has-text("Is the balm vegan?")');
+      await p.waitForURL(/\/inbox\?t=th8/);
+      await p.waitForSelector('.ib-read-head h2:has-text("Is the balm vegan?")');
+      // only once: no second alert for the same email
+      await p.waitForTimeout(1500);
+      expect(await p.evaluate(() => (window as any).__alerts.length)).toBe(1);
+    } finally {
+      await ctx.close();
+      state.threads = state.threads.filter(t => t.id !== 'th8');
+    }
+  }, 40000);
 
   it('on a phone: the list, then the email on its own screen', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });

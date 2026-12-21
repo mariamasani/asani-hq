@@ -31,6 +31,8 @@ export async function ensureTables(env: Env) {
   ]);
   // the tags a person's emails carried, for the Contacts list (added after the table first shipped)
   await env.DB.prepare("ALTER TABLE inbox_contacts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'").run().catch(() => null);
+  // the order you've dragged the tags into in the sidebar
+  await env.DB.prepare("ALTER TABLE inbox_prefs ADD COLUMN tag_order TEXT NOT NULL DEFAULT '[]'").run().catch(() => null);
   ready.add(env.DB);
 }
 
@@ -73,16 +75,25 @@ async function gget(t: string, path: string, init: RequestInit = {}) {
 export async function prefs(env: Env, userId: string) {
   await ensureTables(env);
   const p = await env.DB.prepare('SELECT * FROM inbox_prefs WHERE user_id = ?').bind(userId).first<any>();
-  return { rules: withCustomerRule(cleanRules(JSON.parse(p?.rules || '[]'))), mailboxes: p?.mailboxes ? cleanMailboxes(JSON.parse(p.mailboxes)) : null };
+  return { rules: withCustomerRule(cleanRules(JSON.parse(p?.rules || '[]'))), mailboxes: p?.mailboxes ? cleanMailboxes(JSON.parse(p.mailboxes)) : null,
+    tagOrder: cleanOrder(JSON.parse(p?.tag_order || '[]')) };
 }
-export async function savePrefs(env: Env, userId: string, next: { rules?: TagRule[]; mailboxes?: Mailbox[] }) {
+const cleanOrder = (raw: any): string[] => [...new Set((Array.isArray(raw) ? raw : []).map(x => String(x).trim().slice(0, 30)).filter(Boolean))].slice(0, 200);
+export async function savePrefs(env: Env, userId: string, next: { rules?: TagRule[]; mailboxes?: Mailbox[]; tagOrder?: string[] }) {
   const cur = await prefs(env, userId);
   const rules = withCustomerRule(next.rules ? cleanRules(next.rules) : cur.rules);
   const mailboxes = next.mailboxes ? cleanMailboxes(next.mailboxes) : cur.mailboxes;
-  await env.DB.prepare(`INSERT INTO inbox_prefs (user_id, rules, mailboxes, updated_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules, mailboxes = excluded.mailboxes, updated_at = excluded.updated_at`)
-    .bind(userId, JSON.stringify(rules), mailboxes ? JSON.stringify(mailboxes) : null, new Date().toISOString()).run();
-  return { rules, mailboxes };
+  const tagOrder = next.tagOrder ? cleanOrder(next.tagOrder) : cur.tagOrder;
+  await env.DB.prepare(`INSERT INTO inbox_prefs (user_id, rules, mailboxes, tag_order, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules, mailboxes = excluded.mailboxes, tag_order = excluded.tag_order, updated_at = excluded.updated_at`)
+    .bind(userId, JSON.stringify(rules), mailboxes ? JSON.stringify(mailboxes) : null, JSON.stringify(tagOrder), new Date().toISOString()).run();
+  return { rules, mailboxes, tagOrder };
+}
+
+// tags in the order you've put them, any you haven't placed yet after
+export function orderTags<T extends { tag: string }>(tags: T[], order: string[]): T[] {
+  const at = (t: string) => { const i = order.findIndex(o => o.toLowerCase() === t.toLowerCase()); return i < 0 ? order.length : i; };
+  return tags.map((t, i) => ({ t, i })).sort((a, b) => at(a.t.tag) - at(b.t.tag) || a.i - b.i).map(x => x.t);
 }
 
 // your addresses: the Gmail account and its "send mail as" aliases (hello@ and the like), unless you've set them
@@ -124,7 +135,9 @@ export type ThreadSummary = {
   addressed: string[];
 };
 
-const VIEW_Q: Record<View, string> = { inbox: 'in:inbox', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash', trash: 'in:trash' };
+// Inbox: every email you've received, wherever Gmail has put it (starred, archived, under a label), not just
+// what still carries Gmail's Inbox label. Conversations that are only things you sent stay in Sent.
+const VIEW_Q: Record<View, string> = { inbox: '-in:spam -in:trash -in:drafts -from:me', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash', trash: 'in:trash' };
 
 async function overrides(env: Env, userId: string, ids: string[]) {
   if (!ids.length) return new Map<string, { added: string[]; removed: string[] }>();
@@ -176,9 +189,12 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   // Main is sorted out here, not by Gmail: up to three pages of your mail are looked through to fill a page of Main
   const box = boxes.find(b => b.address === o.mailbox);
   const sorting = !!box?.primary && boxes.some(b => !b.primary);
+  const self = boxes.map(b => b.address);
+  // "from:me" in Gmail is your main address; mail you sent from an alias is left out here too
+  const received = (s: ThreadSummary) => o.view !== 'inbox' || s.from.some(a => !self.includes(a.email));
   const threads: ThreadSummary[] = [];
   let next: string | null = null, page = o.page || null, failed = 0;
-  for (let round = 0; round < (sorting ? 3 : 1); round++) {
+  for (let round = 0; round < (sorting || o.view === 'inbox' ? 3 : 1); round++) {
     const ids: string[] = [];
     if (!o.tag || tagQueryOk(o.tag, known, rules, boxes)) {
       const list = await gget(t, '/threads?' + new URLSearchParams({ q, maxResults: sorting ? '25' : '20', ...(page ? { pageToken: page } : {}) }));
@@ -190,7 +206,7 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
     const got = await pool(ids, 5, id => gget(t, `/threads/${id}?${meta}`).catch(e => (e instanceof GmailError && e.status === 404 ? 'gone' : null)));
     // emails Gmail still wouldn't give are counted, so the page can say so and offer to try again
     failed += got.filter(x => x === null).length;
-    for (const th of got) if (th && th !== 'gone') { const s = summarise(th, boxes, known, rules); if (!sorting || inMailbox(s, box!.address, boxes)) threads.push(s); }
+    for (const th of got) if (th && th !== 'gone') { const s = summarise(th, boxes, known, rules); if ((!sorting || inMailbox(s, box!.address, boxes)) && received(s)) threads.push(s); }
     if (!next || threads.length >= 20) break;
     page = next;
   }
@@ -209,6 +225,33 @@ async function pool<T, R>(items: T[], size: number, fn: (x: T) => Promise<R>): P
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
   return out;
+}
+
+// New mail for the bell: unread emails from the last three days that came to you (not promotions or social
+// updates). Read one in Gmail or here and it goes.
+export async function newMail(env: Env, userId: string, fresh = false) {
+  const t = await token(env, userId);
+  // looked up again only when something in the mailbox has changed (Gmail's change counter is one small request)
+  const { historyId } = await gget(t, '/profile');
+  const load = async () => {
+    const boxes = await mailboxes(env, userId, t);
+    const list = await gget(t, '/threads?' + new URLSearchParams({ q: 'is:unread -in:spam -in:trash -from:me newer_than:3d -category:promotions -category:social -category:forums', maxResults: '10' }));
+    const meta = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject';
+    const got = await pool((list.threads || []).map((x: any) => x.id as string), 5, id => gget(t, `/threads/${id}?${meta}`).catch(() => null));
+    const self = boxes.map(b => b.address);
+    const items = got.filter(Boolean).map((th: any) => {
+      const msgs: any[] = th.messages || [];
+      const last = [...msgs].reverse().find(m => (m.labelIds || []).includes('UNREAD') && !parseAddrs(header(m, 'From')).some(a => self.includes(a.email))) || msgs[msgs.length - 1] || {};
+      const from = parseAddrs(header(last, 'From'))[0];
+      const subject = header(msgs[0] || {}, 'Subject') || '(no subject)';
+      return { id: th.id as string, from: from ? from.name || from.email : 'Someone', subject, at: new Date(+last.internalDate || Date.now()).toISOString(), msg: String(last.id || '') };
+    });
+    return { historyId: String(historyId), items };
+  };
+  const key = 'gmail:newmail:' + userId;
+  let r = await cached(env, key, 600, load, fresh);
+  if (r.historyId !== String(historyId)) r = await cached(env, key, 600, load, true);
+  return r.items;
 }
 
 // Gmail's change counter: it moves whenever anything in the mailbox does (new mail, read, starred, deleted).

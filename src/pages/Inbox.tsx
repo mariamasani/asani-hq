@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
@@ -58,6 +58,8 @@ function useCached<T>(path: string | null, revalidate = true) {
   return { data: data as T | null, error: state.path === path ? state.error : null, loading: state.path === path ? state.loading : true, reload: () => load(true), setData };
 }
 
+// a tag's pill is tinted with its colour
+const tagStyle = (c: string) => ({ '--tag': c } as React.CSSProperties);
 const size = (n: number) => n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 
 export default function Inbox() {
@@ -203,12 +205,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
             {v === 'starred' ? I.star : v === 'sent' ? I.send : v === 'all' ? I.stack : v === 'trash' ? I.trash : I.inbox}<span>{VIEW_LABEL[v]}</span></button>)}
           <button className={'ib-item' + (panel === 'contacts' ? ' on' : '')} onClick={() => set({ panel: panel === 'contacts' ? null : 'contacts' })}>{I.users}<span>Contacts</span></button>
         </div>
-        <div className="ib-group">
-          <div className="ib-lab">Tags</div>
-          {status.tags.length ? status.tags.map(t => <button key={t.tag} className={'ib-item ib-tag-item' + (tag === t.tag ? ' on' : '')} onClick={() => set({ tag: tag === t.tag ? null : t.tag, panel: null })}>
-            <i style={{ background: t.colour }} /><span>{t.tag}</span></button>)
-            : <p className="tiny muted ib-hint">Tags appear as you add suppliers and creators with an email, or make your own.</p>}
-        </div>
+        <RailTags tags={status.tags} on={tag} pick={t => set({ tag: tag === t ? null : t, panel: null })} />
       </aside>
 
       {panel === 'contacts' ? <Contacts colour={colour} pick={email => set({ contact: email, panel: null, tag: null })} write={status.canSend ? email => setWriting({ to: [email] }) : undefined} />
@@ -239,7 +236,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
                     <time className="ib-date" dateTime={t.date}>{shortDate(t.date)}</time></span>
                   <span className="ib-subject">{t.subject}</span>
                   <span className="ib-snippet">{t.snippet}</span>
-                  {!!t.tags.length && <span className="ib-tags">{t.tags.map(x => <span key={x} className="ib-tag"><i style={{ background: colour(x) }} />{x}</span>)}</span>}
+                  {!!t.tags.length && <span className="ib-tags">{t.tags.map(x => <span key={x} className="ib-tag" style={tagStyle(colour(x))}>{x}</span>)}</span>}
                 </button>
                 {canDelete && (view === 'trash'
                   ? <button className="ib-trash ib-restore" onClick={() => remove(t, true)} aria-label="Restore" title="Restore">{I.restore}</button>
@@ -295,7 +292,7 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
   if (t.error) return <section className="ib-read"><button className="link-btn small ib-back" onClick={close}>{I.left} Back</button><p className="small down">{t.error}</p></section>;
   if (!t.data) return <section className="ib-read" aria-busy="true"><button className="link-btn small ib-back" onClick={close}>{I.left} Back</button>
     {summary && <header className="ib-read-head"><div className="ib-read-title"><h2>{summary.subject}</h2></div>
-      {!!summary.tags.length && <div className="ib-read-tags">{summary.tags.map(x => <span key={x} className="ib-tag"><i style={{ background: colour(x) }} />{x}</span>)}</div>}</header>}
+      {!!summary.tags.length && <div className="ib-read-tags">{summary.tags.map(x => <span key={x} className="ib-tag" style={tagStyle(colour(x))}>{x}</span>)}</div>}</header>}
     <Loading what="the email" /></section>;
   const th = t.data;
   const msgs = th.messages;
@@ -351,12 +348,9 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
           : <button className="ib-tool ib-tool-del" onClick={() => onDelete(th, false)} title="Delete">{I.trash}<span>Delete</span></button>)}
       </div>
       <div className="ib-read-tags">
-        {th.tags.map(x => <span key={x} className="ib-tag ib-tag-edit"><i style={{ background: colour(x) }} />{x}
+        {th.tags.map(x => <span key={x} className="ib-tag ib-tag-edit" style={tagStyle(colour(x))}>{x}
           <button onClick={() => saveTags(th.tags.filter(y => y !== x))} aria-label={`Remove tag ${x}`}>{I.x}</button></span>)}
-        <form className="ib-tag-add" onSubmit={e => { e.preventDefault(); add(adding); }}>
-          <input list="ib-tag-list" placeholder="Add a tag" value={adding} onChange={e => setAdding(e.target.value)} aria-label="Add a tag" />
-          <datalist id="ib-tag-list">{status.tags.filter(x => !th.tags.includes(x.tag)).map(x => <option key={x.tag} value={x.tag} />)}</datalist>
-        </form>
+        <TagPicker key={id} options={status.tags.filter(x => !th.tags.some(y => y.toLowerCase() === x.tag.toLowerCase()))} pick={add} />
       </div>
       {suggest && learnFrom && <div className="ib-learn small">Tag every email from <b>{learnFrom}</b> as <b>{suggest}</b>?
         <button className="btn sm" onClick={learn}>Always</button><button className="link-btn tiny" onClick={() => setSuggest(null)}>Just this one</button></div>}
@@ -379,6 +373,76 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
       </article>;
     })}</div>
   </section>;
+}
+
+// The sidebar's tags: fold them away, and drag them (or Alt+↑/↓) into the order you want; the order is kept
+function RailTags({ tags, on, pick }: { tags: Tag[]; on: string | null; pick: (t: string) => void }) {
+  const { toast } = useSession();
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem('asani:inbox-tags') !== 'closed'; } catch { return true; } });
+  const [order, setOrder] = useState(tags.map(t => t.tag));
+  useEffect(() => setOrder(tags.map(t => t.tag)), [tags.map(t => t.tag).join('|')]);
+  const [drag, setDrag] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const byName = new Map(tags.map(t => [t.tag, t]));
+  const toggle = () => setOpen(o => { try { localStorage.setItem('asani:inbox-tags', o ? 'closed' : 'open'); } catch { /* fine */ } return !o; });
+  const save = async (next: string[]) => {
+    const before = order; setOrder(next);
+    try { await api('/inbox/prefs', { method: 'PUT', body: { tagOrder: next } }); } catch (e: any) { setOrder(before); toast(e.message); }
+  };
+  const move = (t: string, to: number) => { const rest = order.filter(x => x !== t); rest.splice(Math.max(0, Math.min(to, rest.length)), 0, t); if (rest.join('|') !== order.join('|')) save(rest); };
+  return <div className="ib-group ib-tag-group">
+    <button className="ib-lab ib-lab-toggle" onClick={toggle} aria-expanded={open}>Tags<span className={'ib-chev' + (open ? ' open' : '')}>{I.down}</span></button>
+    {(order.length ? <div className={'ib-tag-list' + (open ? '' : ' closed')} hidden={!open || undefined}>{order.map((name, i) => { const t = byName.get(name); if (!t) return null;
+      return <button key={name} className={'ib-item ib-tag-item' + (on === name ? ' on' : '') + (drag === name ? ' dragging' : '') + (over === name && drag && drag !== name ? ' drop' : '')}
+        draggable onClick={() => pick(name)} data-tag={name} title="Drag to reorder"
+        onDragStart={e => { setDrag(name); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', name); }}
+        onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (over !== name) setOver(name); }}
+        onDragLeave={() => setOver(o => o === name ? null : o)}
+        onDrop={e => { e.preventDefault(); const from = drag || e.dataTransfer.getData('text/plain'); setDrag(null); setOver(null); if (from && from !== name) move(from, i); }}
+        onDragEnd={() => { setDrag(null); setOver(null); }}
+        onKeyDown={e => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); move(name, i + (e.key === 'ArrowUp' ? -1 : 1)); } }}
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
+        <i style={{ background: t.colour }} /><span>{name}</span><span className="ib-grip" aria-hidden="true">{I.drag}</span></button>; })}</div>
+      : <p className="tiny muted ib-hint">Tags appear as you add suppliers and creators with an email, or make your own.</p>)}
+  </div>;
+}
+
+// "+ Tag": a drop-down of your tags in their colours; type to narrow it down or to make a new one
+function TagPicker({ options, pick }: { options: Tag[]; pick: (tag: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [active, setActive] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', away);
+    return () => document.removeEventListener('mousedown', away);
+  }, [open]);
+  const q = text.trim().toLowerCase();
+  const shown = options.filter(o => o.tag.toLowerCase().includes(q));
+  const exact = options.some(o => o.tag.toLowerCase() === q);
+  const choices: { tag: string; colour?: string; make?: boolean }[] = [...shown, ...(q && !exact ? [{ tag: text.trim().replace(/\s+/g, ' '), make: true }] : [])];
+  const choose = (t: string) => { pick(t); setText(''); setOpen(false); setActive(0); };
+  const key = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(a => Math.min(a + 1, choices.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(a => Math.max(a - 1, 0)); }
+    else if (e.key === 'Enter') { e.preventDefault(); const c = choices[active]; if (c) choose(c.tag); }
+    else if (e.key === 'Escape') { setOpen(false); }
+  };
+  return <div className="ib-tag-pick" ref={box}>
+    <button type="button" className={'ib-tag-btn' + (open ? ' on' : '')} onClick={() => setOpen(o => !o)} aria-haspopup="listbox" aria-expanded={open}>{I.plus}Tag</button>
+    {open && <div className="ib-tag-menu pop">
+      <input autoFocus placeholder="Find or make a tag" value={text} onChange={e => { setText(e.target.value); setActive(0); }} onKeyDown={key} aria-label="Find or make a tag" />
+      <ul role="listbox" aria-label="Tags">
+        {choices.map((c, i) => <li key={(c.make ? '+' : '') + c.tag} role="option" aria-selected={i === active}
+          className={i === active ? 'on' : ''} onMouseEnter={() => setActive(i)} onMouseDown={e => { e.preventDefault(); choose(c.tag); }}>
+          {c.make ? <span className="ib-tag-make">{I.plus}Make “{c.tag}”</span> : <span className="ib-tag" style={tagStyle(c.colour || '#D9CFD4')}>{c.tag}</span>}
+        </li>)}
+        {!choices.length && <li className="ib-tag-none tiny muted">{options.length ? 'No tag matches' : 'Type a name to make your first tag'}</li>}
+      </ul>
+    </div>}
+  </div>;
 }
 
 // reply all only when there's someone else to include
@@ -422,7 +486,7 @@ function Contacts({ colour, pick, write }: { colour: (t: string) => string; pick
       : <table className="ib-ctable"><thead><tr><th>Name</th><th>Tags</th><th>Last email</th><th /></tr></thead>
         <tbody>{rows.map(c => <tr key={c.email} data-contact={c.email}>
           <td><button className="link-btn ib-cname" onClick={() => pick(c.email)}><b>{c.name}</b><small>{c.email}</small></button></td>
-          <td>{c.tags.map(x => <span key={x} className="ib-tag"><i style={{ background: colour(x) }} />{x}</span>)}</td>
+          <td>{c.tags.map(x => <span key={x} className="ib-tag" style={tagStyle(colour(x))}>{x}</span>)}</td>
           <td className="small muted">{c.last ? shortDate(c.last) : '–'}{c.threads > 0 && <small> · {c.threads} thread{c.threads === 1 ? '' : 's'}</small>}</td>
           <td className="ib-cacts">{write && <button className="link-btn tiny" onClick={() => write(c.email)} aria-label={`Email ${c.name}`}>{I.send}Email</button>}{c.record && <RecordLink r={c.record}>Record</RecordLink>}</td>
         </tr>)}</tbody></table>}

@@ -24,9 +24,15 @@ function tokens(q: string): string[] {
   if (cur) out.push(cur);
   return out;
 }
-function matches(t: MockThread, tok: string): boolean {
-  if (tok.startsWith('-')) return !matches(t, tok.slice(1));
-  if (tok.startsWith('{') && tok.endsWith('}')) return tokens(tok.slice(1, -1)).some(x => matches(t, x));
+// "me" is your main Gmail address. As in Gmail, a conversation matches "-from:me" when any message in it is from
+// someone else (a search looks at each message), and newer_than / category are taken as matching.
+function matches(t: MockThread, tok: string, me = ''): boolean {
+  const mine = (m: MockMsg) => !!me && m.from.toLowerCase().includes(me);
+  if (tok === '-from:me') return t.messages.some(m => !mine(m));
+  if (tok === 'from:me') return t.messages.some(mine);
+  if (/^-?(newer_than|category):/.test(tok)) return true;
+  if (tok.startsWith('-')) return !matches(t, tok.slice(1), me);
+  if (tok.startsWith('{') && tok.endsWith('}')) return tokens(tok.slice(1, -1)).some(x => matches(t, x, me));
   const [op, ...rest] = tok.split(':'); const val = rest.join(':').replace(/^"|"$/g, '').toLowerCase();
   const any = (f: (m: MockMsg) => string | undefined) => t.messages.some(m => (f(m) || '').toLowerCase().includes(val));
   if (!rest.length) { const w = tok.toLowerCase().replace(/^"|"$/g, ''); return t.messages.some(m => (m.subject + ' ' + (m.text || m.html || '')).toLowerCase().includes(w)); }
@@ -81,7 +87,7 @@ export function mockGmail(state: GmailState) {
     if (path === '/threads') {
       const q = u.searchParams.get('q') || '';
       // as in Gmail, the Bin is left out of every search that doesn't ask for it
-      const found = state.threads.filter(t => (/\bin:trash\b/.test(q) || !t.labels.includes('TRASH')) && tokens(q).every(tok => matches(t, tok)))
+      const found = state.threads.filter(t => (/\bin:trash\b/.test(q) || !t.labels.includes('TRASH')) && tokens(q).every(tok => matches(t, tok, (state.sendAs.find(x => x.isPrimary)?.sendAsEmail || '').toLowerCase())))
         .sort((a, b) => Date.parse(b.messages.at(-1)!.date) - Date.parse(a.messages.at(-1)!.date));
       const size = +(u.searchParams.get('maxResults') || 100), from = +(u.searchParams.get('pageToken') || 0);
       const page = found.slice(from, from + size);

@@ -267,6 +267,62 @@ describe('the Inbox API with Gmail connected', () => {
     } finally { state.threads = keep; }
   });
 
+  it('the Inbox shows every email you’ve received: starred ones Gmail has moved out of its inbox, archived and labelled ones too', async () => {
+    const keep = state.threads;
+    state.threads = [...keep,
+      { id: 'starOut', labels: ['STARRED'], messages: [{ id: 'so1', from: 'Ana <ana@lumilabs.test>', to: 'me@asani.test', subject: 'Final formula sign-off', date: ago(4), text: 'Signed' }] },
+      { id: 'archived', labels: ['Label_7'], messages: [{ id: 'ar1', from: 'Bank <alerts@bank.test>', to: 'me@asani.test', subject: 'Statement ready', date: ago(6), text: 'Hi' }] },
+      // a conversation you started and they answered
+      { id: 'answered', labels: ['SENT'], messages: [
+        { id: 'an1', from: 'me@asani.test', to: 'jo@press.test', subject: 'Samples', date: ago(10), text: 'Shall I send some?' },
+        { id: 'an2', from: 'Jo <jo@press.test>', to: 'me@asani.test', subject: 'Re: Samples', date: ago(7), text: 'Yes please' }] },
+    ];
+    try {
+      const ids = async (q = '') => (await json('/inbox/threads' + q)).body.threads.map((t: any) => t.id);
+      const inbox = await ids();
+      expect(inbox).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 't1', 't2', 't3']));
+      expect(inbox).not.toContain('t4');                                    // only things you sent: that's Sent
+      expect(await ids('?mailbox=me@asani.test')).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered']));
+      expect(await ids('?view=starred')).toEqual(expect.arrayContaining(['starOut', 't3']));
+      expect(await ids('?view=sent')).toEqual(expect.arrayContaining(['t4', 'answered']));
+    } finally { state.threads = keep; }
+  });
+
+  it('new mail becomes a notification in the bell, and goes once it’s read', async () => {
+    const before = state.threads.map(t => ({ ...t, labels: [...t.labels] }));
+    state.threads.push({ id: 'fresh', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'fr1', from: 'Nadia Khan <nadia@shop.test>', to: 'hello@asani.test', subject: 'Restock date?', date: ago(0.1), text: 'When?' }] });
+    try {
+      let mail = (await json('/notifications/mail')).body.items;
+      const n = mail.find((i: any) => i.key === 'mfresh:fr1');
+      expect(n).toMatchObject({ kind: 'mail', title: 'New email from Nadia Khan: “Restock date?”', link: '/inbox?t=fresh', read: false });
+      expect(mail.some((i: any) => i.link === '/inbox?t=t3')).toBe(false);   // already read
+      expect((await json('/notifications')).body.items.some((i: any) => i.key === 'mfresh:fr1')).toBe(true);
+      // a second email in the same conversation is a new alert
+      state.threads.at(-1)!.messages.push({ id: 'fr2', from: 'Nadia Khan <nadia@shop.test>', to: 'hello@asani.test', subject: 'Re: Restock date?', date: ago(0.05), text: 'Also…' });
+      mail = (await json('/notifications/mail')).body.items;
+      expect(mail.map((i: any) => i.key)).toContain('mfresh:fr2');
+      // read it and it goes
+      await json('/inbox/threads/fresh/read', 'POST', {});
+      mail = (await json('/notifications/mail')).body.items;
+      expect(mail.some((i: any) => i.key.startsWith('mfresh'))).toBe(false);
+      // someone without Gmail connected gets none, and it can be turned off
+      expect((await json('/notifications/mail', 'GET', undefined, other.cookie)).body.items).toEqual([]);
+    } finally { state.threads = before; }
+  });
+
+  it('the tags in the sidebar keep the order you put them in', async () => {
+    const order = (await json('/inbox/status')).body.tags.map((t: any) => t.tag);
+    const want = [...order].reverse();
+    const saved = (await json('/inbox/prefs', 'PUT', { tagOrder: want })).body;
+    expect(saved.tagOrder).toEqual(want);
+    const s = (await json('/inbox/status')).body;
+    expect(s.tags.map((t: any) => t.tag)).toEqual(want);
+    // saving rules keeps the order
+    await json('/inbox/prefs', 'PUT', { rules: s.rules });
+    expect((await json('/inbox/status')).body.tags.map((t: any) => t.tag)).toEqual(want);
+    await json('/inbox/prefs', 'PUT', { tagOrder: [] });
+  });
+
   it('separates the hello@ alias from the main mailbox, and shows favourites and sent mail', async () => {
     const ids = async (q: string) => (await json('/inbox/threads?' + q)).body.threads.map((t: any) => t.id);
     expect(await ids('mailbox=hello@asani.test')).toEqual(['t2']);

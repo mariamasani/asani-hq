@@ -57,8 +57,34 @@ function Bell() {
   const { open: openRec, version } = useActions();
   const { toast } = useSession();
   const nav = useNavigate();
-  const load = () => api('/notifications').then(setData).catch(() => {});
+  const { can } = useSession();
+  const seenMail = useRef<Set<string> | null>(null);
+  // new emails: a toast here and, if you've allowed it, a desktop alert, for each message not seen before
+  const announce = (items: any[]) => {
+    const mail = items.filter(i => i.kind === 'mail' && !i.read);
+    if (seenMail.current) {
+      const fresh = mail.filter(i => !seenMail.current!.has(i.key));
+      if (fresh.length) {
+        toast(fresh.length === 1 ? fresh[0].title : `${fresh.length} new emails`);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') for (const n of fresh.slice(0, 3)) {
+          try { const d = new Notification('Aṣani HQ · New email', { body: n.title.replace(/^New email from /, ''), tag: n.key, icon: '/favicon.png' }); d.onclick = () => { window.focus(); nav(n.link); d.close(); }; } catch { /* not allowed here */ }
+        }
+      }
+    }
+    seenMail.current = new Set([...(seenMail.current || []), ...mail.map(i => i.key)]);
+  };
+  const load = () => api('/notifications').then(d => { announce(d.items); setData(d); }).catch(() => {});
   useEffect(() => { load(); const t = setInterval(load, 5 * 60000); return () => clearInterval(t); }, [version]);
+  // the quick check for new mail, every minute while the tab is open
+  useEffect(() => {
+    if (!can('inbox', 'view')) return;
+    const check = () => { if (document.visibilityState === 'hidden') return;
+      api('/notifications/mail').then(r => { announce(r.items); setData(d => { const items = [...r.items, ...d.items.filter(i => i.kind !== 'mail')]; return { items, unread: items.filter(i => !i.read).length }; }); }).catch(() => {}); };
+    const t = setInterval(check, Number((globalThis as any).__mailCheckMs) || 60000);
+    return () => clearInterval(t);
+  }, []);
+  const [perm, setPerm] = useState(() => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
+  const allow = async () => { try { setPerm(await Notification.requestPermission()); } catch { /* fine */ } };
   const local = (fn: (i: any) => any, keep = (_: any) => true) => setData(d => { const items = d.items.filter(keep).map(fn); return { items, unread: items.filter(i => !i.read).length }; });
   const send = (path: string, keys?: string[]) => api(path, { method: 'POST', body: keys ? { keys } : {} }).catch((e: any) => { toast(e.message); load(); });
   // opening one marks just that one read
@@ -77,10 +103,11 @@ function Bell() {
         <div className="notes-head"><h3>Notifications</h3><span className="spacer" />
           {data.items.length > 0 && <><button className="notes-act" onClick={readAll} disabled={!data.unread}>Read all</button><button className="notes-act" onClick={clearAll}>Clear all</button></>}
           <Link className="notes-act" to="/settings?tab=profile" onClick={() => setOpen(false)} aria-label="Notification preferences" title="Preferences">{I.settings}</Link></div>
+        {perm === 'default' && can('inbox', 'view') && <button className="notes-allow small" onClick={allow}>{I.bell}Also alert me on this computer when new mail arrives</button>}
         {!data.items.length ? <p className="small muted" style={{ padding: '4px 10px 10px' }}>All quiet. Nothing needs you right now.</p> :
           groups.map(g => <div key={g.label} className="notes-group"><div className="notes-day">{g.label}</div>
             {g.items.map(n => <button key={n.key} className={'note' + (n.read ? ' read' : ' unread')} data-key={n.key} onClick={() => go(n)}>
-              <span className="swatch" style={{ background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--accent-pink)' : 'var(--powder)' }} />
+              <span className="swatch" style={{ background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--accent-pink)' : n.kind === 'mail' ? 'var(--butter, #E9D9A6)' : 'var(--powder)' }} />
               <span className="note-body"><span className="note-title">{n.title}</span>{n.at && n.kind === 'assigned' && <span className="tiny muted">{ago(n.at)}</span>}</span>
               {!n.read && <i className="note-dot" aria-label="Unread" />}
             </button>)}</div>)}

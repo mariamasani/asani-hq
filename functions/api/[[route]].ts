@@ -1368,7 +1368,7 @@ app.get('/inbox/status', async c => {
   if (st.connected) try { [boxes, senders] = await Promise.all([gmail_.mailboxes(c.env, u.id), gmail_.sendAddresses(c.env, u.id)]); } catch { /* shown as not loaded */ }
   return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes, canSend: may(c, 'inbox', 'create'), canDelete: may(c, 'inbox', 'delete'),
     senders: senders.map(x => ({ address: x.address, name: x.name, primary: x.primary, signature: !!x.signature })),
-    tags: allTags(known, p.rules, used), known: known.length });
+    tags: gmail_.orderTags(allTags(known, p.rules, used), p.tagOrder), tagOrder: p.tagOrder, known: known.length });
 });
 app.get('/inbox/threads', async c => {
   const q = (k: string) => c.req.query(k) || null;
@@ -1435,7 +1435,7 @@ app.post('/inbox/send', async c => {
 app.get('/inbox/contacts', async c => c.json(await gmail_.contacts(c.env, c.get('user').id)));
 app.put('/inbox/prefs', async c => {
   const b = await c.req.json<any>().catch(() => ({}));
-  const saved = await gmail_.savePrefs(c.env, c.get('user').id, { rules: b.rules, mailboxes: b.mailboxes });
+  const saved = await gmail_.savePrefs(c.env, c.get('user').id, { rules: b.rules, mailboxes: b.mailboxes, tagOrder: b.tagOrder });
   return c.json(saved);
 });
 
@@ -1469,7 +1469,7 @@ app.get('/notifications', async c => {
 });
 async function collectNotes(c: Context<{ Bindings: Env; Variables: Vars }>): Promise<any[]> {
   const u = c.get('user');
-  const prefs = { assigned: true, due: true, compliance: true, stock: true, integrations: true, ...(JSON.parse(u.settings || '{}').notify || {}) };
+  const prefs = { assigned: true, due: true, compliance: true, stock: true, integrations: true, mail: true, ...(JSON.parse(u.settings || '{}').notify || {}) };
   const items: any[] = [];
   const today = new Date().toISOString().slice(0, 10);
   if (prefs.assigned) {
@@ -1492,6 +1492,7 @@ async function collectNotes(c: Context<{ Bindings: Env; Variables: Vars }>): Pro
   if (prefs.stock && may(c, 'commerce') && shopifyConfigured(c.env)) {
     try { const inv: any = await inventory(c.env); for (const p of inv.products || []) if (p.state !== 'ok') items.push({ key: 's' + p.id + ':' + p.state, kind: 'stock', title: `${p.title}: ${p.state === 'out' ? 'out of stock' : 'time to reorder'}`, link: '/commerce/inventory', at: now(), read: false }); } catch { /* shown on the integrations page */ }
   }
+  if (prefs.mail) items.push(...await mailNotes(c));
   if (prefs.integrations && can.manageUsers(u)) {
     const { results } = await c.env.DB.prepare('SELECT * FROM integration_status WHERE last_error IS NOT NULL').all<any>();
     for (const r of results) items.push({ key: 'i' + r.provider + ':' + (r.last_error_at || ''), kind: 'integration', title: `${r.provider} sync problem: ${r.last_error}`, link: '/settings?tab=integrations', at: r.last_error_at, read: false });
@@ -1500,6 +1501,24 @@ async function collectNotes(c: Context<{ Bindings: Env; Variables: Vars }>): Pro
   const state = await noteState(c.env, u.id);
   return items.filter(i => !state.get(i.key)?.cleared_at).map(i => ({ ...i, read: i.read || !!state.get(i.key)?.read_at }));
 }
+// new emails in your Gmail (only once it's connected to the Inbox); each new message is its own alert
+async function mailNotes(c: Context<{ Bindings: Env; Variables: Vars }>, fresh = false) {
+  const u = c.get('user');
+  if (!may(c, 'inbox')) return [];
+  try {
+    if (!(await gmail_.gmailState(c.env, u.id)).connected) return [];
+    return (await gmail_.newMail(c.env, u.id, fresh)).map(m => ({ key: 'm' + m.id + ':' + m.msg, kind: 'mail', title: `New email from ${m.from}: “${m.subject.slice(0, 80)}”`, link: '/inbox?t=' + encodeURIComponent(m.id), at: m.at, read: false }));
+  } catch { return []; }
+}
+// the bell's quick check for new mail, every minute: just the mail alerts, with what you've read or cleared
+app.get('/notifications/mail', async c => {
+  const u = c.get('user');
+  const notify = { mail: true, ...(JSON.parse(u.settings || '{}').notify || {}) };
+  if (!notify.mail) return c.json({ items: [] });
+  const state = await noteState(c.env, u.id);
+  const items = (await mailNotes(c)).filter(i => !state.get(i.key)?.cleared_at).map(i => ({ ...i, read: !!state.get(i.key)?.read_at }));
+  return c.json({ items });
+});
 const NOTE_STATE = 'CREATE TABLE IF NOT EXISTS notification_state (user_id TEXT NOT NULL, key TEXT NOT NULL, read_at TEXT, cleared_at TEXT, PRIMARY KEY (user_id, key))';
 async function noteState(env: Env, userId: string) {
   await env.DB.prepare(NOTE_STATE).run();

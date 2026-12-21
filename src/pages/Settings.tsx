@@ -28,13 +28,13 @@ export default function Settings() {
 // sections every team member can open whatever their team: Home, their own Inbox and the Planner
 const ALWAYS_OPEN = ['overview', 'inbox', 'planner'];
 const NOTIFY = [['assigned', 'Someone assigns me something'], ['due', 'My tasks are due or overdue'], ['compliance', 'Compliance documents are missing or due for review'],
-  ['stock', 'Stock needs reordering'], ['integrations', 'An integration stops syncing (admins)']];
+  ['stock', 'Stock needs reordering'], ['mail', 'New email arrives in my Gmail (Inbox)'], ['integrations', 'An integration stops syncing (admins)']];
 function Profile() {
   const { me, refresh, toast } = useSession();
   const u = me.user, s = u.settings || {};
   const [p, setP] = useState({ name: u.name, title: u.title });
   const [prefs, setPrefs] = useState({ home: s.home || '/', plannerView: s.plannerView || 'week', density: s.density || 'comfortable', adobeKit: s.adobeKit || '' });
-  const [notify, setNotify] = useState<Record<string, boolean>>({ assigned: true, due: true, compliance: true, stock: true, integrations: true, ...(s.notify || {}) });
+  const [notify, setNotify] = useState<Record<string, boolean>>({ assigned: true, due: true, compliance: true, stock: true, mail: true, integrations: true, ...(s.notify || {}) });
   const [pw, setPw] = useState({ current: '', next: '' });
   const [err, setErr] = useState<string | null>(null);
   const sessions = useApi<any[]>('/me/sessions');
