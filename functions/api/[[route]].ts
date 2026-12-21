@@ -1433,6 +1433,14 @@ app.post('/inbox/send', async c => {
   } catch (e) { return inboxError(c, e); }
 });
 app.get('/inbox/contacts', async c => c.json(await gmail_.contacts(c.env, c.get('user').id)));
+// make someone a favourite (or not): their unread emails sit at the top of the Inbox as top priority
+app.put('/inbox/contacts/favourite', async c => {
+  const b = await c.req.json<any>().catch(() => ({}));
+  const email = String(b.email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return c.json({ error: 'That isn’t an email address' }, 400);
+  await gmail_.setFavourite(c.env, c.get('user').id, [{ email, name: b.name ? String(b.name).slice(0, 100) : '' }], !!b.on);
+  return c.json({ ok: true, email, favourite: !!b.on });
+});
 app.put('/inbox/prefs', async c => {
   const b = await c.req.json<any>().catch(() => ({}));
   const saved = await gmail_.savePrefs(c.env, c.get('user').id, { rules: b.rules, mailboxes: b.mailboxes, tagOrder: b.tagOrder });

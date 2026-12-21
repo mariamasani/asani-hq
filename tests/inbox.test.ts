@@ -303,6 +303,40 @@ describe('the Inbox API with Gmail connected', () => {
     } finally { state.threads = keep; }
   });
 
+  it('your favourite people’s unread emails sit at the top of the Inbox as top priority, however far down they’d be', async () => {
+    const keep = state.threads;
+    // seventy newer emails, so the favourite's one is well past the first pages
+    const filler = Array.from({ length: 70 }, (_, i) => ({ id: 'f' + i, labels: ['INBOX'], messages: [{ id: 'fm' + i, from: `News ${i} <n${i}@news.test>`, to: 'me@asani.test', subject: 'News ' + i, date: ago(0.5 + i * 0.01), text: 'x' }] }));
+    state.threads = [...keep, ...filler,
+      { id: 'favOld', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'fo1', from: 'Lee <lee@studio.test>', to: 'me@asani.test', subject: 'Proofs', date: ago(20), text: 'New proofs' }] }];
+    const list = async (qs = '') => (await json('/inbox/threads' + qs)).body.threads as any[];
+    try {
+      // Lee became a favourite because their conversation was starred in Gmail
+      expect((await json('/inbox/contacts')).body.find((c: any) => c.email === 'lee@studio.test').favourite).toBe(true);
+      g.calls.length = 0;
+      let r = await list();
+      expect(r[0]).toMatchObject({ id: 'favOld', priority: true });
+      expect(r.filter(t => t.priority).map(t => t.id)).toEqual(['favOld']);
+      expect(r.slice(1, 4).map(t => t.id)).toEqual(['f0', 'f1', 'f2']);     // the rest newest first
+      // the Inbox itself sends Gmail no search words at all
+      expect(g.calls.some(c => c.path === '/threads' && !c.query.q)).toBe(true);
+      // in the main mailbox too, but not in the alias's
+      expect((await list('?mailbox=me@asani.test'))[0].id).toBe('favOld');
+      expect((await list('?mailbox=hello@asani.test')).some(t => t.id === 'favOld')).toBe(false);
+      // once read it takes its place by date again
+      state.threads.at(-1)!.labels = ['INBOX'];
+      expect((await list()).some(t => t.priority)).toBe(false);
+      // making someone a favourite from Contacts
+      expect((await json('/inbox/contacts/favourite', 'PUT', { email: 'N3@news.test', name: 'News 3', on: true })).body).toEqual({ ok: true, email: 'n3@news.test', favourite: true });
+      state.threads.find(t => t.id === 'f3')!.labels = ['INBOX', 'UNREAD'];
+      r = await list();
+      expect(r[0]).toMatchObject({ id: 'f3', priority: true });
+      await json('/inbox/contacts/favourite', 'PUT', { email: 'n3@news.test', on: false });
+      expect((await list()).some(t => t.priority)).toBe(false);
+      expect((await json('/inbox/contacts/favourite', 'PUT', { email: 'nope', on: true })).status).toBe(400);
+    } finally { state.threads = keep; }
+  });
+
   it('new mail becomes a notification in the bell, and goes once it’s read', async () => {
     const before = state.threads.map(t => ({ ...t, labels: [...t.labels] }));
     state.threads.push({ id: 'fresh', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'fr1', from: 'Nadia Khan <nadia@shop.test>', to: 'hello@asani.test', subject: 'Restock date?', date: ago(0.1), text: 'When?' }] });
@@ -391,12 +425,14 @@ describe('the Inbox API with Gmail connected', () => {
     expect((await json('/inbox/threads/nope')).status).toBe(404);
   });
 
-  it('stars and unstars in Gmail itself', async () => {
-    expect((await json('/inbox/threads/t2/star', 'POST', { starred: true })).body).toEqual({ ok: true, starred: true });
+  it('stars and unstars in Gmail itself, and makes the sender a favourite', async () => {
+    expect((await json('/inbox/threads/t2/star', 'POST', { starred: true })).body).toEqual({ ok: true, starred: true, favourites: ['shopper@gmail.com'] });
+    expect((await json('/inbox/contacts')).body.find((c: any) => c.email === 'shopper@gmail.com').favourite).toBe(true);
     expect(state.threads[1].labels).toContain('STARRED');
     expect((await json('/inbox/threads?view=starred')).body.threads.map((t: any) => t.id)).toEqual(['t2', 't3']);
     await json('/inbox/threads/t2/star', 'POST', { starred: false });
     expect(state.threads[1].labels).not.toContain('STARRED');
+    expect((await json('/inbox/contacts')).body.find((c: any) => c.email === 'shopper@gmail.com').favourite).toBe(false);
     const writes = g.calls.filter(c => c.method !== 'GET');
     expect(writes.every(c => /\/threads\/[^/]+\/modify$/.test(c.path))).toBe(true);
     expect(writes.flatMap(c => [...(c.body.addLabelIds || []), ...(c.body.removeLabelIds || [])]).every((l: string) => l === 'STARRED' || l === 'UNREAD')).toBe(true);

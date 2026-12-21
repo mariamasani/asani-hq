@@ -33,6 +33,10 @@ export async function ensureTables(env: Env) {
   await env.DB.prepare("ALTER TABLE inbox_contacts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'").run().catch(() => null);
   // the order you've dragged the tags into in the sidebar
   await env.DB.prepare("ALTER TABLE inbox_prefs ADD COLUMN tag_order TEXT NOT NULL DEFAULT '[]'").run().catch(() => null);
+  // your favourite people: their unread emails sit at the top of the Inbox as top priority
+  await env.DB.prepare('ALTER TABLE inbox_contacts ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0').run().catch(() => null);
+  // whether the people in your starred Gmail conversations have been made favourites yet (done once)
+  await env.DB.prepare('ALTER TABLE inbox_prefs ADD COLUMN fav_seeded INTEGER NOT NULL DEFAULT 0').run().catch(() => null);
   ready.add(env.DB);
 }
 
@@ -133,6 +137,8 @@ export type ThreadSummary = {
   from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean;
   // who the messages were written to (To and Cc, not who Gmail delivered them to)
   addressed: string[];
+  // an unread email from one of your favourite people: pinned to the top of the Inbox
+  priority?: boolean;
 };
 
 // Inbox: every email you've received, wherever Gmail has put it (starred, archived, under a label), not just
@@ -179,7 +185,9 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   const t = await token(env, userId);
   const [boxes, known, { rules }] = await Promise.all([mailboxes(env, userId, t), knownContacts(env), prefs(env, userId)]);
   const view: View = o.view in VIEW_Q ? o.view : 'inbox';
-  const parts = [VIEW_Q[view], view === 'inbox' ? receivedQ(boxes) : '', mailboxQuery(o.mailbox, boxes)];
+  // the Inbox sends Gmail no search words at all (nothing for Gmail to read differently): mail that's only things you
+  // sent is sorted out here, below
+  const parts = [VIEW_Q[view], mailboxQuery(o.mailbox, boxes)];
   let manual: string[] = [];
   if (o.tag) {
     const tq = tagQuery(o.tag, known, rules, boxes);
@@ -201,6 +209,16 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   const received = (s: ThreadSummary) => view !== 'inbox' || s.from.some(a => !self.includes(a.email));
   const threads: ThreadSummary[] = [];
   let next: string | null = null, page = o.page || null, failed = 0;
+  // top priority: unread emails from your favourite people, looked for on their own so none is ever missed
+  const plain = view === 'inbox' && !o.tag && !o.contact && !o.q;
+  const favs = plain ? await favourites(env, userId, t, boxes).catch(() => [] as string[]) : [];
+  const keep = (s: ThreadSummary) => (!sorting || inMailbox(s, box!.address, boxes)) && received(s);
+  const pinned: Promise<ThreadSummary[]> = favs.length && !o.page
+    ? gget(t, '/threads?' + new URLSearchParams({ q: [`is:unread {${favs.slice(0, 40).map(e => 'from:' + e).join(' ')}}`, mailboxQuery(o.mailbox, boxes)].filter(Boolean).join(' '), maxResults: '10' }))
+      .then(l => pool((l.threads || []).map((x: any) => x.id as string), 5, id => gget(t, `/threads/${id}?${meta}`).catch(() => null)))
+      .then(got => got.filter(Boolean).map(th => summarise(th, boxes, known, rules)).filter(keep))
+      .catch(() => [])
+    : Promise.resolve([]);
   for (let round = 0; round < (sorting || view === 'inbox' ? 3 : 1); round++) {
     const ids: string[] = [];
     if (!o.tag || tagQueryOk(o.tag, known, rules, boxes)) {
@@ -213,15 +231,18 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
     const got = await pool(ids, 5, id => gget(t, `/threads/${id}?${meta}`).catch(e => (e instanceof GmailError && e.status === 404 ? 'gone' : null)));
     // emails Gmail still wouldn't give are counted, so the page can say so and offer to try again
     failed += got.filter(x => x === null).length;
-    for (const th of got) if (th && th !== 'gone') { const s = summarise(th, boxes, known, rules); if ((!sorting || inMailbox(s, box!.address, boxes)) && received(s)) threads.push(s); }
+    for (const th of got) if (th && th !== 'gone') { const s = summarise(th, boxes, known, rules); if (keep(s)) threads.push(s); }
     if (!next || threads.length >= 20) break;
     page = next;
   }
+  for (const s of await pinned) if (!threads.some(x => x.id === s.id)) threads.push(s);
+  const favSet = new Set(favs);
+  for (const s of threads) if (s.unread && s.from.some(a => favSet.has(a.email))) s.priority = true;
   const ov = await overrides(env, userId, threads.map(x => x.id));
   for (const th of threads) { const o2 = ov.get(th.id); if (o2) th.tags = applyOverrides(th.auto, o2.added, o2.removed); }
   // a tag filter shows only threads that still carry the tag after your changes
   const shown = o.tag ? threads.filter(th => th.tags.some(x => x.toLowerCase() === o.tag!.toLowerCase())) : threads;
-  shown.sort((a, b) => b.date.localeCompare(a.date));
+  shown.sort((a, b) => Number(!!b.priority) - Number(!!a.priority) || b.date.localeCompare(a.date));
   // noting who you email with doesn't hold up the list
   defer(noteContacts(env, userId, threads, boxes));
   return { threads: shown, next, mailboxes: boxes, failed };
@@ -330,10 +351,46 @@ export async function trash(env: Env, userId: string, id: string, restore = fals
   return { ok: true, deleted: !restore };
 }
 
+// Starring an email makes the people who wrote it your favourites (and stars it in Gmail too); un-starring stops it
 export async function star(env: Env, userId: string, id: string, on: boolean) {
   const t = await token(env, userId);
   await gget(t, `/threads/${encodeURIComponent(id)}/modify`, { method: 'POST', body: JSON.stringify(on ? { addLabelIds: ['STARRED'] } : { removeLabelIds: ['STARRED'] }) });
-  return { ok: true, starred: on };
+  const [boxes, th] = await Promise.all([mailboxes(env, userId, t), gget(t, `/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From`)]);
+  const people = senders([th], boxes);
+  await setFavourite(env, userId, people, on);
+  return { ok: true, starred: on, favourites: people.map(p => p.email) };
+}
+
+// ── favourite people ─────────────────────────────────────────────────────
+// who wrote the messages in these conversations, leaving out you
+function senders(threads: any[], boxes: Mailbox[]) {
+  const self = boxes.map(b => b.address), out: Addr[] = [];
+  for (const th of threads) for (const m of th?.messages || []) for (const a of parseAddrs(header(m, 'From')))
+    if (!self.includes(a.email) && !out.some(x => x.email === a.email)) out.push(a);
+  return out;
+}
+export async function setFavourite(env: Env, userId: string, people: Addr[], on: boolean) {
+  await ensureTables(env);
+  if (!people.length) return;
+  await env.DB.batch(people.map(p => env.DB.prepare(`INSERT INTO inbox_contacts (user_id, email, name, favourite) VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id, email) DO UPDATE SET favourite = excluded.favourite, name = COALESCE(inbox_contacts.name, excluded.name)`)
+    .bind(userId, p.email.toLowerCase(), p.name || null, on ? 1 : 0)));
+}
+// your favourite people's addresses. The first time, everyone in your starred Gmail conversations becomes one.
+export async function favourites(env: Env, userId: string, t?: string, boxes?: Mailbox[]): Promise<string[]> {
+  await ensureTables(env);
+  const p = await env.DB.prepare('SELECT fav_seeded FROM inbox_prefs WHERE user_id = ?').bind(userId).first<any>();
+  if (!p?.fav_seeded) {
+    t = t || await token(env, userId);
+    boxes = boxes || await mailboxes(env, userId, t);
+    const list = await gget(t, '/threads?' + new URLSearchParams({ q: 'is:starred', maxResults: '50' }));
+    const got = await pool((list.threads || []).map((x: any) => x.id as string), 5, id => gget(t!, `/threads/${id}?format=metadata&metadataHeaders=From`).catch(() => null));
+    await setFavourite(env, userId, senders(got.filter(Boolean), boxes), true);
+    await env.DB.prepare(`INSERT INTO inbox_prefs (user_id, fav_seeded, updated_at) VALUES (?, 1, ?) ON CONFLICT(user_id) DO UPDATE SET fav_seeded = 1`)
+      .bind(userId, new Date().toISOString()).run();
+  }
+  const { results } = await env.DB.prepare('SELECT email FROM inbox_contacts WHERE user_id = ? AND favourite = 1').bind(userId).all<any>();
+  return results.map(r => String(r.email));
 }
 
 export async function setTags(env: Env, userId: string, id: string, added: string[], removed: string[]) {
@@ -362,14 +419,14 @@ export async function contacts(env: Env, userId: string) {
   await ensureTables(env);
   const [known, { rules }, boxes] = await Promise.all([knownContacts(env), prefs(env, userId), mailboxes(env, userId).catch(() => [] as Mailbox[])]);
   const { results } = await env.DB.prepare('SELECT * FROM inbox_contacts WHERE user_id = ? ORDER BY last_at DESC LIMIT 1000').bind(userId).all<any>();
-  const out = new Map<string, { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null }>();
+  const out = new Map<string, { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null; favourite: boolean }>();
   for (const r of results) {
     const own = autoTags({ from: [{ email: r.email, name: r.name }], to: [], subject: '', mailbox: r.mailbox, self: boxes.map(b => b.address) }, known, rules, boxes);
     const tags = [...new Set([...own, ...JSON.parse(r.tags || '[]')])];
     const k = known.find(x => x.email === r.email);
-    out.set(r.email, { email: r.email, name: r.name || k?.name || r.email, tags, last: r.last_at, threads: JSON.parse(r.threads).length, mailbox: r.mailbox, record: k ? { collection: k.collection, id: k.id } : null });
+    out.set(r.email, { email: r.email, name: r.name || k?.name || r.email, tags, last: r.last_at, threads: JSON.parse(r.threads).length, mailbox: r.mailbox, record: k ? { collection: k.collection, id: k.id } : null, favourite: !!r.favourite });
   }
-  for (const k of known) if (!out.has(k.email)) out.set(k.email, { email: k.email, name: k.name, tags: [k.tag], last: null, threads: 0, mailbox: null, record: { collection: k.collection, id: k.id } });
+  for (const k of known) if (!out.has(k.email)) out.set(k.email, { email: k.email, name: k.name, tags: [k.tag], last: null, threads: 0, mailbox: null, record: { collection: k.collection, id: k.id }, favourite: false });
   return [...out.values()];
 }
 

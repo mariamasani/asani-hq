@@ -2040,7 +2040,8 @@ describe('On a phone', () => {
     const post = async (path: string, body: any) => ((await (await call(env, path, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()) as any);
     const dk = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
     pid = (await post('/records/projects', { name: 'Phone launch', status: 'active', start: dk(-5), deadline: dk(30), milestones: [{ title: 'Samples approved', date: dk(4) }] })).id;
-    await post('/records/tasks', { title: 'Send Anne final feedback', status: 'not started', due: new Date(Date.now() + 3600000).toISOString(), project: pid });
+    // due in an hour, but still today when the tests run late in the evening
+    await post('/records/tasks', { title: 'Send Anne final feedback', status: 'not started', due: new Date(Math.min(Date.now() + 3600000, new Date().setHours(23, 59, 0, 0))).toISOString(), project: pid });
     await post('/records/tasks', { title: 'Buy clothes for the shoot', status: 'not started', due: dk(12) + 'T17:00:00.000Z' });
     await post('/records/expenses', { name: 'Brand strategy', amount: 100, date: dk(-1), category: 'marketing' });
     shop = mockShopify({ orders: [], products: [
@@ -2201,21 +2202,38 @@ describe('Inbox', () => {
     await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 5);
   });
 
-  it('filters by tag and shows favourites; starring goes to Gmail', async () => {
+  it('filters by tag; starring makes the sender a favourite, whose new emails sit at the top in pink', async () => {
     await visit('/inbox', '.ib-row');
     await page.click('.ib-tag-item:has-text("Manufacturer")');
     await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1);
     expect(await page.textContent('.ib-list-head h2')).toBe('Manufacturer');
     await page.click('.ib-list-head button:has-text("Clear")');
     await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 5);
-    await page.click('.ib-item:has-text("Favourites")');
-    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1 && !!document.querySelector('.ib-row[data-thread="th3"]'));
-    expect(await page.textContent('.ib-list-head h2')).toBe('Favourites');
-    await page.click('.ib-item:has-text("Inbox")');
-    await page.waitForSelector('.ib-row[data-thread="th4"]');
+    // no Favourites list any more
+    expect(await page.$$eval('.ib-rail .ib-item', b => b.map(x => x.textContent!.trim()))).not.toContain('Favourites');
     await page.click('.ib-row[data-thread="th4"] .ib-star');
     await page.waitForFunction(() => document.querySelector('.ib-row[data-thread="th4"] .ib-star')?.getAttribute('aria-pressed') === 'true');
     await expect.poll(() => state.threads[3].labels.includes('STARRED')).toBe(true);
+    // Jo writes again: their email jumps to the top, pink, as top priority
+    state.threads[3].labels.push('UNREAD');
+    try {
+      await page.click('[aria-label="Refresh"]');
+      await page.waitForFunction(() => document.querySelector('.ib-row')?.getAttribute('data-thread') === 'th4');
+      expect(await page.getAttribute('.ib-row[data-thread="th4"]', 'class')).toContain('priority');
+      expect(await page.textContent('.ib-row[data-thread="th4"] .ib-priority')).toBe('Top priority');
+      expect(await page.$$eval('.ib-row.priority', r => r.length)).toBe(1);
+      expect(await page.$eval('.ib-row.priority', r => getComputedStyle(r).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+      await page.screenshot({ path: `${shots}/inbox-top-priority.png` });
+    } finally { state.threads[3].labels = state.threads[3].labels.filter(l => l !== 'UNREAD'); }
+    // Contacts shows who's a favourite, and can change it
+    await page.click('.ib-item:has-text("Contacts")');
+    await page.waitForSelector('tr[data-contact="jo@glowmag.test"]');
+    expect(await page.getAttribute('tr[data-contact="jo@glowmag.test"] .ib-star', 'aria-pressed')).toBe('true');
+    await page.click('tr[data-contact="tom@yahoo.com"] .ib-star');
+    await page.waitForFunction(() => document.querySelector('tr[data-contact="tom@yahoo.com"] .ib-star')?.getAttribute('aria-pressed') === 'true');
+    await page.screenshot({ path: `${shots}/inbox-contacts-favourites.png` });
+    await page.click('tr[data-contact="tom@yahoo.com"] .ib-star');
+    await page.waitForFunction(() => document.querySelector('tr[data-contact="tom@yahoo.com"] .ib-star')?.getAttribute('aria-pressed') === 'false');
   });
 
   it('opens an email safely, with its attachment and the supplier it’s from, and marks it read', async () => {

@@ -2805,3 +2805,9 @@ table.t th { color: var(--ink-3); }
 .notes-allow { display: flex; align-items: center; gap: 8px; width: calc(100% - 12px); margin: 0 6px 8px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 10px; background: none; color: var(--ink-2); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
 .notes-allow:hover { border-style: solid; color: var(--ink); }
 .notes-allow svg { flex: none; width: 14px; height: 14px; }
+
+/* top priority: an unread email from one of your favourite people, pinned to the top of the Inbox in pink */
+.ib-row.priority { background: color-mix(in srgb, var(--blush) 38%, #fff); box-shadow: inset 3px 0 0 var(--accent-pink); }
+.ib-row.priority:hover, .ib-row.priority.on { background: color-mix(in srgb, var(--blush) 55%, #fff); }
+.ib-priority { flex: none; font-size: 10.5px; font-weight: 650; letter-spacing: .02em; color: #fff; background: var(--accent-pink); border-radius: 99px; padding: 1px 8px; }
+.ib-ctable .ib-star { position: static; }

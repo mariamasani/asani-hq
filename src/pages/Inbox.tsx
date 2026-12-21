@@ -11,10 +11,10 @@ import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, BRAND_PINK, replyRecipients, domainOf,
 
 type Tag = { tag: string; colour: string; source: 'records' | 'rule' | 'manual' | 'mailbox' };
 type Status = { available: boolean; connected: boolean; mailboxes: Mailbox[]; rules: TagRule[]; tags: Tag[]; customMailboxes: boolean; known: number; senders: Sender[]; canSend: boolean; canDelete?: boolean };
-type Thread = { id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; trashed?: boolean; count: number; from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean };
+type Thread = { id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; trashed?: boolean; count: number; from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean; priority?: boolean };
 type Message = { id: string; from: Addr | null; to: Addr[]; cc: Addr[]; date: string; html: string | null; text: string | null; snippet: string; attachments: { id: string; name: string; mime: string; size: number }[] };
 type FullThread = Thread & { messages: Message[]; records: { email: string; name: string; tag: string; collection: string; id: string }[] };
-type Contact = { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null };
+type Contact = { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null; favourite?: boolean };
 
 const FREEMAIL = /@(gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|aol|proton|protonmail|btinternet|sky|gmx)\./i;
 export const shortDate = (iso: string, now = new Date()) => {
@@ -177,8 +177,12 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   const canDelete = status.canDelete !== false;
   const star = async (t: Thread) => {
     patch(t.id, { starred: !t.starred });
-    try { await api(`/inbox/threads/${t.id}/star`, { body: { starred: !t.starred } }); }
-    catch (e: any) { patch(t.id, { starred: t.starred }); toast(e.message); }
+    try {
+      await api(`/inbox/threads/${t.id}/star`, { body: { starred: !t.starred } });
+      // their other emails change too (top priority or not), and so does Contacts
+      cache.delete('/inbox/contacts'); list.reload();
+      toast(t.starred ? 'No longer a favourite' : 'Favourite: their new emails go to the top of your Inbox');
+    } catch (e: any) { patch(t.id, { starred: t.starred }); toast(e.message); }
   };
   const boxLabel = (a: string | null) => status.mailboxes.find(m => m.address === a)?.label || '';
   const aliases = status.mailboxes.some(m => !m.primary);
@@ -201,8 +205,9 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
             <span className={'ib-box-dot' + (m.primary ? '' : ' alias')} /><span>{m.label}<small>{m.address}</small></span></button>)}
         </div>
         <div className="ib-group">
-          {VIEWS.map(v => <button key={v} className={'ib-item' + (view === v && !panel ? ' on' : '')} onClick={() => set({ view: v === 'inbox' ? null : v, panel: null })}>
-            {v === 'starred' ? I.star : v === 'sent' ? I.send : v === 'all' ? I.stack : v === 'trash' ? I.trash : I.inbox}<span>{VIEW_LABEL[v]}</span></button>)}
+          {/* no Favourites list: your favourite people's new emails sit at the top of the Inbox instead */}
+          {VIEWS.filter(v => v !== 'starred').map(v => <button key={v} className={'ib-item' + (view === v && !panel ? ' on' : '')} onClick={() => set({ view: v === 'inbox' ? null : v, panel: null })}>
+            {v === 'sent' ? I.send : v === 'all' ? I.stack : v === 'trash' ? I.trash : I.inbox}<span>{VIEW_LABEL[v]}</span></button>)}
           <button className={'ib-item' + (panel === 'contacts' ? ' on' : '')} onClick={() => set({ panel: panel === 'contacts' ? null : 'contacts' })}>{I.users}<span>Contacts</span></button>
         </div>
         <RailTags tags={status.tags} on={tag} pick={t => set({ tag: tag === t ? null : t, panel: null })} />
@@ -227,11 +232,12 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
               const others = [...t.from, ...t.to].filter(a => !status.mailboxes.some(m => m.address === a.email));
               const people = view === 'sent' ? t.to.filter(a => !status.mailboxes.some(m => m.address === a.email)) : t.from.filter(a => !status.mailboxes.some(m => m.address === a.email));
               const names = (people.length ? people : others.length ? others : t.from).slice(0, 3).map(who).join(', ');
-              return <li key={t.id} className={'ib-row' + (t.unread ? ' unread' : '') + (open === t.id ? ' on' : '')} data-thread={t.id} onMouseEnter={() => warm(t.id)} onMouseLeave={() => clearTimeout(hoverTimer.current)}>
-                <button className={'ib-star' + (t.starred ? ' on' : '')} onClick={() => star(t)} aria-label={t.starred ? 'Remove from favourites' : 'Add to favourites'} aria-pressed={t.starred}>{I.star}</button>
+              return <li key={t.id} className={'ib-row' + (t.unread ? ' unread' : '') + (t.priority ? ' priority' : '') + (open === t.id ? ' on' : '')} data-thread={t.id} onMouseEnter={() => warm(t.id)} onMouseLeave={() => clearTimeout(hoverTimer.current)}>
+                <button className={'ib-star' + (t.starred ? ' on' : '')} onClick={() => star(t)} aria-label={t.starred ? 'Remove from favourites' : 'Add to favourites'} title={t.starred ? 'Favourite person' : 'Make the sender a favourite: their new emails go to the top'} aria-pressed={t.starred}>{I.star}</button>
                 <button className="ib-row-main" onClick={() => set({ t: t.id }, true)}>
                   <span className="ib-row-top"><span className="ib-from">{names}{t.count > 1 && <span className="ib-count">{t.count}</span>}</span>
                     {!mailbox && aliases && t.mailbox && !status.mailboxes.find(m => m.address === t.mailbox)?.primary && <span className="ib-to">{boxLabel(t.mailbox)}</span>}
+                    {t.priority && <span className="ib-priority">Top priority</span>}
                     {t.attachments && <span className="ib-clip" aria-label="Has attachments">{I.clip}</span>}
                     <time className="ib-date" dateTime={t.date}>{shortDate(t.date)}</time></span>
                   <span className="ib-subject">{t.subject}</span>
@@ -478,14 +484,25 @@ function Contacts({ colour, pick, write }: { colour: (t: string) => string; pick
   const [q, setQ] = useState(''); const [tag, setTag] = useState('');
   const rows = (list.data || []).filter(c => (!q || (c.name + ' ' + c.email).toLowerCase().includes(q.toLowerCase())) && (!tag || c.tags.includes(tag)));
   const tags = [...new Set((list.data || []).flatMap(c => c.tags))];
+  const { toast } = useSession();
+  // favourites: their unread emails sit at the top of the Inbox, in pink, as top priority
+  const fav = async (c: Contact) => {
+    const on = !c.favourite;
+    list.setData(d => d && d.map(x => x.email === c.email ? { ...x, favourite: on } : x));
+    try {
+      await api('/inbox/contacts/favourite', { method: 'PUT', body: { email: c.email, name: c.name, on } });
+      for (const k of [...cache.keys()]) if (k.startsWith('/inbox/threads?')) cache.delete(k);
+    } catch (e: any) { list.setData(d => d && d.map(x => x.email === c.email ? { ...x, favourite: !on } : x)); toast(e.message); }
+  };
   return <section className="ib-list ib-contacts" aria-label="Contacts">
     <div className="ib-list-head"><h2>Contacts</h2><span className="spacer" />
       <input className="ib-filter" type="search" placeholder="Find someone" value={q} onChange={e => setQ(e.target.value)} aria-label="Find someone" />
       {!!tags.length && <select value={tag} onChange={e => setTag(e.target.value)} aria-label="Filter contacts by tag"><option value="">Every tag</option>{tags.map(t => <option key={t}>{t}</option>)}</select>}
     </div>
     {list.loading && !list.data ? <Loading what="contacts" /> : !rows.length ? <div className="ib-empty"><p className="small muted">{q || tag ? 'Nobody matches.' : 'People you email with appear here, along with the suppliers and creators in your records.'}</p></div>
-      : <table className="ib-ctable"><thead><tr><th>Name</th><th>Tags</th><th>Last email</th><th /></tr></thead>
+      : <table className="ib-ctable"><thead><tr><th aria-label="Favourite" /><th>Name</th><th>Tags</th><th>Last email</th><th /></tr></thead>
         <tbody>{rows.map(c => <tr key={c.email} data-contact={c.email}>
+          <td><button className={'ib-star' + (c.favourite ? ' on' : '')} onClick={() => fav(c)} aria-pressed={!!c.favourite} aria-label={c.favourite ? `${c.name} is a favourite` : `Make ${c.name} a favourite`} title={c.favourite ? 'Favourite: their new emails go to the top of your Inbox' : 'Make a favourite'}>{I.star}</button></td>
           <td><button className="link-btn ib-cname" onClick={() => pick(c.email)}><b>{c.name}</b><small>{c.email}</small></button></td>
           <td>{c.tags.map(x => <span key={x} className="ib-tag" style={tagStyle(colour(x))}>{x}</span>)}</td>
           <td className="small muted">{c.last ? shortDate(c.last) : '–'}{c.threads > 0 && <small> · {c.threads} thread{c.threads === 1 ? '' : 's'}</small>}</td>
