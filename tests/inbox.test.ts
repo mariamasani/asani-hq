@@ -276,6 +276,10 @@ describe('the Inbox API with Gmail connected', () => {
       { id: 'longStar', labels: ['STARRED', 'SENT'], messages: Array.from({ length: 12 }, (_, i) => i % 2
         ? { id: 'ls' + i, from: 'Mariam <me@asani.test>', to: 'anne@factory.test', subject: 'Re: Body Cream', date: ago(30 - i), text: 'Thanks Anne' }
         : { id: 'ls' + i, from: 'Anne <anne@factory.test>', to: 'me@asani.test', subject: i ? 'Re: Body Cream' : 'Body Cream', date: ago(30 - i), text: 'Hi Mariam' }) },
+      // a long starred conversation with one message you once deleted: Gmail applies "-in:trash" to the whole
+      // conversation, so it must never be asked for
+      { id: 'binnedOne', labels: [], messages: Array.from({ length: 8 }, (_, i) => ({ id: 'bo' + i, labels: i === 3 ? ['TRASH'] : ['INBOX', 'STARRED'],
+        from: i % 2 ? 'Mariam <me@asani.test>' : 'Eimear <eimear@agency.test>', to: i % 2 ? 'eimear@agency.test' : 'me@asani.test', subject: 'Asani', date: ago(40 - i), text: 'Call on Wednesday' })) },
       // a conversation you started and they answered
       { id: 'answered', labels: ['SENT'], messages: [
         { id: 'an1', from: 'me@asani.test', to: 'jo@press.test', subject: 'Samples', date: ago(10), text: 'Shall I send some?' },
@@ -284,9 +288,14 @@ describe('the Inbox API with Gmail connected', () => {
     try {
       const ids = async (q = '') => (await json('/inbox/threads' + q)).body.threads.map((t: any) => t.id);
       const inbox = await ids();
-      expect(inbox).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 'longStar', 't1', 't2', 't3']));
-      // never "-from:me": Gmail would drop every conversation you've replied in
-      expect(g.calls.filter(c => c.path === '/threads').every(c => !/-from:/.test(c.query.q || ''))).toBe(true);
+      expect(inbox).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 'longStar', 'binnedOne', 't1', 't2', 't3']));
+      expect(await ids('?view=all')).toContain('binnedOne');
+      // no minus at all in the Inbox and All mail searches: Gmail would drop whole conversations
+      expect(g.calls.filter(c => c.path === '/threads' && !/in:trash|in:sent|is:unread/.test(c.query.q || '')).every(c => !/(^|[\s{])-/.test(c.query.q || ''))).toBe(true);
+      // everything in Favourites is in the Inbox too
+      const favs = await ids('?view=starred');
+      const all = await ids();
+      expect(favs.filter((f: string) => !all.includes(f))).toEqual([]);
       expect(inbox).not.toContain('t4');                                    // only things you sent: that's Sent
       expect(await ids('?mailbox=me@asani.test')).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 'longStar']));
       expect(await ids('?view=starred')).toEqual(expect.arrayContaining(['starOut', 't3']));

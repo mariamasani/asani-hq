@@ -1,7 +1,7 @@
 // A stand-in for the Gmail API, for tests only: a mailbox held in memory that answers the calls Aṣani HQ makes
 // (send-as addresses, thread search, thread reads, star / mark read, attachments) the way Gmail does,
 // including the search operators it relies on: in:, is:, from:, to:, cc:, deliveredto:, subject:, -negation and {OR groups}.
-export type MockMsg = { id: string; from: string; to: string; cc?: string; deliveredTo?: string; subject: string; date: string; html?: string; text?: string;
+export type MockMsg = { id: string; labels?: string[]; from: string; to: string; cc?: string; deliveredTo?: string; subject: string; date: string; html?: string; text?: string;
   attachments?: { id: string; name: string; mime: string; data: string }[] };
 export type MockThread = { id: string; labels: string[]; messages: MockMsg[] };
 export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string; signature?: string; verificationStatus?: string }[];
@@ -35,11 +35,13 @@ function matches(t: MockThread, tok: string, me = '', self: string[] = []): bool
   if (tok.startsWith('{') && tok.endsWith('}')) return tokens(tok.slice(1, -1)).some(x => matches(t, x, me, self));
   if (tok.startsWith('deliveredto:') && tok.slice(12).toLowerCase() === me && t.messages.some(m => !mine(m))) return true;
   const [op, ...rest] = tok.split(':'); const val = rest.join(':').replace(/^"|"$/g, '').toLowerCase();
+  const has = (l: string) => t.messages.some(m => (m.labels || t.labels).includes(l));
   const any = (f: (m: MockMsg) => string | undefined) => t.messages.some(m => (f(m) || '').toLowerCase().includes(val));
   if (!rest.length) { const w = tok.toLowerCase().replace(/^"|"$/g, ''); return t.messages.some(m => (m.subject + ' ' + (m.text || m.html || '')).toLowerCase().includes(w)); }
   switch (op) {
-    case 'in': return val === 'inbox' ? t.labels.includes('INBOX') : val === 'sent' ? t.labels.includes('SENT') : t.labels.includes(val.toUpperCase());
-    case 'is': return val === 'starred' ? t.labels.includes('STARRED') : val === 'unread' ? t.labels.includes('UNREAD') : false;
+    // labels belong to each message (a message can be in the Bin on its own); a thread without its own per-message labels shares the thread's
+    case 'in': return has(val === 'inbox' ? 'INBOX' : val === 'sent' ? 'SENT' : val.toUpperCase());
+    case 'is': return val === 'starred' ? has('STARRED') : val === 'unread' ? has('UNREAD') : false;
     case 'from': return any(m => m.from);
     case 'to': return any(m => m.to);
     case 'cc': return any(m => m.cc);
@@ -60,7 +62,7 @@ export function mockGmail(state: GmailState) {
     if (m.text) parts.push({ mimeType: 'text/plain', body: full ? { data: b64url(m.text), size: m.text.length } : { size: m.text.length } });
     if (m.html) parts.push({ mimeType: 'text/html', body: full ? { data: b64url(m.html), size: m.html.length } : { size: m.html.length } });
     for (const a of m.attachments || []) parts.push({ mimeType: a.mime, filename: a.name, body: { attachmentId: a.id, size: a.data.length } });
-    return { id: m.id, threadId: t.id, labelIds: t.labels, internalDate: String(Date.parse(m.date)), snippet: (m.text || m.html || '').replace(/<[^>]+>/g, '').slice(0, 90),
+    return { id: m.id, threadId: t.id, labelIds: m.labels || t.labels, internalDate: String(Date.parse(m.date)), snippet: (m.text || m.html || '').replace(/<[^>]+>/g, '').slice(0, 90),
       payload: { mimeType: 'multipart/mixed', headers, parts } };
   };
   globalThis.fetch = (async (input: any, init?: any) => {
@@ -88,7 +90,8 @@ export function mockGmail(state: GmailState) {
     if (path === '/threads') {
       const q = u.searchParams.get('q') || '';
       // as in Gmail, the Bin is left out of every search that doesn't ask for it
-      const found = state.threads.filter(t => (/\bin:trash\b/.test(q) || !t.labels.includes('TRASH')) && tokens(q).every(tok => matches(t, tok, (state.sendAs.find(x => x.isPrimary)?.sendAsEmail || '').toLowerCase(), state.sendAs.map(x => x.sendAsEmail.toLowerCase()))))
+      // as in Gmail, Spam and the Bin are left out unless includeSpamTrash is asked for
+      const found = state.threads.filter(t => (u.searchParams.get('includeSpamTrash') === 'true' || !t.messages.every(m => (m.labels || t.labels).includes('TRASH'))) && tokens(q).every(tok => matches(t, tok, (state.sendAs.find(x => x.isPrimary)?.sendAsEmail || '').toLowerCase(), state.sendAs.map(x => x.sendAsEmail.toLowerCase()))))
         .sort((a, b) => Date.parse(b.messages.at(-1)!.date) - Date.parse(a.messages.at(-1)!.date));
       const size = +(u.searchParams.get('maxResults') || 100), from = +(u.searchParams.get('pageToken') || 0);
       const page = found.slice(from, from + size);
