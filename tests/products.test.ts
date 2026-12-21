@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { COLLECTION_MAP } from '../shared/collections';
 import {
   COSTING_BLANK, DEV_PIPELINE, PRODUCT_STATUS, cleanLog, complianceStatus, documentFolders, costing, devStage, launchProgress,
-  pricesFrom, productStatus, scenarioInputs, sortLog, statusForStage, supplierKind, suppliesProduct,
+  logVersions, pricesFrom, productStatus, scenarioInputs, sortLog, stageAfterEntry, statusForStage, supplierKind, suppliesProduct,
 } from '../shared/products';
 import { LAUNCH_STEPS } from '../functions/_lib/automations';
 import type { Env } from '../functions/_lib/core';
@@ -43,22 +43,45 @@ describe('product statuses and the pipeline', () => {
     expect(statusForStage('complete', 'discontinued')).toBe('discontinued');
   });
 
-  it('keeps a tidy development log: known kinds, dates, safe links, nothing empty', () => {
+  it('keeps a tidy development log: four kinds, each with its own details, dates, safe links, nothing empty', () => {
     const log = cleanLog([
-      { id: 'a', kind: 'sample feedback', date: '2026-03-02', text: ' Too sticky ', link: 'drive.google.com/file/d/x' },
-      { kind: 'gossip', date: 'soon', text: 'Called Lumi' },
+      { id: 'a', kind: 'sample review', date: '2026-03-02', text: ' Too sticky ', link: 'drive.google.com/file/d/x', sample: 'r1', version: 'V2', verdict: 'approved with changes',
+        criteria: { texture: { rating: 2, note: 'tacky' }, scent: { rating: 9 }, colour: { rating: 3 }, appearance: { note: '  ' } }, changes: 'Less wax', quote: 'not for reviews' },
+      { kind: 'gossip', date: 'soon', text: 'Called Lumi', maker: 'sup1', quote: '£2.10/unit', expected: '2026-04-01' },
       { kind: 'note', text: '   ' }, 'junk', null,
       { id: 'b', kind: 'conversation', date: '2026-01-10', text: 'Quote received', link: 'javascript:alert(1)' },
+      { id: 'c', kind: 'sample received', date: '2026-02-20', version: 'V2', reference: 'B-114', files: [{ id: 'f1', name: 'jar.jpg', url: '/api/files/f1/jar.jpg', mime: 'image/jpeg' }, { id: 'f2', name: 'evil', url: 'https://evil.test/x' }] },
+      { id: 'd', kind: 'sample received', date: '2026-02-21' },                     // nothing about it: dropped
+      { id: 'e', kind: 'sample review', date: '2026-02-22', verdict: 'maybe' },        // no verdict, notes or changes: dropped
+      { id: 'f', kind: 'sample request', date: '2026-02-01', text: 'Three shades', version: 'V2', expected: '2026-02-15' },   // the old name
     ])!;
-    expect(log).toHaveLength(3);
-    expect(log[0]).toEqual({ id: 'a', kind: 'sample feedback', date: '2026-03-02', text: 'Too sticky', link: 'https://drive.google.com/file/d/x' });
-    expect(log[1].kind).toBe('note');
+    expect(log.map(e => e.id)).toEqual(['a', log[1].id, 'b', 'c', 'f']);
+    expect(log[0]).toEqual({ id: 'a', kind: 'sample review', date: '2026-03-02', text: 'Too sticky', link: 'https://drive.google.com/file/d/x', maker: null, version: 'V2',
+      sample: 'r1', criteria: { texture: { rating: 2, note: 'tacky' } }, verdict: 'approved with changes', changes: 'Less wax' });
+    expect(log[1]).toMatchObject({ kind: 'conversation', maker: 'sup1', quote: '£2.10/unit' });   // unknown kinds read as a conversation
+    expect(log[1]).not.toHaveProperty('expected');                                                   // only a request has an expected date
     expect(log[1].date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(log[2].link).toBe('https://alert(1)'); // never a javascript: link
+    // an out-of-range score, an unknown criterion and a blank note are dropped
+    expect(log[3]).toMatchObject({ kind: 'sample received', reference: 'B-114', files: [{ id: 'f1', name: 'jar.jpg', url: '/api/files/f1/jar.jpg', mime: 'image/jpeg' }] });
+    expect(log[4]).toMatchObject({ kind: 'sample requested', text: 'Three shades', version: 'V2', expected: '2026-02-15' });
+    expect(cleanLog([{ kind: 'sample feedback', text: 'Shade 2' }, { kind: 'note', text: 'hi' }])!.map(e => e.kind)).toEqual(['sample review', 'conversation']);
     expect(cleanLog([])).toBeNull();
     expect(cleanLog('nope')).toBeNull();
-    expect(sortLog(log).map(e => e.id)[0]).toBe(log[1].id); // newest first: today's undated entry
+    // in time order, oldest first; newest first on request
+    expect(sortLog(log).map(e => e.id).slice(0, 4)).toEqual(['b', 'f', 'c', 'a']);
+    expect(sortLog(log, true)[0].id).toBe(log[1].id);   // today's undated entry
+    expect(logVersions(log)).toEqual(['V2']);
   });
+
+  it('logging a sample moves the development stage forward, never back', () => {
+    expect(stageAfterEntry({ kind: 'sample requested' }, 'in development')).toBe('awaiting samples');
+    expect(stageAfterEntry({ kind: 'sample received' }, 'awaiting samples')).toBe('reviewing samples');
+    expect(stageAfterEntry({ kind: 'sample review', verdict: 'approved' }, 'reviewing samples')).toBe('approved');
+    expect(stageAfterEntry({ kind: 'sample review', verdict: 'needs another round' }, 'reviewing samples')).toBe('reviewing samples');
+    expect(stageAfterEntry({ kind: 'sample requested' }, 'approved')).toBe('approved');
+    expect(stageAfterEntry({ kind: 'conversation' }, 'in development')).toBe('in development');
+  });;
 });
 
 describe('compliance', () => {

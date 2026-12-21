@@ -37,30 +37,76 @@ export function normaliseProduct<T extends Record<string, any>>(d: T): T {
   return { ...d, status: productStatus(d.status), dev_stage: devStage(d) };
 }
 
-// ── development log: notes, manufacturer conversations, sample requests and sample feedback, each with an optional link ──
-export const LOG_KINDS = ['note', 'conversation', 'sample request', 'sample feedback'];
-export type LogEntry = { id: string; kind: string; date: string; text: string; link?: string | null };
+// ── development log: four kinds of entry, each with its own details, in one timeline per product ──
+//   conversation      discussions, quotes, negotiations and updates with a manufacturer
+//   sample requested  what was asked for, from whom, and which version
+//   sample received   when it arrived, the version/reference, photos and files
+//   sample review     the team's assessment of a received sample: four criteria, a verdict and the changes wanted
+// Entries saved before (note, sample request, sample feedback) read as the nearest of these; their text is kept.
+export const LOG_KINDS = ['conversation', 'sample requested', 'sample received', 'sample review'];
+const LEGACY_LOG: Record<string, string> = { note: 'conversation', 'sample request': 'sample requested', 'sample feedback': 'sample review' };
+export const logKind = (k?: string | null) => (k && (LOG_KINDS.includes(k) ? k : LEGACY_LOG[k])) || 'conversation';
+export const REVIEW_CRITERIA = ['performance', 'texture', 'scent', 'appearance'] as const;
+export const VERDICTS = ['approved', 'approved with changes', 'needs another round', 'rejected'];
+export type LogFile = { id: string; name: string; url: string; mime?: string | null };
+export type Criterion = { rating?: number | null; note?: string | null };
+export type LogEntry = {
+  id: string; kind: string; date: string; text: string; link?: string | null;
+  maker?: string | null;          // the manufacturer (a supplier record)
+  version?: string | null;        // the sample / formula version, e.g. "V2" or "Shade 3"
+  quote?: string | null;          // conversation: a price, MOQ or terms worth keeping
+  expected?: string | null;       // sample requested: when it's due
+  reference?: string | null;      // sample received: the manufacturer's batch or sample reference
+  files?: LogFile[] | null;       // sample received: photos and files
+  sample?: string | null;         // sample review: the received entry it's about
+  criteria?: Partial<Record<(typeof REVIEW_CRITERIA)[number], Criterion>> | null;
+  verdict?: string | null; changes?: string | null;
+};
+const str = (v: unknown, n: number) => { const x = v == null ? '' : String(v).trim().slice(0, n); return x || null; };
+const day = (v: unknown) => /^\d{4}-\d{2}-\d{2}/.test(String(v || '')) ? String(v).slice(0, 10) : null;
+const safeLink = (v: unknown) => { const l = str(v, 1000); return l ? (/^https:\/\//i.test(l) || l.startsWith('/api/files/') ? l : 'https://' + l.replace(/^[a-z][\w+.-]*:(\/\/)?/i, '')) : null; };
 export function cleanLog(v: unknown): LogEntry[] | null {
   if (!Array.isArray(v)) return null;
   const out: LogEntry[] = [];
   for (const x of v.slice(0, 500)) {
     if (!x || typeof x !== 'object') continue;
-    const e = x as any;
-    const text = String(e.text || '').trim().slice(0, 5000);
-    if (!text) continue;
-    const link = e.link ? String(e.link).trim().slice(0, 1000) : null;
-    out.push({
-      id: String(e.id || Math.random().toString(36).slice(2, 10)).slice(0, 40),
-      kind: LOG_KINDS.includes(e.kind) ? e.kind : 'note',
-      date: /^\d{4}-\d{2}-\d{2}/.test(String(e.date || '')) ? String(e.date).slice(0, 10) : new Date().toISOString().slice(0, 10),
-      text,
-      link: link ? (/^https:\/\//i.test(link) || link.startsWith('/api/files/') ? link : 'https://' + link.replace(/^[a-z][\w+.-]*:(\/\/)?/i, '')) : null,
-    });
+    const e = x as any, kind = logKind(e.kind);
+    const files = Array.isArray(e.files) ? e.files.slice(0, 20).filter((f: any) => f && typeof f.url === 'string' && f.url.startsWith('/api/files/'))
+      .map((f: any) => ({ id: String(f.id || '').slice(0, 60), name: String(f.name || 'File').slice(0, 200), url: f.url.slice(0, 600), mime: str(f.mime, 100) })) : [];
+    const criteria: Record<string, Criterion> = {};
+    if (kind === 'sample review' && e.criteria && typeof e.criteria === 'object') for (const k of REVIEW_CRITERIA) {
+      const c = e.criteria[k]; if (!c || typeof c !== 'object') continue;
+      const rating = Number(c.rating) >= 1 && Number(c.rating) <= 5 ? Math.round(Number(c.rating)) : null, note = str(c.note, 1000);
+      if (rating || note) criteria[k] = { rating, note };
+    }
+    const entry: LogEntry = {
+      id: String(e.id || Math.random().toString(36).slice(2, 10)).slice(0, 40), kind,
+      date: day(e.date) || new Date().toISOString().slice(0, 10),
+      text: String(e.text || '').trim().slice(0, 5000), link: safeLink(e.link),
+      maker: str(e.maker, 60), version: str(e.version, 80),
+      ...(kind === 'conversation' ? { quote: str(e.quote, 300) } : {}),
+      ...(kind === 'sample requested' ? { expected: day(e.expected) } : {}),
+      ...(kind === 'sample received' ? { reference: str(e.reference, 120), files: files.length ? files : null } : {}),
+      ...(kind === 'sample review' ? { sample: str(e.sample, 40), criteria: Object.keys(criteria).length ? criteria : null, verdict: VERDICTS.includes(e.verdict) ? e.verdict : null, changes: str(e.changes, 3000) } : {}),
+    };
+    // nothing empty: each kind needs the one thing that makes it worth keeping
+    const worth = kind === 'sample received' ? !!(entry.text || entry.version || entry.reference || entry.files)
+      : kind === 'sample review' ? !!(entry.verdict || entry.text || entry.changes || entry.criteria) : !!entry.text;
+    if (worth) out.push(entry);
   }
   return out.length ? out : null;
 }
-// newest first
-export const sortLog = (log?: LogEntry[] | null) => [...(log || [])].sort((a, b) => b.date.localeCompare(a.date) || 0);
+// in time order, oldest first (pass true for newest first); same-day entries keep the order they were added
+export const sortLog = (log?: LogEntry[] | null, newest = false) =>
+  (log || []).map((e, n) => ({ e, n })).sort((a, b) => (newest ? -1 : 1) * (a.e.date.localeCompare(b.e.date) || a.n - b.n)).map(x => x.e);
+// the versions logged so far, in the order they first appear
+export const logVersions = (log?: LogEntry[] | null) => [...new Set(sortLog(log).map(e => e.version).filter(Boolean) as string[])];
+// what logging an entry means for the development stage: forward only, never back
+export function stageAfterEntry(e: Pick<LogEntry, 'kind' | 'verdict'>, stage: string): string {
+  const want = e.kind === 'sample requested' ? 'awaiting samples' : e.kind === 'sample received' ? 'reviewing samples'
+    : e.kind === 'sample review' && e.verdict === 'approved' ? 'approved' : null;
+  return want && DEV_PIPELINE.indexOf(want) > DEV_PIPELINE.indexOf(stage) ? want : stage;
+}
 
 // ── compliance ──
 export const COMPLIANCE_CORE = ['CPSR', 'PIF', 'Product label approval', 'INCI list', 'Stability testing', 'Compatibility testing'];

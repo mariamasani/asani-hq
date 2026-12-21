@@ -1748,22 +1748,73 @@ describe('Products', () => {
     expect(await page.isVisible('.pd-more .pd-facts')).toBe(true);
     await page.screenshot({ path: `${shots}/products-overview.png`, fullPage: true });
 
-    // development: move to Approved and log sample feedback
+    // development: a timeline of conversations and samples, each kind with its own form
     await page.click('.tabs button:has-text("Development")');
     await page.waitForSelector('.pd-steps');
     expect(await page.textContent('.pd-steps li.on')).toBe('Reviewing samples');
-    await page.click('.pd-steps button:has-text("Approved")');
+    expect(await page.$$eval('.dl-add button', b => b.map(x => x.textContent))).toEqual(['Manufacturer conversation', 'Sample requested', 'Sample received', 'Sample review']);
+    const labels = () => page.$$eval('.dl-form .form-grid > .field', f => f.map(x => (x.firstChild?.textContent || '').trim()));
+    // a manufacturer conversation
+    await page.click('.dl-add button:has-text("Manufacturer conversation")');
+    expect(await labels()).toEqual(['Manufacturer', 'Date', 'What was discussed', 'Quote or terms', 'Link']);
+    await page.selectOption('.dl-form label.field:has-text("Manufacturer") select', { label: 'Lumi Labs' });
+    await page.fill('.dl-form label.field:has-text("Date") input', '2026-01-12');
+    await page.fill('.dl-form textarea', 'Agreed a tinted version; they’ll send shades');
+    await page.fill('.dl-form label.field:has-text("Quote") input', '£2.10/unit at 1,000');
+    await page.click('.dl-form button:has-text("Add to timeline")');
+    await page.waitForSelector('.dl-entry[data-kind="conversation"]');
+    // a sample request: version and what's asked for
+    await page.click('.dl-add button:has-text("Sample requested")');
+    expect(await labels()).toEqual(['Manufacturer', 'Version', 'What’s requested', 'Requested on', 'Expected by']);
+    expect(await page.inputValue('.dl-form label.field:has-text("Manufacturer") select')).toBe(lab);   // the product has no manufacturer set, so the last one logged
+    await page.fill('.dl-form label.field:has-text("Version") input', 'V2');
+    await page.fill('.dl-form label.field:has-text("Requested on") input', '2026-01-20');
+    await page.fill('.dl-form textarea', 'Three shades, 15ml each');
+    await page.click('.dl-form button:has-text("Add to timeline")');
+    await page.waitForSelector('.dl-entry[data-kind="sample requested"]');
+    // the sample arrives: the version and maker carry over from the request; a photo is attached
+    await page.click('.dl-add button:has-text("Sample received")');
+    expect(await labels()).toEqual(['Arrived', 'Version', 'Manufacturer', 'Reference', 'Notes', 'Photos and files']);
+    expect(await page.inputValue('.dl-form label.field:has-text("Version") input')).toBe('V2');
+    await page.fill('.dl-form label.field:has-text("Arrived") input', '2026-02-03');
+    await page.fill('.dl-form label.field:has-text("Reference") input', 'LUMI-114');
+    await page.setInputFiles('.dl-form input[type=file]', { name: 'shades.png', mimeType: 'image/png', buffer: Buffer.from(PNG()) });
+    await page.waitForSelector('.dl-form .dl-file:has-text("shades.png")');
+    await page.click('.dl-form button:has-text("Add to timeline")');
+    await page.waitForSelector('.dl-entry[data-kind="sample received"] .dl-thumb img');
+    // the review: linked to that sample, four criteria, a verdict; approving moves the stage on
+    await page.click('.dl-add button:has-text("Sample review")');
+    expect(await labels()).toEqual(['Sample', 'Reviewed on', 'Assessment', 'Verdict', 'Changes requested', 'Overall notes']);
+    expect(await page.$eval('.dl-form label.field:has-text("Sample") select', (s: any) => s.selectedOptions[0].textContent)).toContain('LUMI-114');
+    await page.fill('.dl-form label.field:has-text("Reviewed on") input', '2026-02-10');
+    await page.click('.dl-crit[data-criterion="texture"] [aria-label="4 out of 5"]');
+    await page.fill('.dl-crit[data-criterion="texture"] input', 'Silky, no drag');
+    await page.click('.dl-crit[data-criterion="scent"] [aria-label="5 out of 5"]');
+    await page.click('.dl-verdicts button:has-text("Approved")');
+    await page.fill('.dl-form label.field:has-text("Changes requested") textarea', 'A touch less wax');
+    await page.click('.dl-form button:has-text("Add to timeline")');
+    await page.waitForSelector('.dl-entry[data-kind="sample review"]');
     await expect.poll(async () => (await data(balm)).dev_stage).toBe('approved');
     expect((await data(balm)).status).toBe('sampling');
-    await page.click('.pd-block-head button:has-text("Sample feedback")');
-    await page.fill('.pd-logform textarea', 'Shade 2 is perfect, a touch less wax');
-    await page.fill('.pd-logform input[placeholder="https://"]', 'drive.google.com/file/d/abc');
-    await page.click('.pd-logform button:has-text("Add to log")');
-    await page.waitForSelector('.pd-log li');
-    expect(await page.textContent('.pd-log .pd-log-kind')).toBe('Sample feedback');
-    await expect.poll(async () => (await data(balm)).dev_log?.length).toBe(1);
+    expect(await page.textContent('.pd-steps li.on')).toBe('Approved');
+    // one timeline, in date order, with versions, the manufacturer and the links between entries
+    expect(await page.$$eval('.dl-entry', l => l.map(x => x.getAttribute('data-kind')))).toEqual(['conversation', 'sample requested', 'sample received', 'sample review']);
+    expect(await page.textContent('.dl-entry[data-kind="conversation"] .dl-maker')).toBe('Lumi Labs');
+    expect(await page.getAttribute('.dl-entry[data-kind="conversation"] .dl-maker', 'href')).toBe(`/products/manufacturers/${lab}`);
+    expect(await page.textContent('.dl-entry[data-kind="sample received"]')).toContain('Requested 20 Jan');
+    expect(await page.textContent('.dl-entry[data-kind="sample review"]')).toContain('Sample received 3 Feb · LUMI-114');
+    expect(await page.textContent('.dl-entry[data-kind="sample review"] .dl-verdict')).toBe('Approved');
     const log = (await data(balm)).dev_log;
-    expect(log).toEqual([expect.objectContaining({ kind: 'sample feedback', text: 'Shade 2 is perfect, a touch less wax', link: 'https://drive.google.com/file/d/abc' })]);
+    expect(log).toHaveLength(4);
+    const rec = log.find((e: any) => e.kind === 'sample received'), rev = log.find((e: any) => e.kind === 'sample review');
+    expect(rec).toMatchObject({ version: 'V2', maker: lab, reference: 'LUMI-114', files: [expect.objectContaining({ name: 'shades.png' })] });
+    expect(rev).toMatchObject({ sample: rec.id, version: 'V2', verdict: 'approved', changes: 'A touch less wax', criteria: { texture: { rating: 4, note: 'Silky, no drag' }, scent: { rating: 5 } } });
+    // newest first on request, and a filter by kind
+    await page.click('.dl-filters button:has-text("Oldest first")');
+    expect(await page.getAttribute('.dl-entry >> nth=0', 'data-kind')).toBe('sample review');
+    await page.click('.dl-filters .chip:has-text("Received")');
+    expect(await page.locator('.dl-entry').count()).toBe(1);
+    await page.click('.dl-filters .chip:has-text("Everything")');
     await page.screenshot({ path: `${shots}/products-development.png`, fullPage: true });
 
     // packaging
@@ -1772,7 +1823,7 @@ describe('Products', () => {
     await page.fill('.pd-block:has(h2:text-is("Specification")) label.field:has-text("Materials") input', 'Recycled PP jar, aluminium lid');
     await page.click('.pd-block:has(h2:text-is("Specification")) button:has-text("Save")');
     await expect.poll(async () => (await data(balm)).pack_materials).toBe('Recycled PP jar, aluminium lid');
-    expect((await data(balm)).dev_log).toHaveLength(1);   // saving one part never wipes another
+    expect((await data(balm)).dev_log).toHaveLength(4);   // saving one part never wipes another
 
     // documents: no set template; folders made as needed, documents added and removed
     await page.click('.tabs button:has-text("Documents")');

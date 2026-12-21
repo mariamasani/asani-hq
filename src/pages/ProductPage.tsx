@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { optionLabel } from '../../shared/collections';
-import { COMPLIANCE_OTHER, COMPLIANCE_STATUS, DEV_PIPELINE, LOG_KINDS, PRODUCT_STATUS, costing, scenarioInputs, sortLog, statusForStage, type LogEntry, type DocFolder } from '../../shared/products';
+import { COMPLIANCE_OTHER, COMPLIANCE_STATUS, DEV_PIPELINE, LOG_KINDS, PRODUCT_STATUS, REVIEW_CRITERIA, VERDICTS, costing, logKind, logVersions, scenarioInputs, sortLog, stageAfterEntry, statusForStage, type LogEntry, type LogFile, type DocFolder } from '../../shared/products';
 import { api, fmtDate, money, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { FieldInput, bust, useRecords, type Rec } from '../records';
@@ -146,17 +146,38 @@ function OverviewTab({ w, p, canEdit, patch, go }: PCtx) {
   </div>;
 }
 
-// ── Development ──
-const KIND_LABEL: Record<string, string> = { note: 'Note', conversation: 'Manufacturer conversation', 'sample request': 'Sample request', 'sample feedback': 'Sample feedback' };
+// ── Development: the stage, and a timeline of manufacturer conversations and samples (requested → received → reviewed) ──
+const KIND_LABEL: Record<string, string> = { conversation: 'Manufacturer conversation', 'sample requested': 'Sample requested', 'sample received': 'Sample received', 'sample review': 'Sample review' };
+const KIND_SHORT: Record<string, string> = { conversation: 'Conversation', 'sample requested': 'Requested', 'sample received': 'Received', 'sample review': 'Review' };
+const VERDICT_TONE: Record<string, string> = { approved: 'good', 'approved with changes': 'warn', 'needs another round': 'warn', rejected: 'bad' };
+const newId = () => Math.random().toString(36).slice(2, 10);
 function DevelopmentTab({ w, p, canEdit, patch }: PCtx) {
-  const log: LogEntry[] = Array.isArray(p.dev_log) ? p.dev_log : [];
+  const log: LogEntry[] = (Array.isArray(p.dev_log) ? p.dev_log : []).map((e: LogEntry) => ({ ...e, kind: logKind(e.kind) }));
   const [kind, setKind] = useState('all');
+  const [version, setVersion] = useState('');
+  const [newest, setNewest] = useState(false);
   const [entry, setEntry] = useState<LogEntry | null>(null);
   const maker = w.suppliers.find(s => s.id === p.manufacturer);
+  const makers = w.suppliers.filter(s => !s.kind || s.kind === 'manufacturer');
   const stageAt = DEV_PIPELINE.indexOf(p.dev_stage);
-  const saveLog = (next: LogEntry[], msg: string) => patch({ dev_log: next.length ? next : null }, msg);
-  const shown = sortLog(log).filter(e => kind === 'all' || e.kind === kind);
-  const blank = (k = 'note'): LogEntry => ({ id: '', kind: k, date: today(), text: '', link: '' });
+  const versions = logVersions(log);
+  const shown = sortLog(log, newest).filter(e => (kind === 'all' || e.kind === kind) && (!version || e.version === version));
+  const blank = (k: string): LogEntry => {
+    const last = sortLog(log, true);
+    const e: LogEntry = { id: '', kind: k, date: today(), text: '', maker: p.manufacturer || last.find(x => x.maker)?.maker || null, version: null };
+    // a received sample starts from the latest request; a review from the latest sample received
+    if (k === 'sample received') { const r = last.find(x => x.kind === 'sample requested'); if (r) Object.assign(e, { maker: r.maker || e.maker, version: r.version }); }
+    if (k === 'sample review') { const r = last.find(x => x.kind === 'sample received'); if (r) Object.assign(e, { sample: r.id, maker: r.maker || e.maker, version: r.version }); }
+    return e;
+  };
+  const save = (e: LogEntry) => {
+    const isNew = !e.id;
+    const next = isNew ? [...log, { ...e, id: newId() }] : log.map(x => x.id === e.id ? e : x);
+    const stage = isNew ? stageAfterEntry(e, p.dev_stage) : p.dev_stage;
+    setEntry(null);
+    patch({ dev_log: next, ...(stage !== p.dev_stage ? { dev_stage: stage, status: statusForStage(stage, p.status) } : {}) },
+      stage !== p.dev_stage ? `Logged · moved to ${optionLabel(stage)}` : isNew ? 'Added to the timeline' : 'Entry updated');
+  };
   return <div className="pd-split">
     <div className="pd-main">
       <section className="pd-block">
@@ -167,25 +188,19 @@ function DevelopmentTab({ w, p, canEdit, patch }: PCtx) {
               <i />{optionLabel(s)}</button></li>)}</ol>
       </section>
       <section className="pd-block">
-        <div className="pd-block-head"><h2>Log</h2>
-          {canEdit && <div className="row" style={{ gap: 6 }}>
-            <button className="btn ghost sm" onClick={() => setEntry(blank('sample request'))}>Sample request</button>
-            <button className="btn ghost sm" onClick={() => setEntry(blank('sample feedback'))}>Sample feedback</button>
-            <button className="btn sm" onClick={() => setEntry(blank())}>{I.plus} Add</button></div>}</div>
-        <p className="pd-note" style={{ marginTop: 0 }}>Notes, manufacturer conversations, sample requests and feedback, with links to emails or files in Drive.</p>
-        {entry && <LogForm entry={entry} onCancel={() => setEntry(null)} onSave={e => {
-          const next = e.id ? log.map(x => x.id === e.id ? e : x) : [...log, { ...e, id: Math.random().toString(36).slice(2, 10) }];
-          setEntry(null); saveLog(next, e.id ? 'Entry updated' : 'Added to the log');
-        }} />}
-        {log.length > 0 && <div className="chips" style={{ margin: '4px 0 10px' }}>
-          {['all', ...LOG_KINDS.filter(k => log.some(e => e.kind === k))].map(k => <button key={k} className={'chip' + (kind === k ? ' on' : '')} onClick={() => setKind(k)}>{k === 'all' ? 'Everything' : KIND_LABEL[k]}</button>)}</div>}
-        {!log.length && !entry ? <p className="muted small">Nothing logged yet. Each note, conversation and sample builds the development history.</p>
-          : <ul className="pd-log">{shown.map(e => <li key={e.id}>
-            <span className="pd-log-date">{fmtDate(e.date)}</span>
-            <div className="pd-log-body"><span className="pd-log-kind">{KIND_LABEL[e.kind] || 'Note'}</span><p>{e.text}</p>{e.link && <ExtLink href={e.link}>Open link</ExtLink>}</div>
-            {canEdit && <MoreMenu label="Entry options" items={[{ label: 'Edit', onClick: () => setEntry(e) },
-              { label: 'Delete', danger: true, onClick: () => confirm('Delete this entry?') && saveLog(log.filter(x => x.id !== e.id), 'Entry deleted') }]} />}
-          </li>)}</ul>}
+        <div className="pd-block-head"><h2>Development timeline</h2></div>
+        {canEdit && !entry && <div className="dl-add" role="group" aria-label="Add to the timeline">
+          {LOG_KINDS.map(k => <button key={k} className={'dl-add-btn k-' + k.replace(/ /g, '-')} onClick={() => setEntry(blank(k))}><i />{KIND_LABEL[k]}</button>)}</div>}
+        {entry && <LogForm entry={entry} log={log} makers={makers} versions={versions} onCancel={() => setEntry(null)} onSave={save} />}
+        {log.length > 1 && <div className="dl-filters">
+          <div className="chips">{['all', ...LOG_KINDS.filter(k => log.some(e => e.kind === k))].map(k => <button key={k} className={'chip' + (kind === k ? ' on' : '')} onClick={() => setKind(k)}>{k === 'all' ? 'Everything' : KIND_SHORT[k]}</button>)}</div>
+          {versions.length > 1 && <select className="select input sm" value={version} onChange={e => setVersion(e.target.value)} aria-label="Version"><option value="">Every version</option>{versions.map(v => <option key={v}>{v}</option>)}</select>}
+          <button className="btn link small" onClick={() => setNewest(!newest)}>{newest ? 'Newest first' : 'Oldest first'}</button>
+        </div>}
+        {!log.length && !entry ? <p className="muted small">Nothing logged yet. Conversations and samples you log here build the product’s development history.</p>
+          : !shown.length ? <p className="muted small">Nothing matches.</p>
+          : <ol className="dl-timeline">{shown.map(e => <TimelineEntry key={e.id} e={e} log={log} makers={w.suppliers} canEdit={canEdit}
+            onEdit={() => setEntry(e)} onDelete={() => confirm('Delete this entry?') && patch({ dev_log: log.filter(x => x.id !== e.id) }, 'Entry deleted')} />)}</ol>}
       </section>
     </div>
     <aside className="pd-side">
@@ -201,16 +216,113 @@ function DevelopmentTab({ w, p, canEdit, patch }: PCtx) {
   </div>;
 }
 
-function LogForm({ entry, onSave, onCancel }: { entry: LogEntry; onSave: (e: LogEntry) => void; onCancel: () => void }) {
-  const [e, setE] = useState(entry);
-  return <form className="pd-logform" onSubmit={ev => { ev.preventDefault(); if (e.text.trim()) onSave({ ...e, link: e.link || null }); }}>
-    <div className="form-grid">
-      <label className="field">Type<select className="select input" value={e.kind} onChange={x => setE({ ...e, kind: x.target.value })}>{LOG_KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}</select></label>
-      <label className="field">Date<input className="input" type="date" value={e.date} onChange={x => setE({ ...e, date: x.target.value })} /></label>
-      <label className="field wide">What happened<textarea className="input" autoFocus value={e.text} onChange={x => setE({ ...e, text: x.target.value })} placeholder={e.kind === 'sample feedback' ? 'Texture, colour, scent, wear… and what to change' : ''} /></label>
-      <label className="field wide">Link (email, quote, photo or Drive file)<input className="input" value={e.link || ''} onChange={x => setE({ ...e, link: x.target.value })} placeholder="https://" /></label>
+function Dots({ value, onChange, label }: { value?: number | null; onChange?: (n: number | null) => void; label: string }) {
+  return <span className="dl-dots" role={onChange ? 'radiogroup' : 'img'} aria-label={onChange ? label : `${label}: ${value || 0} out of 5`}>
+    {[1, 2, 3, 4, 5].map(n => onChange
+      ? <button key={n} type="button" role="radio" aria-checked={value === n} aria-label={`${n} out of 5`} className={n <= (value || 0) ? 'on' : ''} onClick={() => onChange(value === n ? null : n)} />
+      : <i key={n} className={n <= (value || 0) ? 'on' : ''} />)}</span>;
+}
+
+function TimelineEntry({ e, log, makers, canEdit, onEdit, onDelete }: { e: LogEntry; log: LogEntry[]; makers: Rec[]; canEdit: boolean; onEdit: () => void; onDelete: () => void }) {
+  const maker = makers.find(s => s.id === e.maker);
+  const sample = e.kind === 'sample review' && e.sample ? log.find(x => x.id === e.sample) : null;
+  const request = e.kind === 'sample received' ? sortLog(log, true).find(x => x.kind === 'sample requested' && x.date <= e.date && (!e.version || x.version === e.version)) : null;
+  const reviews = e.kind === 'sample received' ? log.filter(x => x.kind === 'sample review' && x.sample === e.id) : [];
+  return <li className={'dl-entry k-' + e.kind.replace(/ /g, '-')} data-kind={e.kind}>
+    <span className="dl-when"><b>{new Date(e.date + 'T12:00:00').getDate()}</b>{new Date(e.date + 'T12:00:00').toLocaleDateString('en-GB', { month: 'short', year: '2-digit' })}</span>
+    <span className="dl-node" aria-hidden="true" />
+    <div className="dl-card">
+      <div className="dl-top">
+        <span className="dl-kind">{KIND_LABEL[e.kind]}</span>
+        {e.version && <span className="dl-ver">{e.version}</span>}
+        {maker && <Link className="dl-maker" to={`/products/manufacturers/${maker.id}`}>{maker.name}</Link>}
+        {e.verdict && <span className={'dl-verdict ' + (VERDICT_TONE[e.verdict] || '')}>{optionLabel(e.verdict)}</span>}
+        <span className="spacer" />
+        {canEdit && <MoreMenu label="Entry options" items={[{ label: 'Edit', onClick: onEdit }, { label: 'Delete', danger: true, onClick: onDelete }]} />}
+      </div>
+      {e.kind === 'sample requested' && e.text && <p className="dl-text"><span className="dl-lab">Requested</span>{e.text}</p>}
+      {e.kind !== 'sample requested' && e.text && <p className="dl-text">{e.text}</p>}
+      {e.quote && <p className="dl-meta"><span className="dl-lab">Quote / terms</span>{e.quote}</p>}
+      {e.expected && <p className="dl-meta"><span className="dl-lab">Expected</span>{fmtDate(e.expected)}</p>}
+      {e.reference && <p className="dl-meta"><span className="dl-lab">Reference</span>{e.reference}</p>}
+      {request && <p className="dl-meta soft">Requested {fmtDate(request.date)}{request.text ? `: ${request.text.length > 80 ? request.text.slice(0, 80) + '…' : request.text}` : ''}</p>}
+      {sample && <p className="dl-meta soft">Sample received {fmtDate(sample.date)}{sample.reference ? ` · ${sample.reference}` : ''}</p>}
+      {e.criteria && <dl className="dl-criteria">{REVIEW_CRITERIA.filter(k => e.criteria?.[k]).map(k => <div key={k}>
+        <dt>{optionLabel(k)}</dt><dd>{e.criteria![k]!.rating ? <Dots value={e.criteria![k]!.rating} label={optionLabel(k)} /> : null}{e.criteria![k]!.note && <span>{e.criteria![k]!.note}</span>}</dd></div>)}</dl>}
+      {e.changes && <p className="dl-text dl-changes"><span className="dl-lab">Changes requested</span>{e.changes}</p>}
+      {e.files && e.files.length > 0 && <div className="dl-files">{e.files.map(f => /^image\//.test(f.mime || '') || /\.(jpe?g|png|webp|gif|heic)$/i.test(f.name)
+        ? <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="dl-thumb" title={f.name}><img src={f.url} alt={f.name} loading="lazy" /></a>
+        : <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="dl-file">{I.clip}<span>{f.name}</span></a>)}</div>}
+      {e.link && <ExtLink href={e.link}>Open link</ExtLink>}
+      {reviews.length > 0 && <p className="dl-meta soft">Reviewed: {reviews.map(r => optionLabel(r.verdict || 'notes')).join(', ')}</p>}
     </div>
-    <div className="row" style={{ marginTop: 10 }}><button className="btn sm" disabled={!e.text.trim()}>{entry.id ? 'Save' : 'Add to log'}</button><button type="button" className="btn ghost sm" onClick={onCancel}>Cancel</button></div>
+  </li>;
+}
+
+function LogForm({ entry, log, makers, versions, onSave, onCancel }: { entry: LogEntry; log: LogEntry[]; makers: Rec[]; versions: string[]; onSave: (e: LogEntry) => void; onCancel: () => void }) {
+  const { toast } = useSession();
+  const [e, setE] = useState<LogEntry>(entry);
+  const [busy, setBusy] = useState(false);
+  const set = (x: Partial<LogEntry>) => setE(v => ({ ...v, ...x }));
+  const received = sortLog(log, true).filter(x => x.kind === 'sample received' && x.id !== e.id);
+  const ok = e.kind === 'sample received' ? !!(e.text.trim() || e.version || e.reference || e.files?.length)
+    : e.kind === 'sample review' ? !!(e.verdict || e.text.trim() || e.changes) : !!e.text.trim();
+  const upload = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setBusy(true);
+    try {
+      const added: LogFile[] = [];
+      for (const f of Array.from(files)) { const fd = new FormData(); fd.append('file', f); const r = await api('/files', { form: fd }); added.push({ id: r.id, name: r.name, url: r.url, mime: r.mime }); }
+      set({ files: [...(e.files || []), ...added] });
+    } catch (x: any) { toast(x.message); } finally { setBusy(false); }
+  };
+  const makerField = <label className="field">Manufacturer<select className="select input" value={e.maker || ''} onChange={x => set({ maker: x.target.value || null })}>
+    <option value="">None</option>{makers.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>;
+  const versionField = <label className="field">Version<input className="input" list="dl-versions" value={e.version || ''} onChange={x => set({ version: x.target.value })} placeholder="e.g. V2, Shade 3" />
+    <datalist id="dl-versions">{versions.map(v => <option key={v} value={v} />)}</datalist></label>;
+  const dateField = (label = 'Date') => <label className="field">{label}<input className="input" type="date" value={e.date} onChange={x => set({ date: x.target.value })} /></label>;
+  return <form className={'pd-logform dl-form k-' + e.kind.replace(/ /g, '-')} data-kind={e.kind} onSubmit={ev => { ev.preventDefault(); if (ok) onSave({ ...e, text: e.text.trim() }); }}>
+    <div className="dl-form-head"><span className="dl-kind">{KIND_LABEL[e.kind]}</span>{!entry.id && <span className="small soft">{{
+      conversation: 'A discussion, quote, negotiation or update.', 'sample requested': 'What you’ve asked the manufacturer to send.',
+      'sample received': 'A sample that has arrived.', 'sample review': 'The team’s assessment of a sample.' }[e.kind]}</span>}</div>
+    <div className="form-grid">
+      {e.kind === 'conversation' && <>
+        {makerField}{dateField()}
+        <label className="field wide">What was discussed<textarea className="input" autoFocus value={e.text} onChange={x => set({ text: x.target.value })} placeholder="Pricing, timelines, formulation changes, next steps…" /></label>
+        <label className="field">Quote or terms <span className="soft">(optional)</span><input className="input" value={e.quote || ''} onChange={x => set({ quote: x.target.value })} placeholder="£2.10/unit at 1,000 MOQ" /></label>
+        <label className="field">Link <span className="soft">(optional)</span><input className="input" value={e.link || ''} onChange={x => set({ link: x.target.value })} placeholder="Email or quote in Drive" /></label>
+      </>}
+      {e.kind === 'sample requested' && <>
+        {makerField}{versionField}
+        <label className="field wide">What’s requested<textarea className="input" autoFocus value={e.text} onChange={x => set({ text: x.target.value })} placeholder="3 shades of the tinted balm, 50ml each, with the softer fragrance" /></label>
+        {dateField('Requested on')}
+        <label className="field">Expected by <span className="soft">(optional)</span><input className="input" type="date" value={e.expected || ''} onChange={x => set({ expected: x.target.value || null })} /></label>
+      </>}
+      {e.kind === 'sample received' && <>
+        {dateField('Arrived')}{versionField}
+        {makerField}
+        <label className="field">Reference <span className="soft">(optional)</span><input className="input" value={e.reference || ''} onChange={x => set({ reference: x.target.value })} placeholder="Batch or sample number" /></label>
+        <label className="field wide">Notes <span className="soft">(optional)</span><textarea className="input" value={e.text} onChange={x => set({ text: x.target.value })} placeholder="What arrived, condition, anything missing" /></label>
+        <div className="field wide"><span>Photos and files</span>
+          <div className="dl-files">{(e.files || []).map(f => <span key={f.id} className="dl-file">{I.clip}<span>{f.name}</span>
+            <button type="button" className="icon-btn sm" aria-label={`Remove ${f.name}`} onClick={() => set({ files: (e.files || []).filter(x => x.id !== f.id) })}>{I.x}</button></span>)}
+            <label className="btn ghost sm dl-upload">{busy ? 'Uploading…' : <>{I.plus} Add photos or files</>}<input type="file" multiple hidden accept="image/*,application/pdf" onChange={x => { upload(x.target.files); x.target.value = ''; }} /></label></div></div>
+      </>}
+      {e.kind === 'sample review' && <>
+        <label className="field">Sample<select className="select input" value={e.sample || ''} onChange={x => { const r = received.find(s => s.id === x.target.value); set({ sample: r?.id || null, version: r?.version || e.version, maker: r?.maker || e.maker }); }}>
+          <option value="">Not linked</option>{received.map(r => <option key={r.id} value={r.id}>{[r.version, r.reference, `received ${fmtDate(r.date)}`].filter(Boolean).join(' · ')}</option>)}</select></label>
+        {dateField('Reviewed on')}
+        <div className="field wide"><span>Assessment</span><div className="dl-assess">{REVIEW_CRITERIA.map(k => { const c = e.criteria?.[k] || {};
+          const put = (x: Partial<typeof c>) => set({ criteria: { ...(e.criteria || {}), [k]: { ...c, ...x } } });
+          return <div key={k} className="dl-crit" data-criterion={k}><span className="dl-crit-l">{optionLabel(k)}</span><Dots value={c.rating} onChange={n => put({ rating: n })} label={optionLabel(k)} />
+            <input className="input sm" value={c.note || ''} onChange={x => put({ note: x.target.value })} placeholder="Notes" aria-label={`${optionLabel(k)} notes`} /></div>; })}</div></div>
+        <div className="field wide"><span>Verdict</span><div className="seg dl-verdicts" role="radiogroup" aria-label="Verdict">{VERDICTS.map(v =>
+          <button key={v} type="button" role="radio" aria-checked={e.verdict === v} className={e.verdict === v ? 'on' : ''} onClick={() => set({ verdict: e.verdict === v ? null : v })}>{optionLabel(v)}</button>)}</div></div>
+        <label className="field wide">Changes requested <span className="soft">(optional)</span><textarea className="input" value={e.changes || ''} onChange={x => set({ changes: x.target.value })} placeholder="Less wax, a touch more pigment, softer scent" /></label>
+        <label className="field wide">Overall notes <span className="soft">(optional)</span><textarea className="input" value={e.text} onChange={x => set({ text: x.target.value })} /></label>
+      </>}
+    </div>
+    <div className="row" style={{ marginTop: 10 }}><button className="btn sm" disabled={!ok || busy}>{entry.id ? 'Save' : 'Add to timeline'}</button><button type="button" className="btn ghost sm" onClick={onCancel}>Cancel</button></div>
   </form>;
 }
 
