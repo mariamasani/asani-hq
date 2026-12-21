@@ -1,7 +1,7 @@
 import { cached, type Env } from './core';
 import { googleAccess, googleConfigured } from './gcal';
 import {
-  RECORD_TAGS, withCustomerRule, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, inMailbox, parseAddrs, tagQuery,
+  RECORD_TAGS, withCustomerRule, cleanColours, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, inMailbox, parseAddrs, tagQuery,
   type Addr, type KnownContact, type Mailbox, type TagRule, type View,
 } from '../../shared/inbox';
 
@@ -37,6 +37,8 @@ export async function ensureTables(env: Env) {
   await env.DB.prepare('ALTER TABLE inbox_contacts ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0').run().catch(() => null);
   // whether the people in your starred Gmail conversations have been made favourites yet (done once)
   await env.DB.prepare('ALTER TABLE inbox_prefs ADD COLUMN fav_seeded INTEGER NOT NULL DEFAULT 0').run().catch(() => null);
+  // the colour you've picked for each tag
+  await env.DB.prepare("ALTER TABLE inbox_prefs ADD COLUMN tag_colours TEXT NOT NULL DEFAULT '{}'").run().catch(() => null);
   ready.add(env.DB);
 }
 
@@ -80,18 +82,19 @@ export async function prefs(env: Env, userId: string) {
   await ensureTables(env);
   const p = await env.DB.prepare('SELECT * FROM inbox_prefs WHERE user_id = ?').bind(userId).first<any>();
   return { rules: withCustomerRule(cleanRules(JSON.parse(p?.rules || '[]'))), mailboxes: p?.mailboxes ? cleanMailboxes(JSON.parse(p.mailboxes)) : null,
-    tagOrder: cleanOrder(JSON.parse(p?.tag_order || '[]')) };
+    tagOrder: cleanOrder(JSON.parse(p?.tag_order || '[]')), colours: cleanColours(JSON.parse(p?.tag_colours || '{}')) };
 }
 const cleanOrder = (raw: any): string[] => [...new Set((Array.isArray(raw) ? raw : []).map(x => String(x).trim().slice(0, 30)).filter(Boolean))].slice(0, 200);
-export async function savePrefs(env: Env, userId: string, next: { rules?: TagRule[]; mailboxes?: Mailbox[]; tagOrder?: string[] }) {
+export async function savePrefs(env: Env, userId: string, next: { rules?: TagRule[]; mailboxes?: Mailbox[]; tagOrder?: string[]; colours?: Record<string, string> }) {
   const cur = await prefs(env, userId);
   const rules = withCustomerRule(next.rules ? cleanRules(next.rules) : cur.rules);
   const mailboxes = next.mailboxes ? cleanMailboxes(next.mailboxes) : cur.mailboxes;
   const tagOrder = next.tagOrder ? cleanOrder(next.tagOrder) : cur.tagOrder;
-  await env.DB.prepare(`INSERT INTO inbox_prefs (user_id, rules, mailboxes, tag_order, updated_at) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules, mailboxes = excluded.mailboxes, tag_order = excluded.tag_order, updated_at = excluded.updated_at`)
-    .bind(userId, JSON.stringify(rules), mailboxes ? JSON.stringify(mailboxes) : null, JSON.stringify(tagOrder), new Date().toISOString()).run();
-  return { rules, mailboxes, tagOrder };
+  const colours = next.colours ? cleanColours(next.colours) : cur.colours;
+  await env.DB.prepare(`INSERT INTO inbox_prefs (user_id, rules, mailboxes, tag_order, tag_colours, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules, mailboxes = excluded.mailboxes, tag_order = excluded.tag_order, tag_colours = excluded.tag_colours, updated_at = excluded.updated_at`)
+    .bind(userId, JSON.stringify(rules), mailboxes ? JSON.stringify(mailboxes) : null, JSON.stringify(tagOrder), JSON.stringify(colours), new Date().toISOString()).run();
+  return { rules, mailboxes, tagOrder, colours };
 }
 
 // tags in the order you've put them, any you haven't placed yet after

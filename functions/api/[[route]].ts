@@ -1368,7 +1368,7 @@ app.get('/inbox/status', async c => {
   if (st.connected) try { [boxes, senders] = await Promise.all([gmail_.mailboxes(c.env, u.id), gmail_.sendAddresses(c.env, u.id)]); } catch { /* shown as not loaded */ }
   return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes, canSend: may(c, 'inbox', 'create'), canDelete: may(c, 'inbox', 'delete'),
     senders: senders.map(x => ({ address: x.address, name: x.name, primary: x.primary, signature: !!x.signature })),
-    tags: gmail_.orderTags(allTags(known, p.rules, used), p.tagOrder), tagOrder: p.tagOrder, known: known.length });
+    tags: gmail_.orderTags(allTags(known, p.rules, used, p.colours), p.tagOrder), tagOrder: p.tagOrder, known: known.length });
 });
 app.get('/inbox/threads', async c => {
   const q = (k: string) => c.req.query(k) || null;
@@ -1443,7 +1443,7 @@ app.put('/inbox/contacts/favourite', async c => {
 });
 app.put('/inbox/prefs', async c => {
   const b = await c.req.json<any>().catch(() => ({}));
-  const saved = await gmail_.savePrefs(c.env, c.get('user').id, { rules: b.rules, mailboxes: b.mailboxes, tagOrder: b.tagOrder });
+  const saved = await gmail_.savePrefs(c.env, c.get('user').id, { rules: b.rules, mailboxes: b.mailboxes, tagOrder: b.tagOrder, colours: b.colours });
   return c.json(saved);
 });
 

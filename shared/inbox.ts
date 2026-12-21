@@ -179,11 +179,16 @@ export function tagQuery(tag: string, known: KnownContact[], rules: TagRule[], m
 }
 
 // every tag there is: from the records, your rules, the customer tag, and any you've typed on a thread
-export function allTags(known: KnownContact[], rules: TagRule[], used: string[] = []) {
+// colours to pick from in Tags & mailboxes: the pastel pinks and lilacs, plus soft blue, green and yellow
+export const TAG_SWATCHES = ['#F3C6D0', '#E9A8C4', '#F6B3D2', '#EFB7C8', '#FADADD', '#D7BDF0', '#C8B6F2', '#E6C3F0', '#FBC9B4',
+  '#BFDDF5', '#A9CBEF', '#C9DCCB', '#B5DFC4', '#FFF0A8', '#F6E08E'];
+export const cleanColours = (raw: any): Record<string, string> => Object.fromEntries(Object.entries(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {})
+  .filter(([k, v]) => k.trim() && /^#[0-9a-f]{6}$/i.test(String(v))).slice(0, 200).map(([k, v]) => [k.trim().toLowerCase().slice(0, 30), String(v).toUpperCase()]));
+export function allTags(known: KnownContact[], rules: TagRule[], used: string[] = [], colours: Record<string, string> = {}) {
   const out: { tag: string; colour: string; source: 'records' | 'rule' | 'manual' }[] = [];
   const add = (tag: string, source: typeof out[number]['source'], colour?: string) => {
     if (out.some(t => t.tag.toLowerCase() === tag.toLowerCase())) return;
-    out.push({ tag, source, colour: colour || PRESET_COLOURS[tag.toLowerCase()] || TAG_COLOURS[hashOf(tag) % TAG_COLOURS.length] });
+    out.push({ tag, source, colour: colours[tag.toLowerCase()] || colour || PRESET_COLOURS[tag.toLowerCase()] || TAG_COLOURS[hashOf(tag) % TAG_COLOURS.length] });
   };
   for (const k of known) add(k.tag, 'records');
   for (const r of rules) add(r.tag, 'rule', r.colour);
@@ -224,6 +229,24 @@ export function safeEmailHtml(html: string, showImages = false) {
     .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">`
     + `<style>body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#2b2430;word-wrap:break-word}img{max-width:100%;height:auto}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #e6dde2;color:#6b6270}</style></head><body>${body}</body></html>`;
+}
+// An email's own words, without the earlier emails quoted underneath (Gmail, Outlook, Apple Mail and Yahoo each mark
+// them differently). The quoted part is shown only after "View entire message", as Gmail does.
+const QUOTE_HTML = /<(?:div|blockquote)\b[^>]*(?:class\s*=\s*["'][^"']*\b(?:gmail_quote|yahoo_quoted|moz-cite-prefix)\b|type\s*=\s*["']?cite|id\s*=\s*["']?(?:appendonsend|divRplyFwdMsg))|<hr\b[^>]*id\s*=\s*["']?stopSpelling/i;
+const QUOTE_TEXT = /^(?:On\s.{4,300}?wrote:\s*$|>|-{2,}\s*Original Message\s*-{2,}|_{10,}\s*$|From:\s.+\n(?:Sent|Date):\s)/im;
+export function splitQuoted(m: { html?: string | null; text?: string | null }): { main: string; quoted: boolean } {
+  const visible = (h: string) => h.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, '').replace(/&nbsp;|\s/g, '').length > 0;
+  if (m.html) {
+    const at = m.html.search(QUOTE_HTML);
+    if (at > 0 && visible(m.html.slice(0, at))) return { main: m.html.slice(0, at), quoted: true };
+    return { main: m.html, quoted: false };
+  }
+  const t = m.text || '';
+  // "On Fri, 19 Dec … wrote:" can be broken over two lines
+  const two = /^On\s[^\n]{4,200}\n[^\n]{0,120}wrote:/im.exec(t), one = QUOTE_TEXT.exec(t);
+  const at = Math.min(two ? two.index : Infinity, one ? one.index : Infinity);
+  if (at > 0 && at < Infinity && t.slice(0, at).trim()) return { main: textToHtml(t.slice(0, at).replace(/\s+$/, '')), quoted: true };
+  return { main: textToHtml(t), quoted: false };
 }
 export const textToHtml = (t: string) => '<div style="white-space:pre-wrap">' + t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!)) + '</div>';
 export const hasRemoteImages = (html: string) => /<img[^>]+src\s*=\s*["']?https?:/i.test(html) || /url\(\s*["']?https?:/i.test(html);

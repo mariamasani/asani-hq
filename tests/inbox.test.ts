@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildMime, encodeWord, forwardSubject, replyRecipients, replySubject, richToHtml, richToText,
-  applyOverrides, autoTags, bodyOf, cleanRules, withCustomerRule, CUSTOMER_WORDS, mailboxOf, mailboxQuery, inMailbox, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
+  applyOverrides, autoTags, bodyOf, splitQuoted, cleanRules, withCustomerRule, CUSTOMER_WORDS, mailboxOf, mailboxQuery, inMailbox, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
   type KnownContact, type Mailbox,
 } from '../shared/inbox';
 import type { Env } from '../functions/_lib/core';
@@ -16,6 +16,20 @@ const known: KnownContact[] = [
 ];
 
 describe('inbox rules', () => {
+  it('an email’s own words are kept apart from the earlier emails quoted underneath', () => {
+    expect(splitQuoted({ html: '<div>Love it!</div><div class="gmail_quote gmail_quote_container"><div class="gmail_attr">On Fri, Eimear wrote:</div><blockquote>old</blockquote></div>' }))
+      .toEqual({ main: '<div>Love it!</div>', quoted: true });
+    expect(splitQuoted({ html: '<p>Thanks</p><div id="appendonsend"></div><hr><b>From:</b> Ana' }).main).toBe('<p>Thanks</p>');
+    expect(splitQuoted({ html: '<p>Yes</p><blockquote type="cite">earlier</blockquote>' }).quoted).toBe(true);
+    // nothing of its own before the quote (a forward): shown whole
+    expect(splitQuoted({ html: '<div class="gmail_quote">all of it</div>' })).toEqual({ main: '<div class="gmail_quote">all of it</div>', quoted: false });
+    expect(splitQuoted({ html: '<p>Just a note</p>' }).quoted).toBe(false);
+    const t = splitQuoted({ text: 'Sounds good.\n\nOn Fri, 19 Dec 2026 at 10:00, Eimear Coffey\n<eimear@coffey.test> wrote:\n> Shall we?' });
+    expect(t.quoted).toBe(true); expect(t.main).toContain('Sounds good.'); expect(t.main).not.toContain('Shall we');
+    expect(splitQuoted({ text: 'Fine\n-----Original Message-----\nFrom: x' }).main).not.toContain('Original');
+    expect(splitQuoted({ text: 'No quote here' }).quoted).toBe(false);
+  });
+
   it('reads address headers with names, quotes and commas', () => {
     expect(parseAddrs('"Lima, Ana" <Ana@LumiLabs.test>, bob@x.test')).toEqual([{ name: 'Lima, Ana', email: 'ana@lumilabs.test' }, { name: null, email: 'bob@x.test' }]);
     expect(parseAddrs('')).toEqual([]);

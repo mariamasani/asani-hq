@@ -4,7 +4,7 @@ import { api, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { Composer, type ComposeMode, type Sender } from '../compose';
 import { Drawer, Empty, I, Loading, NotConnected, PageHead } from '../ui';
-import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, BRAND_PINK, replyRecipients, domainOf, hasRemoteImages, safeEmailHtml, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
+import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, BRAND_PINK, TAG_SWATCHES, replyRecipients, domainOf, hasRemoteImages, safeEmailHtml, splitQuoted, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
 
 // The Inbox: your own Gmail, live. Mailboxes (your main address and aliases like hello@) are told apart
 // by who an email was sent to; threads are tagged from the records you keep and your own rules.
@@ -149,6 +149,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   const [search, setSearch] = useState(q);
   useEffect(() => setSearch(q), [q]);
   const [settings, setSettings] = useState(false);
+  const [railMore, setRailMore] = useState(false);
   const [writing, setWriting] = useState<{ to?: string[] } | null>(null);
   const self = [...new Set([...status.mailboxes.map(m => m.address), ...status.senders.map(x => x.address)])];
   const colour = (t: string) => status.tags.find(x => x.tag.toLowerCase() === t.toLowerCase())?.colour || BRAND_PINK;
@@ -193,16 +194,19 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
       <form className="ib-search" onSubmit={e => { e.preventDefault(); set({ q: search.trim() || null, panel: null }); }}>
         {I.search}<input type="search" placeholder="Search your mail" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search your mail" />
       </form>
-      <button className="btn ghost sm" onClick={() => setSettings(true)}>{I.tag}Tags &amp; mailboxes</button>
+      <button className="icon-btn ib-settings" onClick={() => setSettings(true)} aria-label="Tags & mailboxes" title="Tags & mailboxes">{I.settings}</button>
       {status.canSend && <button className="btn sm ib-write" onClick={() => setWriting({})}>{I.edit}Write</button>}
     </PageHead>
     <div className={'ib' + (open ? ' reading' : '')}>
-      <aside className="ib-rail" aria-label="Mailboxes, views and tags">
+      <aside className={'ib-rail' + (railMore ? ' more' : '')} aria-label="Mailboxes, views and tags">
         <div className="ib-group">
           <div className="ib-lab">Mailboxes</div>
           <button className={'ib-item' + (!mailbox ? ' on' : '')} onClick={() => set({ mailbox: null })}>{I.inbox}<span>All</span></button>
           {status.mailboxes.map(m => <button key={m.address} className={'ib-item' + (mailbox === m.address ? ' on' : '')} onClick={() => set({ mailbox: m.address })} title={m.address}>
             <span className={'ib-box-dot' + (m.primary ? '' : ' alias')} /><span>{m.label}<small>{m.address}</small></span></button>)}
+          {/* on a phone only the mailboxes show; the arrow opens the views, Contacts and tags */}
+          <button className={'ib-item ib-rail-more' + (railMore ? ' open' : '')} onClick={() => setRailMore(o => !o)} aria-expanded={railMore} aria-label={railMore ? 'Fewer filters' : 'More filters'}>
+            {(panel || view !== 'inbox' || tag) && !railMore && <span>{heading}</span>}<span className={'ib-chev' + (railMore ? ' open' : '')}>{I.down}</span></button>
         </div>
         <div className="ib-group">
           {/* no Favourites list: your favourite people's new emails sit at the top of the Inbox instead */}
@@ -283,7 +287,8 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
   const { toast } = useSession();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState(''); const [suggest, setSuggest] = useState<string | null>(null);
-  useEffect(() => { setExpanded(new Set()); setSuggest(null); setAdding(''); }, [id]);
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setExpanded(new Set()); setShowAll(false); setSuggest(null); setAdding(''); }, [id]);
   // opening it reads it, as in Gmail
   const readDone = useRef<string | null>(null);
   useEffect(() => {
@@ -366,11 +371,14 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
       <Composer key={reply + id} mode={reply} thread={th} senders={status.senders} self={self} onClose={() => setReply(null)}
         onSent={() => { setReply(null); t.reload(); onSent(); }} />
     </div>}
-    {/* newest first: the latest email is open at the top, earlier ones folded underneath */}
-    <div className="ib-msgs">{[...msgs].reverse().map((m, i) => {
-      const isOpen = i === 0 || expanded.has(m.id);
+    {/* as in Gmail: earlier emails folded at the top (the middle of a long conversation behind a count), the newest open */}
+    <div className="ib-msgs">{msgs.map((m, i) => {
+      const last = i === msgs.length - 1;
+      if (!showAll && msgs.length > 3 && i > 0 && i < msgs.length - 2) return i === 1
+        ? <button key="more" className="ib-msgs-more" onClick={() => setShowAll(true)} aria-label={`Show ${msgs.length - 3} earlier emails`}><span>{msgs.length - 3}</span></button> : null;
+      const isOpen = last || expanded.has(m.id);
       return <article key={m.id} className={'ib-msg' + (isOpen ? ' open' : '')}>
-        <button className="ib-msg-head" onClick={() => i > 0 && setExpanded(s => { const n = new Set(s); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })} aria-expanded={isOpen}>
+        <button className="ib-msg-head" onClick={() => !last && setExpanded(s => { const n = new Set(s); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })} aria-expanded={isOpen}>
           <span className="ib-avatar">{who(m.from).slice(0, 1).toUpperCase()}</span>
           <span className="ib-msg-who"><b>{who(m.from)}</b> <span className="muted">{m.from?.email}</span>
             {isOpen ? <small>to {[...m.to, ...m.cc].map(a => self.includes(a.email) ? 'you' + (status.mailboxes.length > 1 ? ` (${a.email})` : '') : who(a)).join(', ')}</small> : <small>{m.snippet}</small>}</span>
@@ -457,15 +465,20 @@ const replyAllUseful = (th: FullThread, self: string[]) => replyRecipients(th.me
 
 function MessageBody({ m }: { m: Message }) {
   const [images, setImages] = useState(false);
+  const [whole, setWhole] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
-  const html = m.html || textToHtml(m.text || m.snippet || '');
+  // the earlier emails quoted underneath stay hidden until you ask for them
+  const split = useMemo(() => m.html || m.text ? splitQuoted(m) : { main: textToHtml(m.snippet || ''), quoted: false }, [m]);
+  const html = whole || !split.quoted ? (m.html || textToHtml(m.text || m.snippet || '')) : split.main;
   const remote = !!m.html && hasRemoteImages(m.html);
   const doc = useMemo(() => safeEmailHtml(html, images), [html, images]);
-  const fit = () => { const f = frame.current; const h = f?.contentDocument?.documentElement?.scrollHeight; if (f && h) f.style.height = Math.min(h + 8, 20000) + 'px'; };
+  // the frame fits the email (measured on its body: the page itself is never shorter than the frame)
+  const fit = () => { const f = frame.current; const b = f?.contentDocument?.body; const h = b && Math.ceil(Math.max(b.scrollHeight, b.getBoundingClientRect().height)); if (f && h) f.style.height = Math.min(h + 8, 20000) + 'px'; };
   return <div className="ib-msg-body">
     {remote && !images && <div className="ib-images tiny muted">Pictures from other sites are hidden.<button className="link-btn tiny" onClick={() => setImages(true)}>Show pictures</button></div>}
     {/* no scripts can run: the frame allows none and the page's own policy blocks them too */}
     <iframe ref={frame} title="Email" className="ib-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} onLoad={fit} />
+    {split.quoted && <button className="link-btn ib-whole" onClick={() => setWhole(w => !w)} aria-expanded={whole}>{whole ? 'Hide earlier emails' : 'View entire message'}</button>}
     {!!m.attachments.length && <div className="ib-files">{m.attachments.map(a =>
       <a key={a.id} className="ib-file" href={`/api/inbox/messages/${m.id}/attachments/${encodeURIComponent(a.id)}?name=${encodeURIComponent(a.name)}`} download={a.name}>
         {I.clip}<span>{a.name}</span><small>{size(a.size)}</small></a>)}</div>}
@@ -513,17 +526,34 @@ function Contacts({ colour, pick, write }: { colour: (t: string) => string; pick
 
 function InboxSettings({ status, close, saved }: { status: Status; close: () => void; saved: () => void }) {
   const { toast } = useSession();
-  const [rules, setRules] = useState<(TagRule & { _a: string; _d: string; _k: string })[]>(() => status.rules.map(r => ({ ...r, _a: r.addresses.join(', '), _d: r.domains.join(', '), _k: r.keywords.join(', ') })));
+  const colourFor = (tag: string) => status.tags.find(t => t.tag.toLowerCase() === tag.toLowerCase())?.colour || BRAND_PINK;
+  const [rules, setRules] = useState<(TagRule & { _a: string; _d: string; _k: string; _id: string; _c: string })[]>(() => status.rules.map(r => ({ ...r, _a: r.addresses.join(', '), _d: r.domains.join(', '), _k: r.keywords.join(', '), _id: r.tag, _c: colourFor(r.tag) })));
   const [boxes, setBoxes] = useState<Mailbox[]>(status.mailboxes);
   const [busy, setBusy] = useState(false);
   const fromRecords = status.tags.filter(t => t.source === 'records');
+  // tags with no rule of their own (from the records, or typed on an email): only their colour can change here
+  const others = status.tags.filter(t => (t.source === 'records' || t.source === 'manual') && !rules.some(r => r.tag.toLowerCase() === t.tag.toLowerCase()));
+  const [colours, setColours] = useState<Record<string, string>>(() => Object.fromEntries(status.tags.map(t => [t.tag.toLowerCase(), t.colour])));
+  // each tag is folded down to its name until you open it
+  const [opened, setOpened] = useState<Set<string>>(new Set());
+  const flip = (id: string) => setOpened(o => { const n = new Set(o); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const head = (id: string, name: string, colour: string, note: string) => <button type="button" className="ib-rule-head" aria-expanded={opened.has(id)} onClick={() => flip(id)}>
+    <i className="ib-rule-dot" style={{ background: colour }} /><b>{name || 'New tag'}</b><small>{note}</small><span className={'ib-chev' + (opened.has(id) ? ' open' : '')}>{I.down}</span></button>;
+  const swatches = (name: string, colour: string, pick: (c: string) => void) => <div className="ib-swatches" role="radiogroup" aria-label={`Colour for ${name || 'this tag'}`}>
+    {TAG_SWATCHES.map(c => <button key={c} type="button" role="radio" aria-checked={colour.toUpperCase() === c} aria-label={c} className="ib-swatch" style={{ background: c }} onClick={() => pick(c)} />)}</div>;
+  const ruleNote = (r: { _a: string; _d: string; _k: string }) => {
+    const n = (x: string) => x.split(',').map(y => y.trim()).filter(Boolean).length;
+    const bits = [[n(r._a), 'address', 'addresses'], [n(r._d), 'domain', 'domains'], [n(r._k), 'word', 'words']].filter(b => b[0]).map(b => `${b[0]} ${b[0] === 1 ? b[1] : b[2]}`);
+    return bits.join(' · ') || 'Nothing set yet';
+  };
   const upd = (i: number, ch: any) => setRules(rs => rs.map((r, j) => j === i ? { ...r, ...ch } : r));
   const save = async () => {
     setBusy(true);
     try {
       await api('/inbox/prefs', { method: 'PUT', body: {
-        rules: rules.filter(r => r.tag.trim()).map(r => ({ tag: r.tag, colour: r.colour, addresses: r._a, domains: r._d, keywords: r._k })),
+        rules: rules.filter(r => r.tag.trim()).map(r => ({ tag: r.tag, colour: r._c, addresses: r._a, domains: r._d, keywords: r._k })),
         mailboxes: boxes,
+        colours: { ...Object.fromEntries(others.map(t => [t.tag.toLowerCase(), colours[t.tag.toLowerCase()]])), ...Object.fromEntries(rules.filter(r => r.tag.trim()).map(r => [r.tag.trim().toLowerCase(), r._c])) },
       } });
       toast('Saved'); saved(); close();
     } catch (e: any) { toast(e.message); } finally { setBusy(false); }
@@ -540,16 +570,23 @@ function InboxSettings({ status, close, saved }: { status: Status; close: () => 
     <h3 className="ib-set-h">Automatic tags</h3>
     {!!fromRecords.length && <p className="small muted">From your records: {fromRecords.map(t => t.tag).join(', ')}. Anyone whose email is on a supplier or creator (or who shares a supplier’s company domain) is tagged for you.</p>}
     <p className="small muted">Words match whole words in the subject or the opening lines of the first email, so “order” doesn’t match “border”.</p>
-    {rules.map((r, i) => { const customer = r.tag.toLowerCase() === CUSTOMER_TAG.toLowerCase(); return <div key={i} className={'ib-rule' + (customer ? ' ib-rule-customer' : '')}>
-      <div className="ib-rule-top">{customer ? <b className="ib-rule-name ib-rule-fixed">{r.tag}</b>
-        : <><input className="ib-rule-name" aria-label="Tag name" placeholder="Tag, e.g. Designer" value={r.tag} onChange={e => upd(i, { tag: e.target.value })} />
-        <button className="icon-btn" aria-label={`Remove ${r.tag || 'tag'}`} onClick={() => setRules(rs => rs.filter((_, j) => j !== i))}>{I.trash}</button></>}</div>
-      {customer && <p className="tiny muted">Only emails that use one of these words are tagged {CUSTOMER_TAG}; people in your records never are. Clear the words to stop tagging customers.</p>}
-      <label className="field">Email addresses<input value={r._a} placeholder="ana@studio.com" onChange={e => upd(i, { _a: e.target.value })} /></label>
-      <label className="field">Domains<input value={r._d} placeholder="studio.com" onChange={e => upd(i, { _d: e.target.value })} /></label>
-      <label className="field">Words<input value={r._k} placeholder="artwork, dieline" onChange={e => upd(i, { _k: e.target.value })} /></label>
+    {others.map(t => <div key={'o:' + t.tag} className="ib-rule">
+      {head('o:' + t.tag, t.tag, colours[t.tag.toLowerCase()] || t.colour, t.source === 'records' ? 'From your records' : 'Added by hand')}
+      {opened.has('o:' + t.tag) && <div className="ib-rule-body">{swatches(t.tag, colours[t.tag.toLowerCase()] || t.colour, c => setColours(m => ({ ...m, [t.tag.toLowerCase()]: c })))}</div>}
+    </div>)}
+    {rules.map((r, i) => { const customer = r.tag.toLowerCase() === CUSTOMER_TAG.toLowerCase(); return <div key={r._id} className={'ib-rule' + (customer ? ' ib-rule-customer' : '')}>
+      {head(r._id, r.tag, r._c, ruleNote(r))}
+      {opened.has(r._id) && <div className="ib-rule-body">
+        {swatches(r.tag, r._c, c => upd(i, { _c: c }))}
+        {!customer && <div className="ib-rule-top"><input className="ib-rule-name" aria-label="Tag name" placeholder="Tag, e.g. Designer" value={r.tag} onChange={e => upd(i, { tag: e.target.value })} />
+          <button className="icon-btn" aria-label={`Remove ${r.tag || 'tag'}`} onClick={() => setRules(rs => rs.filter((_, j) => j !== i))}>{I.trash}</button></div>}
+        {customer && <p className="tiny muted">Only emails that use one of these words are tagged {CUSTOMER_TAG}; people in your records never are. Clear the words to stop tagging customers.</p>}
+        <label className="field">Email addresses<input value={r._a} placeholder="ana@studio.com" onChange={e => upd(i, { _a: e.target.value })} /></label>
+        <label className="field">Domains<input value={r._d} placeholder="studio.com" onChange={e => upd(i, { _d: e.target.value })} /></label>
+        <label className="field">Words<input value={r._k} placeholder="artwork, dieline" onChange={e => upd(i, { _k: e.target.value })} /></label>
+      </div>}
     </div>; })}
-    <button className="btn ghost sm" onClick={() => setRules(rs => [...rs, { tag: '', addresses: [], domains: [], keywords: [], _a: '', _d: '', _k: '' }])}>{I.plus} New tag</button>
+    <button className="btn ghost sm" onClick={() => { const id = 'new' + Date.now(); setRules(rs => [...rs, { tag: '', addresses: [], domains: [], keywords: [], _a: '', _d: '', _k: '', _id: id, _c: TAG_SWATCHES[rs.length % TAG_SWATCHES.length] }]); setOpened(o => new Set([...o, id])); }}>{I.plus} New tag</button>
   </Drawer>;
 }
 

@@ -2659,7 +2659,7 @@ table.t th { color: var(--ink-3); }
 .ib-msg-who .muted { font-size: 12px; }
 .ib-msg-who small { flex-basis: 100%; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ib-msg-body { padding: 0 0 16px 40px; }
-.ib-frame { width: 100%; border: 0; min-height: 60px; display: block; }
+.ib-frame { width: 100%; border: 0; min-height: 24px; display: block; }
 .ib-images { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .ib-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ib-file { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line-2); border-radius: 10px; padding: 7px 11px; font-size: 12.5px; color: var(--ink); text-decoration: none; max-width: 260px; }
@@ -2811,3 +2811,39 @@ table.t th { color: var(--ink-3); }
 .ib-row.priority:hover, .ib-row.priority.on { background: color-mix(in srgb, var(--blush) 55%, #fff); }
 .ib-priority { flex: none; font-size: 10.5px; font-weight: 650; letter-spacing: .02em; color: #fff; background: var(--accent-pink); border-radius: 99px; padding: 1px 8px; }
 .ib-ctable .ib-star { position: static; }
+
+/* Tags & mailboxes: each tag folds down to its name, colour and a one-line summary */
+.ib-rule { padding: 0; gap: 0; }
+.ib-rule-head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; padding: 10px 12px; color: var(--ink); }
+.ib-rule-head b { font-weight: 600; font-size: 13.5px; }
+.ib-rule-head small { flex: 1; color: var(--ink-3); font-size: 11.5px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ib-rule-dot { width: 12px; height: 12px; border-radius: 99px; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+.ib-rule-body { display: grid; gap: 8px; padding: 2px 12px 12px; border-top: 1px solid var(--line-2); padding-top: 10px; }
+.ib-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.ib-swatch { width: 22px; height: 22px; border-radius: 99px; border: 0; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+.ib-swatch[aria-checked="true"] { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--ink); }
+.ib-settings svg { width: 17px; height: 17px; }
+
+/* a long conversation: the middle emails fold into a count, as in Gmail */
+.ib-msgs-more { position: relative; display: flex; align-items: center; width: 100%; height: 30px; border: 0; background: none; cursor: pointer; padding: 0; margin: 2px 0; }
+.ib-msgs-more::before, .ib-msgs-more::after { content: ''; position: absolute; left: 0; right: 0; height: 1px; background: var(--line-2); }
+.ib-msgs-more::before { top: 12px; } .ib-msgs-more::after { top: 16px; }
+.ib-msgs-more span { position: relative; z-index: 1; margin-left: 6px; min-width: 30px; height: 30px; padding: 0 8px; border-radius: 99px; background: var(--neutral-50); border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.ib-msgs-more:hover span { background: var(--blush-50); }
+.ib-whole { margin: 6px 0 2px; font-size: 12.5px; font-weight: 600; color: var(--accent-pink); }
+/* phones: text boxes at 16px so iPhone doesn't zoom in when you tap to reply */
+@media (max-width: 900px) {
+  :is(.ib, .ib-compose, .drawer, .page-head) :is(input, textarea, select, [contenteditable]) { font-size: 16px !important; }
+}
+
+/* the arrow that opens the other filters is for phones only */
+.ib-rail-more { display: none; }
+@media (max-width: 900px) {
+  .ib-rail { flex-wrap: wrap; overflow-x: visible; }
+  .ib-rail > .ib-group:first-child { width: 100%; flex-wrap: nowrap; overflow-x: auto; }
+  .ib-rail-more { display: inline-flex; margin-left: auto; gap: 4px; }
+  .ib-rail-more .ib-chev svg { width: 13px; height: 13px; }
+  .ib-rail:not(.more) > :not(:first-child) { display: none; }
+  .ib-rail.more > :not(:first-child) { width: 100%; flex-wrap: wrap; }
+}
+@media (max-width: 900px) { .ib-rail.more .ib-tag-list { flex-wrap: wrap; } }

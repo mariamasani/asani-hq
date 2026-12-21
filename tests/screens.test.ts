@@ -1407,7 +1407,8 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
   const shots = '/tmp/claude-0/s/796917351034/scratchpad';
   const at = (dayOffset: number, h: number, m = 0) => { const d = new Date(); d.setDate(d.getDate() + dayOffset); d.setHours(h, m, 0, 0); return d.toISOString(); };
   const dk = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-  const soon = new Date(Date.now() + 40 * 60000); soon.setSeconds(0, 0);
+  // in 40 minutes, but still today when the tests run late in the evening
+  const soon = new Date(Math.min(Date.now() + 40 * 60000, new Date().setHours(23, 58, 0, 0))); soon.setSeconds(0, 0);
   // the week view runs Monday to Sunday, so the dated items stay inside this week whatever day the suite runs on
   const wk = (7 - new Date().getDay()) % 7, d1 = Math.min(1, wk), d2 = Math.min(2, wk), d3 = Math.min(3, wk);
   const state: { events: MockEvent[] } = { events: [] };
@@ -2182,7 +2183,7 @@ describe('Inbox', () => {
     await visit('/inbox', '.ib-row');
     expect(await page.textContent('h1')).toBe('Inbox');
     expect((await page.$$eval('.nav > a .lbl', a => a.map(x => x.textContent))).slice(0, 3)).toEqual(['Home', 'Inbox', 'Brand & Marketing']);
-    expect(await page.$$eval('.ib-rail .ib-group:first-child .ib-item > span:not(.ib-box-dot)', s => s.map(x => x.childNodes[0].textContent))).toEqual(['All', 'Main', 'Hello']);
+    expect(await page.$$eval('.ib-rail .ib-group:first-child .ib-item:not(.ib-rail-more) > span:not(.ib-box-dot)', s => s.map(x => x.childNodes[0].textContent))).toEqual(['All', 'Main', 'Hello']);
     expect(await page.$$eval('.ib-row', r => r.map(x => x.getAttribute('data-thread')))).toEqual(['th1', 'th2', 'th3', 'th4', 'th5']);
     const tags = (id: string) => page.$$eval(`.ib-row[data-thread="${id}"] .ib-tag`, t => t.map(x => x.textContent));
     expect(await tags('th1')).toEqual(['Manufacturer']);
@@ -2279,14 +2280,31 @@ describe('Inbox', () => {
     expect(await page.textContent('.ib-list')).not.toContain('Loading emails');
   });
 
-  it('a long conversation opens on its newest email, at the top, with the earlier ones folded underneath', async () => {
+  it('a conversation reads as in Gmail: earlier emails folded at the top, a long middle behind a count, the newest open; quoted emails behind “View entire message”', async () => {
     await visit('/inbox?t=th3', '.ib-msg');
-    const heads = await page.$$eval('.ib-msg', m => m.map(x => ({ who: x.querySelector('.ib-msg-who b')!.textContent, open: x.classList.contains('open') })));
-    expect(heads).toEqual([{ who: 'Mariam', open: true }, { who: 'Lee Park', open: false }]);
-    await expect.poll(() => page.frameLocator('.ib-msg.open .ib-frame').locator('body').textContent()).toContain('These are lovely.');
-    // an earlier one opens when clicked
-    await page.click('.ib-msg:nth-child(2) .ib-msg-head');
+    const heads = () => page.$$eval('.ib-msg', m => m.map(x => ({ who: x.querySelector('.ib-msg-who b')!.textContent, open: x.classList.contains('open') })));
+    expect(await heads()).toEqual([{ who: 'Lee Park', open: false }, { who: 'Mariam', open: true }]);
+    expect(await page.$('.ib-msgs-more')).toBeNull();     // only two: nothing to fold
+    await page.click('.ib-msg:nth-child(1) .ib-msg-head');
     await page.waitForFunction(() => document.querySelectorAll('.ib-msg.open').length === 2);
+    // a long one
+    const quoted = (n: number) => `<div dir="ltr">Reply number ${n}</div><br><div class="gmail_quote gmail_quote_container"><div class="gmail_attr">On Fri, Eimear wrote:</div><blockquote class="gmail_quote">Everything said before, at length</blockquote></div>`;
+    state.threads.push({ id: 'long', labels: ['INBOX'], messages: Array.from({ length: 8 }, (_, i) => ({ id: 'lg' + i, from: i % 2 ? 'me@asani.test' : 'Eimear Coffey <eimear@coffey.test>', to: i % 2 ? 'eimear@coffey.test' : 'me@asani.test',
+      subject: 'Asani', date: new Date(Date.now() - (10 - i) * 3600000).toISOString(), html: quoted(i) })) });
+    try {
+      await visit('/inbox?t=long', '.ib-msg.open');
+      expect(await page.$$eval('.ib-msg', m => m.length)).toBe(3);
+      expect(await page.textContent('.ib-msgs-more')).toBe('5');
+      expect(await page.$$eval('.ib-msgs > *', m => m.map(x => x.className))).toEqual(['ib-msg', 'ib-msgs-more', 'ib-msg', 'ib-msg open']);
+      const body = () => page.frameLocator('.ib-msg.open .ib-frame').locator('body').textContent();
+      await expect.poll(body).toContain('Reply number 7');
+      expect(await body()).not.toContain('Everything said before');
+      await page.screenshot({ path: `${shots}/inbox-thread-folded.png` });
+      await page.click('.ib-msg.open .ib-whole:has-text("View entire message")');
+      await expect.poll(body).toContain('Everything said before');
+      await page.click('.ib-msgs-more');
+      await page.waitForFunction(() => document.querySelectorAll('.ib-msg').length === 8);
+    } finally { state.threads = state.threads.filter(t => t.id !== 'long'); }
   });
 
   it('a tag added by hand can become a rule for everyone at that company', async () => {
@@ -2379,18 +2397,28 @@ describe('Inbox', () => {
 
   it('Tags & mailboxes: rename a mailbox and make a tag', async () => {
     await visit('/inbox', '.ib-row');
-    await page.click('button:has-text("Tags & mailboxes")');
+    await page.click('[aria-label="Tags & mailboxes"]');
     await page.waitForSelector('.drawer .ib-set-box');
+    // every tag is folded to its name until opened; pick it a colour there
+    expect(await page.$$('.drawer .ib-rule-body')).toHaveLength(0);
+    await page.click('.drawer .ib-rule-head:has-text("Manufacturer")');
+    await page.click('.drawer [aria-label="Colour for Manufacturer"] [aria-label="#BFDDF5"]');
+    expect(await page.getAttribute('.drawer [aria-label="Colour for Manufacturer"] [aria-label="#BFDDF5"]', 'aria-checked')).toBe('true');
     await page.fill('.drawer input[aria-label="Name for hello@asani.test"]', 'Customers');
     await page.click('.drawer button:has-text("New tag")');
     await page.fill('.drawer .ib-rule:last-of-type .ib-rule-name', 'Invoices');
     await page.fill('.drawer .ib-rule:last-of-type label:has-text("Words") input', 'invoice, receipt');
+    await page.click('.drawer [aria-label="Colour for Invoices"] [aria-label="#FFF0A8"]');
+    await page.screenshot({ path: `${shots}/inbox-tag-settings.png` });
     await page.click('.drawer footer button:has-text("Save")');
     await page.waitForSelector('.drawer', { state: 'detached' });
     await page.waitForSelector('.ib-item:has-text("Customers")');
     await page.waitForSelector('.ib-tag-item:has-text("Invoices")');
     const s = await (await json('/inbox/status')).json() as any;
     expect(s.rules.find((r: any) => r.tag === 'Invoices').keywords).toEqual(['invoice', 'receipt']);
+    expect(s.tags.find((t: any) => t.tag === 'Manufacturer').colour).toBe('#BFDDF5');
+    expect(s.tags.find((t: any) => t.tag === 'Invoices').colour).toBe('#FFF0A8');
+    expect(await page.getAttribute('.ib-tag-item:has-text("Manufacturer") i', 'style')).toMatch(/191, 221, 245|BFDDF5/i);
   });
 
   it('reply from the email itself: from the address it came to, in the same thread, formatted', async () => {
@@ -2587,11 +2615,29 @@ describe('Inbox', () => {
     try {
       await p.goto(base + '/inbox'); await p.waitForSelector('.ib-row');
       expect(await p.isVisible('.ib-read')).toBe(false);
+      // the tab bar: just the mailboxes, then an arrow for everything else
+      const shown = () => p.$$eval('.ib-rail .ib-item', b => b.filter(x => (x as HTMLElement).offsetParent).map(x => (x as HTMLElement).innerText.trim()));
+      expect(await shown()).toEqual(['All', 'Main', 'Customers', '']);
+      await p.click('.ib-rail-more');
+      expect(await shown()).toEqual(expect.arrayContaining(['Inbox', 'Sent', 'All mail', 'Deleted', 'Contacts']));
+      await p.screenshot({ path: `${shots}/inbox-phone-filters.png` });
+      await p.click('.ib-item:has-text("Sent")');
+      await p.click('.ib-rail-more');
+      expect(await shown()).toEqual(['All', 'Main', 'Customers', 'Sent']);
+      await p.click('.ib-rail-more'); await p.click('.ib-item:has-text("Inbox")'); await p.click('.ib-rail-more');
+      await p.waitForSelector('.ib-row[data-thread="th2"]');
       await p.click('.ib-row[data-thread="th2"] .ib-row-main');
       await p.waitForSelector('.ib-read-head h2');
       expect(await p.isVisible('.ib-list')).toBe(false);
       await p.waitForTimeout(300);
       await p.screenshot({ path: `${shots}/inbox-phone.png` });
+      // replying doesn't zoom the page in: the text boxes are 16px
+      await p.click('.ib-tools .ib-tool:has-text("Reply")');
+      await p.waitForSelector('.ib-compose');
+      const sizes = await p.$$eval('.ib-compose input, .ib-compose textarea, .ib-compose [contenteditable]', e => e.map(x => parseFloat(getComputedStyle(x).fontSize)));
+      expect(sizes.length).toBeGreaterThan(0);
+      expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16);
+      await p.click('.ib-compose button:has-text("Discard")');
       await p.click('.ib-back');
       await p.waitForSelector('.ib-list');
       const wide = await p.evaluate(() => [...document.querySelectorAll('main *')].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > 391 && !e.closest('.ib-rail'); }).length);
