@@ -493,9 +493,10 @@ export type PermissionMatrix = Record<string, Record<string, Action[]>>;
 const all: Action[] = ['view', 'create', 'edit', 'delete'];
 const grid = (fn: (s: SectionKey) => Action[]) => Object.fromEntries(SECTIONS.map(s => [s.key, fn(s.key)]));
 export const DEFAULT_PERMISSIONS: PermissionMatrix = {
-  viewer: grid(s => s === 'finance' ? [] : ['view']),
-  contributor: grid(s => s === 'finance' ? [] : ['view', 'create']),
-  editor: grid(s => s === 'finance' ? ['view'] : ['view', 'create', 'edit']),
+  // the Inbox is each person's own Gmail, so every role can read, send and tag in it
+  viewer: grid(s => s === 'inbox' ? all : s === 'finance' ? [] : ['view']),
+  contributor: grid(s => s === 'inbox' ? all : s === 'finance' ? [] : ['view', 'create']),
+  editor: grid(s => s === 'inbox' ? all : s === 'finance' ? ['view'] : ['view', 'create', 'edit']),
   manager: grid(() => all),
   admin: grid(() => all),
   super_admin: grid(() => all),

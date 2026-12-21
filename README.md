@@ -75,11 +75,11 @@ Keys set the old way, as Cloudflare secrets with the names below, still work. An
 Only invited people can sign in with Google. Anyone else is turned away and the attempt is logged.
 
 ### Inbox (your Gmail)
-The **Inbox** sits in the main menu, just under Home. Each person sees only their own Gmail, read live: Google keeps the only copy of every email, and nothing is copied into Aṣani HQ apart from your tags, your tag rules and the list of people you email with.
+The **Inbox** sits in the main menu, just under Home. Each person sees only their own Gmail, read live, and every role can read and send from their own: Google keeps the only copy of every email, and nothing is copied into Aṣani HQ apart from your tags, your tag rules and the list of people you email with.
 
 **To turn it on:**
 1. Use the same Google Cloud project as above: APIs & Services > Library > turn on **Gmail API**.
-2. Add the scope `.../auth/gmail.modify` to the OAuth consent screen.
+2. Add the scope `.../auth/gmail.modify` to the OAuth consent screen. It covers reading, starring, marking read and sending; nothing else is needed.
    - Gmail scopes are "restricted". With **Internal** (Google Workspace) there's nothing more to do. An External app has to stay in Testing with you added as a test user, because publishing it would mean a Google security review.
 3. Open **Inbox** and press **Connect Gmail**. Your calendar stays connected.
 
@@ -95,7 +95,17 @@ The **Inbox** sits in the main menu, just under Home. Each person sees only thei
   - Picking a tag searches all your mail, not just the current page.
 - **Contacts.** Everyone you email with, plus the suppliers and creators in your records, with their tags and when you last emailed. Clicking someone shows your emails with them, and **Record** opens their supplier or creator record.
 - **Reading.** An email opens beside the list (on a phone, on its own screen). Its HTML is shown in a locked-down frame where no scripts can run, pictures from other sites stay hidden until you press **Show pictures** (they can tell a sender you opened the email), attachments download, and the supplier or creator it's from is linked. Opening an email marks it read in Gmail.
-- **What it never does:** send, reply, archive, trash or delete. **Reply in Gmail** opens the thread in Gmail.
+- **Writing:**
+  - **Write** starts a new email. Under an open email, **Reply**, **Reply all** (shown when others were on it) and **Forward** open a reply box in place, and in Contacts **Email** writes to that person.
+  - **From** is any of your Gmail "Send mail as" addresses. A reply goes from the address the email came to, so customers who wrote to hello@ hear back from hello@.
+  - **To**, **Cc** and **Bcc** take people as chips: type part of a name to pick from your contacts, or type an address and press Enter or a comma.
+  - The message has the same formatting toolbar as notes (bold, italic, bulleted and numbered lists; Ctrl/Cmd+B and I), and links become clickable.
+  - Attach files (up to 24 MB in all, Gmail's limit). A forward carries the original email's attachments too.
+  - Your Gmail signature for that address is added. Replies quote the earlier email underneath and stay in the same Gmail thread, with the right Re: subject.
+  - Everything is sent through Gmail, so it sits in your Sent mail, here and in Gmail. Ctrl/Cmd+Enter sends.
+  - Unsent writing is kept on the device until you send or discard it, so closing the email by mistake loses nothing.
+  - The activity log notes who you emailed and the subject, never what you wrote.
+- **What it never does:** archive, trash or delete. The ↗ button opens the thread in Gmail.
 
 ### Planner
 Three pages: **Calendar**, **Tasks** and **Projects**. Today now lives inside the calendar.

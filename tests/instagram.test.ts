@@ -338,8 +338,8 @@ describe('Unified login (Meta apps created from late 2026)', () => {
     // after the permission is added to the configuration, a reconnect brings insights back
     fb.insights = true;
     await connectWith();
-    await new Promise(r => setTimeout(r, 300));
-    expect((await json(owner, '/instagram/status')).body.insights).toBe(true);
+    // the account is re-read in the background after a connect: wait for it rather than a fixed time
+    await expect.poll(async () => (await json(owner, '/instagram/status')).body.insights, { timeout: 5000, interval: 100 }).toBe(true);
     seen.length = 0;
     await json(owner, '/instagram/sync', 'POST');
     expect(seen.some(x => x.url.includes(`/${UID}/insights`))).toBe(true);

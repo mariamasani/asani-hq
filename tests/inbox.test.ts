@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  buildMime, encodeWord, forwardSubject, replyRecipients, replySubject, richToHtml, richToText,
   applyOverrides, autoTags, bodyOf, cleanRules, mailboxOf, mailboxQuery, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
   type KnownContact, type Mailbox,
 } from '../shared/inbox';
@@ -81,6 +82,54 @@ describe('inbox rules', () => {
     expect(h).toContain('img-src data: cid:"');
     expect(safeEmailHtml('<p>x</p>', true)).toContain('img-src data: cid: https: http:');
     expect(h).toContain('<base target="_blank">');
+  });
+});
+
+describe('writing emails', () => {
+  it('what you write becomes email HTML with bold, italics, lists and links, and plain text without the marks', () => {
+    const t = 'Hi Ana,\n\nThe **V3** looks *great*. Next:\n- Three shades\n- Samples by Feb\n\nSee https://asani.test/specs.\n<script>';
+    expect(richToHtml(t)).toBe('<p style="margin:0 0 12px">Hi Ana,</p><p style="margin:0 0 12px">The <b>V3</b> looks <i>great</i>. Next:</p>'
+      + '<ul style="margin:0 0 12px;padding-left:22px"><li>Three shades</li><li>Samples by Feb</li></ul>'
+      + '<p style="margin:0 0 12px">See <a href="https://asani.test/specs">https://asani.test/specs</a>.<br>&lt;script&gt;</p>');
+    expect(richToText('The **V3** looks *great*\n• one')).toBe('The V3 looks great\n- one');
+  });
+
+  it('Re: and Fwd: are added once, never stacked', () => {
+    expect(replySubject('Samples')).toBe('Re: Samples');
+    expect(replySubject('RE: Samples')).toBe('RE: Samples');
+    expect(forwardSubject('Re: Samples')).toBe('Fwd: Re: Samples');
+    expect(forwardSubject('Fwd: Samples')).toBe('Fwd: Samples');
+  });
+
+  it('a reply goes to whoever wrote last; reply all adds everyone else, never you', () => {
+    const a = (email: string) => ({ name: null, email });
+    const msgs = [
+      { from: a('ana@lumi.test'), to: [a('me@asani.test'), a('sam@lumi.test')], cc: [a('ops@lumi.test')] },
+      { from: a('me@asani.test'), to: [a('ana@lumi.test')], cc: [] },
+    ];
+    const self = ['me@asani.test', 'hello@asani.test'];
+    expect(replyRecipients(msgs, self, false)).toEqual({ to: [a('ana@lumi.test')], cc: [] });
+    expect(replyRecipients(msgs, self, true)).toEqual({ to: [a('ana@lumi.test')], cc: [a('sam@lumi.test'), a('ops@lumi.test')] });
+    // if you wrote last on your own thread, the reply goes to who you wrote to
+    expect(replyRecipients([{ from: a('me@asani.test'), to: [a('jo@press.test')], cc: [] }], self, false).to).toEqual([a('jo@press.test')]);
+  });
+
+  it('builds a proper email: UTF-8 subject and name, HTML and text parts, thread headers and attachments', () => {
+    const raw = buildMime({ from: 'hello@asani.test', fromName: 'Aṣani', to: ['ana@lumi.test'], cc: ['sam@lumi.test'], bcc: ['me@asani.test'], subject: 'Café samples\r\nBcc: evil@x.test',
+      html: '<p>Hi</p>', text: 'Hi', inReplyTo: '<m1@mail.test>', references: '<m0@mail.test>', boundary: 'B',
+      attachments: [{ name: 'COA.pdf', mime: 'application/pdf', bytes: new TextEncoder().encode('%PDF') }] });
+    const [head, ...rest] = raw.split('\r\n\r\n');
+    expect(head.split('\r\n')).toEqual([
+      `From: ${encodeWord('Aṣani')} <hello@asani.test>`, 'To: ana@lumi.test', 'Cc: sam@lumi.test', 'Bcc: me@asani.test',
+      `Subject: ${encodeWord('Café samples Bcc: evil@x.test')}`, 'In-Reply-To: <m1@mail.test>', 'References: <m0@mail.test> <m1@mail.test>',
+      'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="mix_B"']);
+    const body = rest.join('\r\n\r\n');
+    expect(body).toContain('Content-Type: text/plain; charset="UTF-8"');
+    expect(body).toContain(Buffer.from('<p>Hi</p>').toString('base64'));
+    expect(body).toContain('Content-Disposition: attachment; filename="COA.pdf"');
+    expect(body).toContain(Buffer.from('%PDF').toString('base64'));
+    expect(encodeWord('Plain')).toBe('Plain');
+    expect(Buffer.from(encodeWord('Aṣani').slice(10, -2), 'base64').toString()).toBe('Aṣani');
   });
 });
 
@@ -182,7 +231,7 @@ describe('the Inbox API with Gmail connected', () => {
     expect((await json('/inbox/threads/nope')).status).toBe(404);
   });
 
-  it('stars and unstars in Gmail itself, and never sends, trashes or deletes', async () => {
+  it('stars and unstars in Gmail itself', async () => {
     expect((await json('/inbox/threads/t2/star', 'POST', { starred: true })).body).toEqual({ ok: true, starred: true });
     expect(state.threads[1].labels).toContain('STARRED');
     expect((await json('/inbox/threads?view=starred')).body.threads.map((t: any) => t.id)).toEqual(['t2', 't3']);
@@ -191,7 +240,7 @@ describe('the Inbox API with Gmail connected', () => {
     const writes = g.calls.filter(c => c.method !== 'GET');
     expect(writes.every(c => /\/threads\/[^/]+\/modify$/.test(c.path))).toBe(true);
     expect(writes.flatMap(c => [...(c.body.addLabelIds || []), ...(c.body.removeLabelIds || [])]).every((l: string) => l === 'STARRED' || l === 'UNREAD')).toBe(true);
-    expect(g.calls.some(c => /messages\/send|trash|delete|drafts/.test(c.path))).toBe(false);
+    expect(g.calls.some(c => /trash|delete|drafts/.test(c.path))).toBe(false);
   });
 
   it('lists your contacts: people you email with and the records’ contacts, tagged', async () => {
@@ -217,5 +266,92 @@ describe('the Inbox API with Gmail connected', () => {
     expect(url.searchParams.get('include_granted_scopes')).toBe('true');
     const plain = new URL((await call(env, '/auth/google', {})).headers.get('location')!);
     expect(plain.searchParams.get('scope')).not.toContain('gmail');
+  });
+  describe('sending', () => {
+    const sent = () => state.sent![state.sent!.length - 1];
+    // the email's parts, with the base64 ones read back as text
+    const decode = (raw: string) => raw.split('\r\n--').map(part => {
+      const i = part.indexOf('\r\n\r\n');
+      if (i < 0 || !/Content-Transfer-Encoding: base64/i.test(part.slice(0, i))) return part;
+      return part.slice(0, i) + '\n' + Buffer.from(part.slice(i + 4).replace(/\r\n/g, ''), 'base64').toString('utf8');
+    }).join('\n');
+    beforeAll(() => {
+      state.sendAs[0] = { ...state.sendAs[0], displayName: 'Mariam Asani' };
+      state.sendAs[1] = { ...state.sendAs[1], displayName: 'Aṣani', signature: '<div>Aṣani · hello@asani.test</div>' };
+      state.sendAs.push({ sendAsEmail: 'pending@asani.test', verificationStatus: 'pending' });
+    });
+
+    it('sends a new email from the hello@ alias, formatted, with its Gmail signature', async () => {
+      const r = await json('/inbox/send', 'POST', { from: 'hello@asani.test', to: 'Ana@LumiLabs.test, ', cc: [], subject: 'Restock', body: 'Hi Ana,\n\nCould we order **2,000** units?\n- Cloud Balm\n- Body Glaze' });
+      expect(r.status).toBe(200);
+      expect(r.body.threadId).toBeTruthy();
+      const m = sent();
+      expect(m.headers.From).toBe(`${encodeWord('Aṣani')} <hello@asani.test>`);
+      expect(m.headers.To).toBe('ana@lumilabs.test');
+      expect(m.headers.Subject).toBe('Restock');
+      expect(m.threadId).toBeUndefined();
+      const text = decode(m.raw);
+      expect(text).toContain('Could we order <b>2,000</b> units?');
+      expect(text).toContain('<li>Cloud Balm</li>');
+      expect(text).toContain('Could we order 2,000 units?');
+      expect(text).toContain('<div class="gmail_signature"><div>Aṣani · hello@asani.test</div></div>');
+      // it lands in Sent
+      expect((await json('/inbox/threads?view=sent')).body.threads.map((t: any) => t.id)).toContain(r.body.threadId);
+      // the activity log says who it went to, never what it said
+      const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_type = 'email' ORDER BY rowid DESC LIMIT 1").first<any>();
+      expect(log.summary).toBe('Sent an email from hello@asani.test to ana@lumilabs.test: “Restock”');
+    });
+
+    it('a reply stays in the Gmail thread, quotes the email and keeps its subject', async () => {
+      const r = await json('/inbox/send', 'POST', { from: 'hello@asani.test', to: ['shopper@gmail.com'], body: 'So sorry! A new one is on its way.', replyTo: 'm2', signature: false });
+      expect(r.body.threadId).toBe('t2');
+      const m = sent();
+      expect(m.threadId).toBe('t2');
+      expect(m.headers['In-Reply-To']).toBe('<m2@mail.test>');
+      expect(m.headers.References).toBe('<m2@mail.test>');
+      expect(m.headers.Subject).toBe('Re: Where is my order?');
+      const text = decode(m.raw);
+      expect(text).toContain('wrote:</div><blockquote class="gmail_quote"');
+      expect(text).toContain('> Hi!');
+      expect(text).not.toContain('gmail_signature');
+      expect(state.threads[1].messages).toHaveLength(2);
+    });
+
+    it('a forward carries the original email and its attachments, plus your own files', async () => {
+      const up = await call(env, '/files', { method: 'POST', cookie: admin.cookie, body: (() => { const f = new FormData(); f.append('file', new File(['spec sheet'], 'spec.txt', { type: 'text/plain' })); return f; })() });
+      const file = await up.json() as any;
+      const r = await json('/inbox/send', 'POST', { from: 'me@asani.test', to: 'qa@lab.test', body: 'FYI', forward: 'm1', files: [file.id] });
+      expect(r.status).toBe(200);
+      const m = sent();
+      expect(m.headers.Subject).toBe('Fwd: Sample V2 shipped');
+      expect(m.headers.From).toBe('"Mariam Asani" <me@asani.test>');
+      expect(m.raw).toContain('filename="COA.pdf"');
+      expect(m.raw).toContain('filename="spec.txt"');
+      expect(m.raw).toContain(Buffer.from('%PDF-1.4 test').toString('base64'));
+      expect(decode(m.raw)).toContain('---------- Forwarded message ---------');
+      // a file someone else uploaded can't be attached
+      const theirs = await call(env, '/files', { method: 'POST', cookie: other.cookie, body: (() => { const f = new FormData(); f.append('file', new File(['x'], 'x.txt', { type: 'text/plain' })); return f; })() });
+      const tf = await theirs.json() as any;
+      expect((await json('/inbox/send', 'POST', { to: 'qa@lab.test', body: 'x', files: [tf.id] })).status).toBe(400);
+    });
+
+    it('checks addresses and only sends from your verified Gmail addresses', async () => {
+      const before = state.sent!.length;
+      expect((await json('/inbox/send', 'POST', { to: 'not-an-address', body: 'x' })).body.error).toBe('Check this address: not-an-address');
+      expect((await json('/inbox/send', 'POST', { to: '', body: 'x' })).body.error).toBe('Add who it’s to.');
+      expect((await json('/inbox/send', 'POST', { from: 'someone@else.test', to: 'a@b.test', body: 'x' })).status).toBe(400);
+      expect((await json('/inbox/send', 'POST', { from: 'pending@asani.test', to: 'a@b.test', body: 'x' })).status).toBe(400);
+      expect((await json('/inbox/send', 'POST', { to: 'a@b.test', body: 'x' }, other.cookie)).status).toBe(409);
+      expect(state.sent!.length).toBe(before);
+      const s = (await json('/inbox/status')).body;
+      expect(s.canSend).toBe(true);
+      expect(s.senders.map((x: any) => [x.address, x.signature])).toEqual([['me@asani.test', false], ['hello@asani.test', true]]);
+    });
+
+    it('never deletes, trashes or archives: it only stars, marks read and sends', async () => {
+      const writes = g.calls.filter(c => c.method !== 'GET');
+      expect(writes.every(c => /\/threads\/[^/]+\/modify$/.test(c.path) || c.path === '/messages/send')).toBe(true);
+      expect(g.calls.some(c => /trash|delete|batchModify/.test(c.path) || c.method === 'DELETE')).toBe(false);
+    });
   });
 });

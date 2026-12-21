@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
+import { Composer, type ComposeMode, type Sender } from '../compose';
 import { Drawer, Empty, I, Loading, NotConnected, PageHead } from '../ui';
-import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, domainOf, hasRemoteImages, safeEmailHtml, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
+import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, replyRecipients, domainOf, hasRemoteImages, safeEmailHtml, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
 
 // The Inbox: your own Gmail, live. Mailboxes (your main address and aliases like hello@) are told apart
 // by who an email was sent to; threads are tagged from the records you keep and your own rules.
 
 type Tag = { tag: string; colour: string; source: 'records' | 'rule' | 'manual' | 'mailbox' };
-type Status = { available: boolean; connected: boolean; mailboxes: Mailbox[]; rules: TagRule[]; tags: Tag[]; customMailboxes: boolean; known: number };
+type Status = { available: boolean; connected: boolean; mailboxes: Mailbox[]; rules: TagRule[]; tags: Tag[]; customMailboxes: boolean; known: number; senders: Sender[]; canSend: boolean };
 type Thread = { id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; count: number; from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean };
 type Message = { id: string; from: Addr | null; to: Addr[]; cc: Addr[]; date: string; html: string | null; text: string | null; snippet: string; attachments: { id: string; name: string; mime: string; size: number }[] };
 type FullThread = Thread & { messages: Message[]; records: { email: string; name: string; tag: string; collection: string; id: string }[] };
@@ -39,7 +40,7 @@ function ConnectGmail({ denied }: { denied: boolean }) {
     <span className="ib-connect-icon">{I.inbox}</span>
     <div className="display">Bring your email in</div>
     <p className="soft">Connect your Gmail to read your mail here, with your main address and aliases like hello@ kept apart, and threads tagged
-      automatically from the formulators, suppliers and creators you already keep. Aṣani HQ reads and stars emails; it never sends or deletes anything.</p>
+      automatically from the formulators, suppliers and creators you already keep. Read, reply and send from here: everything goes through Gmail and sits in your Sent mail. Aṣani HQ never deletes anything.</p>
     {denied && <p className="small down">Gmail wasn’t connected: tick the box that lets Aṣani HQ read your email, then try again.</p>}
     <a className="btn" href="/api/auth/google?consent=1&gmail=1">Connect Gmail</a>
   </div>;
@@ -65,6 +66,8 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   const [search, setSearch] = useState(q);
   useEffect(() => setSearch(q), [q]);
   const [settings, setSettings] = useState(false);
+  const [writing, setWriting] = useState<{ to?: string[] } | null>(null);
+  const self = [...new Set([...status.mailboxes.map(m => m.address), ...status.senders.map(x => x.address)])];
   const colour = (t: string) => status.tags.find(x => x.tag.toLowerCase() === t.toLowerCase())?.colour || '#D9CFD4';
   const loadMore = async () => {
     if (!next) return;
@@ -89,6 +92,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
         {I.search}<input type="search" placeholder="Search your mail" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search your mail" />
       </form>
       <button className="btn ghost sm" onClick={() => setSettings(true)}>{I.tag}Tags &amp; mailboxes</button>
+      {status.canSend && <button className="btn sm ib-write" onClick={() => setWriting({})}>{I.edit}Write</button>}
     </PageHead>
     <div className={'ib' + (open ? ' reading' : '')}>
       <aside className="ib-rail" aria-label="Mailboxes, views and tags">
@@ -111,7 +115,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
         </div>
       </aside>
 
-      {panel === 'contacts' ? <Contacts colour={colour} pick={email => set({ contact: email, panel: null, tag: null })} />
+      {panel === 'contacts' ? <Contacts colour={colour} pick={email => set({ contact: email, panel: null, tag: null })} write={status.canSend ? email => setWriting({ to: [email] }) : undefined} />
         : <section className="ib-list" aria-label="Emails">
           <div className="ib-list-head">
             <h2>{heading}</h2>
@@ -143,15 +147,28 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
         </section>}
 
       {open && panel !== 'contacts' ? <Reader id={open} status={status} colour={colour} close={() => set({ t: null })}
-        onChange={(ch) => patch(open, ch)} onRulesChanged={reload} />
+        onChange={(ch) => patch(open, ch)} onRulesChanged={reload} self={self} onSent={() => list.reload()} />
         : panel !== 'contacts' && <section className="ib-read ib-read-empty"><p className="small muted">Choose an email to read it.</p></section>}
     </div>
+    {writing && <Drawer title="New email" onClose={() => setWriting(null)}>
+      <Composer mode="new" senders={status.senders} self={self} to={writing.to} onClose={() => setWriting(null)}
+        onSent={r => { setWriting(null); list.reload(); set({ t: r.threadId }, true); }} />
+    </Drawer>}
     {settings && <InboxSettings status={status} close={() => setSettings(false)} saved={() => { reload(); list.reload(); }} />}
   </>;
 }
 
-function Reader({ id, status, colour, close, onChange, onRulesChanged }: { id: string; status: Status; colour: (t: string) => string; close: () => void; onChange: (ch: Partial<Thread>) => void; onRulesChanged: () => void }) {
+function Reader({ id, status, colour, close, onChange, onRulesChanged, self, onSent }: { id: string; status: Status; colour: (t: string) => string; close: () => void;
+  onChange: (ch: Partial<Thread>) => void; onRulesChanged: () => void; self: string[]; onSent: () => void }) {
   const t = useApi<FullThread>('/inbox/threads/' + id, [id]);
+  const [reply, setReply] = useState<ComposeMode | null>(null);
+  const replyBox = useRef<HTMLDivElement>(null);
+  // a reply you'd started on this thread opens again where you left it
+  useEffect(() => {
+    const kept = (['reply', 'all', 'forward'] as const).find(m => { try { return !!localStorage.getItem(`asani:draft:${m}:${id}`); } catch { return false; } });
+    setReply(kept || null);
+  }, [id]);
+  const startReply = (m: ComposeMode) => { setReply(m); setTimeout(() => replyBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50); };
   const { toast } = useSession();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState(''); const [suggest, setSuggest] = useState<string | null>(null);
@@ -161,7 +178,6 @@ function Reader({ id, status, colour, close, onChange, onRulesChanged }: { id: s
   if (!t.data) return <section className="ib-read"><Loading what="the email" /></section>;
   const th = t.data;
   const msgs = th.messages;
-  const self = status.mailboxes.map(m => m.address);
   const saveTags = async (tags: string[]) => {
     try {
       const r = await api(`/inbox/threads/${id}/tags`, { method: 'PUT', body: { tags, auto: th.auto } });
@@ -199,7 +215,7 @@ function Reader({ id, status, colour, close, onChange, onRulesChanged }: { id: s
         <h2>{th.subject}</h2>
         <div className="ib-read-acts">
           <button className={'ib-star' + (th.starred ? ' on' : '')} onClick={star} aria-label={th.starred ? 'Remove from favourites' : 'Add to favourites'} aria-pressed={th.starred}>{I.star}</button>
-          <a className="btn ghost sm" href={gmail} target="_blank" rel="noreferrer">Reply in Gmail {I.ext}</a>
+          <a className="icon-btn" href={gmail} target="_blank" rel="noreferrer" aria-label="Open in Gmail" title="Open in Gmail">{I.ext}</a>
         </div>
       </div>
       <div className="ib-read-tags">
@@ -226,8 +242,20 @@ function Reader({ id, status, colour, close, onChange, onRulesChanged }: { id: s
         {isOpen && <MessageBody m={m} />}
       </article>;
     })}</div>
+    {status.canSend && <div className="ib-replies" ref={replyBox}>
+      {reply ? <Composer key={reply + id} mode={reply} thread={th} senders={status.senders} self={self} onClose={() => setReply(null)}
+        onSent={() => { setReply(null); t.reload(); onSent(); }} />
+        : <div className="ib-reply-bar">
+          <button className="btn ghost sm" onClick={() => startReply('reply')}>{I.left}Reply</button>
+          {replyAllUseful(th, self) && <button className="btn ghost sm" onClick={() => startReply('all')}>Reply all</button>}
+          <button className="btn ghost sm" onClick={() => startReply('forward')}>{I.right}Forward</button>
+        </div>}
+    </div>}
   </section>;
 }
+
+// reply all only when there's someone else to include
+const replyAllUseful = (th: FullThread, self: string[]) => replyRecipients(th.messages, self, true).cc.length > 0;
 
 function MessageBody({ m }: { m: Message }) {
   const [images, setImages] = useState(false);
@@ -253,7 +281,7 @@ function RecordLink({ r, children }: { r: { collection: string; id: string }; ch
     : <button className="link-btn tiny" onClick={() => open(r.collection, r.id)}>{children}</button>;
 }
 
-function Contacts({ colour, pick }: { colour: (t: string) => string; pick: (email: string) => void }) {
+function Contacts({ colour, pick, write }: { colour: (t: string) => string; pick: (email: string) => void; write?: (email: string) => void }) {
   const list = useApi<Contact[]>('/inbox/contacts');
   const [q, setQ] = useState(''); const [tag, setTag] = useState('');
   const rows = (list.data || []).filter(c => (!q || (c.name + ' ' + c.email).toLowerCase().includes(q.toLowerCase())) && (!tag || c.tags.includes(tag)));
@@ -269,7 +297,7 @@ function Contacts({ colour, pick }: { colour: (t: string) => string; pick: (emai
           <td><button className="link-btn ib-cname" onClick={() => pick(c.email)}><b>{c.name}</b><small>{c.email}</small></button></td>
           <td>{c.tags.map(x => <span key={x} className="ib-tag"><i style={{ background: colour(x) }} />{x}</span>)}</td>
           <td className="small muted">{c.last ? shortDate(c.last) : '–'}{c.threads > 0 && <small> · {c.threads} thread{c.threads === 1 ? '' : 's'}</small>}</td>
-          <td>{c.record && <RecordLink r={c.record}>Record</RecordLink>}</td>
+          <td className="ib-cacts">{write && <button className="link-btn tiny" onClick={() => write(c.email)} aria-label={`Email ${c.name}`}>{I.send}Email</button>}{c.record && <RecordLink r={c.record}>Record</RecordLink>}</td>
         </tr>)}</tbody></table>}
   </section>;
 }

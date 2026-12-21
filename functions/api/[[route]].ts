@@ -553,7 +553,7 @@ app.get('/admin/integrations', async c => {
     { key: 'shopify', name: 'Shopify', role: 'Sales, orders, products and stock', configured: shopifyConfigured(c.env), detail: c.env.SHOPIFY_STORE_DOMAIN || null, ...st.shopify },
     { key: 'klaviyo', name: 'Klaviyo', role: 'Email + SMS performance', configured: klaviyoConfigured(c.env), ...st.klaviyo },
     { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
-    { key: 'gmail', name: 'Gmail', role: 'Your Inbox: emails read live, tagged and starred (never sent or deleted from here)', configured: googleConfigured(c.env), connected: (await gmail_.gmailState(c.env, c.get('user').id)).connected,
+    { key: 'gmail', name: 'Gmail', role: 'Your Inbox: emails read live, tagged and starred, and new emails, replies and forwards sent through Gmail (never deleted from here)', configured: googleConfigured(c.env), connected: (await gmail_.gmailState(c.env, c.get('user').id)).connected,
       detail: googleConfigured(c.env) ? 'Uses the Google keys above. Each person connects their own Gmail from the Inbox' : 'Add the Google keys first', ...st.gmail },
     { key: 'instagram', name: 'Instagram', role: 'Followers, reach, insights and real post media in Content Studio (read-only, never posts)', configured: ig.igConfigured(c.env),
       connected: !!igAcc, detail: igAcc ? '@' + igAcc.username + ' is connected' + (ig.hasInsights(igAcc) ? '' : ' · insights permission (instagram_manage_insights) not granted by Meta') : ig.igConfigured(c.env) ? 'Keys saved: connect your account' : null, ...st.instagram },
@@ -1366,9 +1366,11 @@ app.get('/inbox/status', async c => {
   const p = await gmail_.prefs(c.env, u.id);
   const known = await gmail_.knownContacts(c.env);
   let boxes: any[] = [];
-  if (st.connected) try { boxes = await gmail_.mailboxes(c.env, u.id); } catch { /* shown as not loaded */ }
+  let senders: any[] = [];
+  if (st.connected) try { [boxes, senders] = await Promise.all([gmail_.mailboxes(c.env, u.id), gmail_.sendAddresses(c.env, u.id)]); } catch { /* shown as not loaded */ }
   const used = await gmail_.usedTags(c.env, u.id);
-  return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes,
+  return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes, canSend: may(c, 'inbox', 'create'),
+    senders: senders.map(x => ({ address: x.address, name: x.name, primary: x.primary, signature: !!x.signature })),
     tags: allTags(known, p.rules, used, boxes.some(b => !b.primary)), known: known.length });
 });
 app.get('/inbox/threads', async c => {
@@ -1398,6 +1400,19 @@ app.get('/inbox/messages/:msg/attachments/:att', async c => {
     const bytes = await gmail_.attachment(c.env, c.get('user').id, c.req.param('msg'), c.req.param('att'));
     const name = (c.req.query('name') || 'attachment').replace(/["\r\n]/g, '');
     return new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' } });
+  } catch (e) { return inboxError(c, e); }
+});
+// send a new email, a reply (in the same Gmail thread) or a forward, from one of your Gmail addresses
+app.post('/inbox/send', async c => {
+  if (!may(c, 'inbox', 'create')) return forbid(c, 'Your role can read the Inbox but not send from it.');
+  const u = c.get('user');
+  const b = await c.req.json<any>().catch(() => ({}));
+  try {
+    const r = await gmail_.send(c.env, { id: u.id, name: u.name }, b);
+    const what = b.replyTo ? 'Replied' : b.forward ? 'Forwarded' : 'Sent an email';
+    const people = [...r.to, ...r.cc, ...r.bcc];
+    await audit(c.env, u.id, 'create', 'email', r.id, `${what} from ${r.from} to ${people.slice(0, 3).join(', ')}${people.length > 3 ? ` and ${people.length - 3} more` : ''}: “${r.subject.slice(0, 80)}”`, null, ip(c));
+    return c.json({ ok: true, id: r.id, threadId: r.threadId });
   } catch (e) { return inboxError(c, e); }
 });
 app.get('/inbox/contacts', async c => c.json(await gmail_.contacts(c.env, c.get('user').id)));

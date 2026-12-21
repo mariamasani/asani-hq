@@ -199,3 +199,84 @@ export function safeEmailHtml(html: string, showImages = false) {
 }
 export const textToHtml = (t: string) => '<div style="white-space:pre-wrap">' + t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!)) + '</div>';
 export const hasRemoteImages = (html: string) => /<img[^>]+src\s*=\s*["']?https?:/i.test(html) || /url\(\s*["']?https?:/i.test(html);
+
+// ── writing ──────────────────────────────────────────────────────────────
+const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+const inlineHtml = (s: string) => esc(s)
+  .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+  .replace(/(^|[^\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/g, '$1<i>$2</i>')
+  .replace(/(^|[^\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])/g, '$1<i>$2</i>')
+  .replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)]/g, u => `<a href="${u}">${u}</a>`);
+// what you write (the same light formatting as notes: **bold**, *italic*, lists) as email HTML
+export function richToHtml(text: string) {
+  const out: string[] = []; let para: string[] = [], list: { tag: 'ul' | 'ol'; items: string[] } | null = null;
+  const fp = () => { if (para.length) out.push(`<p style="margin:0 0 12px">${para.map(inlineHtml).join('<br>')}</p>`); para = []; };
+  const fl = () => { if (list) out.push(`<${list.tag} style="margin:0 0 12px;padding-left:22px">${list.items.map(i => `<li>${inlineHtml(i)}</li>`).join('')}</${list.tag}>`); list = null; };
+  for (const line of text.replace(/\r/g, '').split('\n')) {
+    const b = /^\s*[-•*]\s+(.*)$/.exec(line), o = !b && /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (b || o) { fp(); const tag = b ? 'ul' : 'ol'; if (list && list.tag !== tag) fl(); list = list || { tag, items: [] }; list.items.push((b || o as RegExpExecArray)[1]); }
+    else if (!line.trim()) { fp(); fl(); }
+    else { fl(); para.push(line); }
+  }
+  fp(); fl();
+  return out.join('');
+}
+// the same text without the marks, for the plain-text part
+export const richToText = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/(^|[^\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])/g, '$1$2').replace(/^\s*[•*]\s+/gm, '- ');
+export const htmlToText = (html: string) => html.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|tr|h\d|blockquote)>/gi, '\n')
+  .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n').trim();
+export const isEmail = (s: string) => /^[^@\s<>,;"]+@[^@\s<>,;"]+\.[^@\s<>,;"]+$/.test(s);
+
+// "Re: " and "Fwd: " once, not stacked
+export const replySubject = (s: string) => /^\s*re:/i.test(s) ? s : 'Re: ' + s;
+export const forwardSubject = (s: string) => /^\s*(fwd?|fw):/i.test(s) ? s : 'Fwd: ' + s;
+
+// who a reply goes to: whoever wrote the last email that wasn't you (or, if you wrote last, who you wrote to)
+export function replyRecipients(messages: { from: Addr | null; to: Addr[]; cc: Addr[] }[], self: string[], all: boolean) {
+  const mine = (a: Addr) => self.includes(a.email);
+  const last = [...messages].reverse().find(m => m.from && !mine(m.from)) || messages[messages.length - 1];
+  if (!last) return { to: [] as Addr[], cc: [] as Addr[] };
+  const fromMe = !!last.from && mine(last.from);
+  const to = fromMe ? last.to.filter(a => !mine(a)) : last.from ? [last.from] : [];
+  if (!all) return { to, cc: [] as Addr[] };
+  const seen = new Set(to.map(a => a.email));
+  const cc = [...(fromMe ? [] : last.to), ...last.cc].filter(a => !mine(a) && !seen.has(a.email) && (seen.add(a.email), true));
+  return { to, cc };
+}
+
+// ── an email in the format Gmail sends (RFC 5322 / MIME) ────────────────────
+export type OutFile = { name: string; mime: string; bytes: Uint8Array };
+export type Outgoing = { from: string; fromName?: string | null; to: string[]; cc?: string[]; bcc?: string[]; subject: string; html: string; text: string;
+  inReplyTo?: string | null; references?: string | null; attachments?: OutFile[]; boundary?: string };
+
+const b64 = (bytes: Uint8Array) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
+const b64Lines = (bytes: Uint8Array) => b64(bytes).replace(/.{76}/g, '$&\r\n');
+const utf8 = (s: string) => new TextEncoder().encode(s);
+// a header word in UTF-8 when it isn't plain ASCII
+export const encodeWord = (s: string) => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64(utf8(s))}?=`;
+const addr = (email: string, name?: string | null) => name ? `${/^[\x20-\x7e]*$/.test(name) ? `"${name.replace(/["\\]/g, '')}"` : encodeWord(name)} <${email}>` : email;
+const safeHeader = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
+
+export function buildMime(m: Outgoing): string {
+  const id = m.boundary || Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const alt = `alt_${id}`, mix = `mix_${id}`;
+  const files = m.attachments || [];
+  const headers = [
+    `From: ${addr(m.from, m.fromName && safeHeader(m.fromName))}`,
+    `To: ${m.to.join(', ')}`,
+    ...(m.cc?.length ? [`Cc: ${m.cc.join(', ')}`] : []),
+    ...(m.bcc?.length ? [`Bcc: ${m.bcc.join(', ')}`] : []),
+    `Subject: ${encodeWord(safeHeader(m.subject))}`,
+    ...(m.inReplyTo ? [`In-Reply-To: ${safeHeader(m.inReplyTo)}`, `References: ${safeHeader([m.references, m.inReplyTo].filter(Boolean).join(' '))}`] : []),
+    'MIME-Version: 1.0',
+  ];
+  const body = [`--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64Lines(utf8(m.text)),
+    `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64Lines(utf8(m.html)), `--${alt}--`];
+  if (!files.length) return [...headers, `Content-Type: multipart/alternative; boundary="${alt}"`, '', ...body, ''].join('\r\n');
+  const parts = files.flatMap(f => {
+    const name = encodeWord(safeHeader(f.name).replace(/"/g, ''));
+    return [`--${mix}`, `Content-Type: ${safeHeader(f.mime) || 'application/octet-stream'}; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, 'Content-Transfer-Encoding: base64', '', b64Lines(f.bytes)];
+  });
+  return [...headers, `Content-Type: multipart/mixed; boundary="${mix}"`, '', `--${mix}`, `Content-Type: multipart/alternative; boundary="${alt}"`, '', ...body, ...parts, `--${mix}--`, ''].join('\r\n');
+}
+export const toBase64Url = (s: string) => b64(utf8(s)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

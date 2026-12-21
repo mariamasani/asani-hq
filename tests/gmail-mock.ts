@@ -4,7 +4,8 @@
 export type MockMsg = { id: string; from: string; to: string; cc?: string; deliveredTo?: string; subject: string; date: string; html?: string; text?: string;
   attachments?: { id: string; name: string; mime: string; data: string }[] };
 export type MockThread = { id: string; labels: string[]; messages: MockMsg[] };
-export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string }[] };
+export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string; signature?: string; verificationStatus?: string }[];
+  sent?: { raw: string; threadId?: string; headers: Record<string, string> }[] };
 
 const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -42,7 +43,7 @@ export function mockGmail(state: GmailState) {
   const calls: { method: string; path: string; query: Record<string, string>; body: any }[] = [];
   const json = (data: any, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const msgJson = (t: MockThread, m: MockMsg, full: boolean) => {
-    const headers = [['From', m.from], ['To', m.to], ['Subject', m.subject], ['Date', m.date], ...(m.cc ? [['Cc', m.cc]] : []), ...(m.deliveredTo ? [['Delivered-To', m.deliveredTo]] : [])]
+    const headers = [['From', m.from], ['To', m.to], ['Subject', m.subject], ['Date', m.date], ...(m.cc ? [['Cc', m.cc]] : []), ...(m.deliveredTo ? [['Delivered-To', m.deliveredTo]] : []), ['Message-ID', `<${m.id}@mail.test>`]]
       .map(([name, value]) => ({ name, value }));
     const parts: any[] = [];
     if (m.text) parts.push({ mimeType: 'text/plain', body: full ? { data: b64url(m.text), size: m.text.length } : { size: m.text.length } });
@@ -78,6 +79,26 @@ export function mockGmail(state: GmailState) {
       }
       const full = u.searchParams.get('format') === 'full';
       return json({ id: t.id, messages: t.messages.map(x => msgJson(t, x, full)) });
+    }
+    if (path === '/messages/send' && method === 'POST') {
+      // a sent email: Gmail reads the MIME message, files it in Sent and in the thread it names
+      const raw = Buffer.from(body.raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+      const head = raw.split('\r\n\r\n')[0];
+      const headers: Record<string, string> = {};
+      for (const line of head.split('\r\n')) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i)] = line.slice(i + 1).trim(); }
+      (state.sent ||= []).push({ raw, threadId: body.threadId, headers });
+      const id = 'sent' + state.sent.length;
+      const msg: MockMsg = { id, from: headers.From, to: headers.To, cc: headers.Cc, subject: headers.Subject, date: new Date().toISOString(), text: '(sent)' };
+      const t = body.threadId && state.threads.find(x => x.id === body.threadId);
+      if (t) { t.messages.push(msg); if (!t.labels.includes('SENT')) t.labels.push('SENT'); }
+      else state.threads.push({ id: 'thr_' + id, labels: ['SENT'], messages: [msg] });
+      return json({ id, threadId: t ? t.id : 'thr_' + id, labelIds: ['SENT'] });
+    }
+    const one = path.match(/^\/messages\/([^/]+)$/);
+    if (one) {
+      const t = state.threads.find(x => x.messages.some(mm => mm.id === one[1]));
+      const msg = t?.messages.find(mm => mm.id === one[1]);
+      return t && msg ? json(msgJson(t, msg, u.searchParams.get('format') === 'full')) : json({ error: { code: 404, message: 'Not found' } }, 404);
     }
     m = path.match(/^\/messages\/([^/]+)\/attachments\/([^/]+)$/);
     if (m) {

@@ -2142,7 +2142,13 @@ describe('On a phone', () => {
 describe('Inbox', () => {
   const shots = '/tmp/claude-0/s/796917351034/scratchpad';
   const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
-  const state: GmailState = { sendAs: [{ sendAsEmail: 'me@asani.test', isPrimary: true }, { sendAsEmail: 'hello@asani.test' }], threads: [] };
+  const state: GmailState = { sendAs: [{ sendAsEmail: 'me@asani.test', isPrimary: true, displayName: 'Mariam' }, { sendAsEmail: 'hello@asani.test', displayName: 'Aṣani', signature: '<div>Aṣani</div>' }], threads: [] };
+  // the email's parts, with the base64 ones read back as text
+  const decode = (raw: string) => raw.split('\r\n--').map(part => {
+    const i = part.indexOf('\r\n\r\n');
+    if (i < 0 || !/Content-Transfer-Encoding: base64/i.test(part.slice(0, i))) return part;
+    return part.slice(0, i) + '\n' + Buffer.from(part.slice(i + 4).replace(/\r\n/g, ''), 'base64').toString('utf8');
+  }).join('\n');
   let g: ReturnType<typeof mockGmail>;
   const json = (path: string, method = 'GET', body?: any) => call(env, path, { method, cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   beforeAll(async () => {
@@ -2277,6 +2283,78 @@ describe('Inbox', () => {
     expect(s.rules.find((r: any) => r.tag === 'Invoices').keywords).toEqual(['invoice', 'receipt']);
   });
 
+  it('reply from the email itself: from the address it came to, in the same thread, formatted', async () => {
+    await visit('/inbox?t=th2', '.ib-read-head h2');
+    expect(await page.$$eval('.ib-reply-bar button', b => b.map(x => x.textContent))).toEqual(['Reply', 'Forward']);
+    await page.click('.ib-reply-bar button:has-text("Reply")');
+    await page.waitForSelector('.ib-compose');
+    expect(await page.inputValue('.ib-compose select[aria-label="From"]')).toBe('hello@asani.test');
+    expect(await page.$$eval('.ib-compose .ib-chip', c => c.map(x => x.textContent))).toEqual(['Priya Shah']);
+    expect(await page.inputValue('.ib-compose input[aria-label="Subject"]')).toBe('Re: Question about my order #1043');
+    await page.fill('.ib-compose textarea', 'So sorry, Priya. A new parcel goes out today.');
+    await page.$eval('.ib-compose textarea', (t: any) => t.setSelectionRange(t.value.indexOf('new parcel'), t.value.indexOf('new parcel') + 10));
+    await page.click('.ib-compose .rich-tool[aria-label="Bold"]');
+    await page.screenshot({ path: `${shots}/inbox-reply.png` });
+    await page.click('.ib-compose .ib-cbar button:has-text("Send")');
+    await page.waitForSelector('.ib-reply-bar');
+    const m = state.sent!.at(-1)!;
+    expect(m.threadId).toBe('th2');
+    expect(m.headers['In-Reply-To']).toBe('<ms2@mail.test>');
+    expect(m.headers.To).toBe('priya.shah@gmail.com');
+    expect(decode(m.raw)).toContain('So sorry, Priya. A <b>new parcel</b> goes out today.');
+    expect(decode(m.raw)).toContain('<div class="gmail_signature"><div>Aṣani</div></div>');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-msg').length === 2);
+  });
+
+  it('a reply you start is kept if you close the email, until it’s sent or discarded', async () => {
+    await visit('/inbox?t=th4', '.ib-read-head h2');
+    await page.click('.ib-reply-bar button:has-text("Reply")');
+    await page.fill('.ib-compose textarea', 'Yes please, we’d love that.');
+    await visit('/inbox?t=th1', '.ib-read-head h2');
+    await visit('/inbox?t=th4', '.ib-compose');
+    expect(await page.inputValue('.ib-compose textarea')).toBe('Yes please, we’d love that.');
+    await page.click('.ib-compose button:has-text("Discard")');
+    await page.waitForSelector('.ib-reply-bar');
+    await visit('/inbox?t=th4', '.ib-reply-bar');
+  });
+
+  it('write a new email: pick people from your contacts, attach a file, send from your main address', async () => {
+    await visit('/inbox', '.ib-row');
+    await page.click('.ib-write');
+    await page.waitForSelector('.drawer .ib-compose');
+    expect(await page.inputValue('.drawer select[aria-label="From"]')).toBe('me@asani.test');
+    await page.fill('.drawer input[aria-label="To"]', 'petal');
+    await page.waitForSelector('.ib-suggest li');
+    expect(await page.textContent('.ib-suggest li')).toContain('ana@petalform.test');
+    await page.press('.drawer input[aria-label="To"]', 'Enter');
+    await page.fill('.drawer input[aria-label="To"]', 'lee@northstudio.test,');
+    expect(await page.$$eval('.drawer .ib-chip', c => c.length)).toBe(2);
+    await page.fill('.drawer input[aria-label="Subject"]', 'Launch timings');
+    await page.fill('.drawer textarea', 'Hi both,\n- Samples by 10 Jan\n- Artwork by 14 Jan');
+    await page.setInputFiles('.drawer input[type=file]', { name: 'timeline.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 plan') });
+    await page.waitForSelector('.drawer .ib-cfile:has-text("timeline.pdf")');
+    await page.screenshot({ path: `${shots}/inbox-compose.png` });
+    await page.click('.drawer .ib-cbar button:has-text("Send")');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+    const m = state.sent!.at(-1)!;
+    expect(m.headers.From).toBe('"Mariam" <me@asani.test>');
+    expect(m.headers.To).toBe('ana@petalform.test, lee@northstudio.test');
+    expect(m.headers.Subject).toBe('Launch timings');
+    expect(m.raw).toContain('filename="timeline.pdf"');
+    expect(decode(m.raw)).toContain('<li>Samples by 10 Jan</li>');
+    // the new thread opens
+    await page.waitForSelector('.ib-read-head h2:has-text("Launch timings")');
+  });
+
+  it('email someone straight from Contacts', async () => {
+    await visit('/inbox?panel=contacts', '.ib-ctable tbody tr');
+    await page.click('.ib-ctable tr[data-contact="jo@glowmag.test"] button:has-text("Email")');
+    await page.waitForSelector('.drawer .ib-compose');
+    expect(await page.$$eval('.drawer .ib-chip', c => c.map(x => x.getAttribute('title')))).toEqual(['jo@glowmag.test']);
+    await page.click('.drawer button:has-text("Discard")');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+  });
+
   it('on a phone: the list, then the email on its own screen', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
     await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
@@ -2300,6 +2378,6 @@ describe('Inbox', () => {
     await env.DB.prepare("UPDATE oauth_tokens SET scope = 'openid email https://www.googleapis.com/auth/calendar.events' WHERE user_id = ?").bind(adminId).run();
     await visit('/inbox', '.ib-connect');
     expect(await page.getAttribute('.ib-connect a', 'href')).toBe('/api/auth/google?consent=1&gmail=1');
-    expect(await page.textContent('.ib-connect')).toContain('never sends or deletes anything');
+    expect(await page.textContent('.ib-connect')).toContain('never deletes anything');
   });
 });

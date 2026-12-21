@@ -1,13 +1,14 @@
 import type { Env } from './core';
 import { googleAccess, googleConfigured } from './gcal';
 import {
-  RECORD_TAGS, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, parseAddrs, tagQuery,
+  RECORD_TAGS, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, parseAddrs, tagQuery,
   type Addr, type KnownContact, type Mailbox, type TagRule, type View,
 } from '../../shared/inbox';
 
 // Gmail, read live: Google keeps the only copy of every email. Aṣani HQ asks for one page of threads at a
 // time and opens a thread when you click it. It can star and unstar (your favourites, the same stars as in
-// Gmail) and marks a thread read when you open it. It never sends, deletes or archives anything.
+// Gmail), marks a thread read when you open it, and sends what you write (new emails, replies in the same
+// thread and forwards) through Gmail, so they sit in your Sent mail. It never deletes, trashes or archives anything.
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
@@ -247,4 +248,79 @@ export async function contacts(env: Env, userId: string) {
   }
   for (const k of known) if (!out.has(k.email)) out.set(k.email, { email: k.email, name: k.name, tags: [k.tag], last: null, threads: 0, mailbox: null, record: { collection: k.collection, id: k.id } });
   return [...out.values()];
+}
+
+// ── sending ──────────────────────────────────────────────────────────────
+// the addresses Gmail lets you send from ("Send mail as"), with their names and whether they have a signature
+export async function sendAddresses(env: Env, userId: string, t?: string) {
+  const j = await gget(t || await token(env, userId), '/settings/sendAs');
+  return (j.sendAs || []).map((s: any) => ({ address: String(s.sendAsEmail).toLowerCase(), name: s.displayName || null, primary: !!s.isPrimary,
+    signature: s.signature || null, verified: s.isPrimary || !s.verificationStatus || s.verificationStatus === 'accepted' }))
+    .filter((s: any) => s.verified) as { address: string; name: string | null; primary: boolean; signature: string | null }[];
+}
+
+export type SendInput = { from?: string; to?: any; cc?: any; bcc?: any; subject?: string; body?: string; replyTo?: string | null; forward?: string | null;
+  signature?: boolean; files?: string[] };
+const MAX_BYTES = 24 * 1024 * 1024;   // Gmail's limit is 25 MB for the whole email
+const list = (v: any) => [...new Set((Array.isArray(v) ? v : String(v || '').split(/[,;\n]+/)).map((x: any) => String(x).trim().toLowerCase()).filter(Boolean))];
+
+export async function send(env: Env, user: { id: string; name: string }, input: SendInput) {
+  const t = await token(env, user.id);
+  const to = list(input.to), cc = list(input.cc), bcc = list(input.bcc);
+  const bad = [...to, ...cc, ...bcc].filter(a => !isEmail(a));
+  if (bad.length) throw new GmailError(`Check ${bad.length === 1 ? 'this address' : 'these addresses'}: ${bad.join(', ')}`, 400);
+  if (!to.length && !cc.length && !bcc.length) throw new GmailError('Add who it’s to.', 400);
+  if (to.length + cc.length + bcc.length > 100) throw new GmailError('That’s more than 100 people. Use Klaviyo for newsletters.', 400);
+  const senders = await sendAddresses(env, user.id, t);
+  const from = senders.find(s => s.address === String(input.from || '').toLowerCase()) || senders.find(s => s.primary) || senders[0];
+  if (!from || (input.from && from.address !== String(input.from).toLowerCase()))
+    throw new GmailError('Gmail can only send from the addresses in its “Send mail as” settings.', 400);
+  const written = String(input.body || '').slice(0, 100_000);
+  let html = `<div>${richToHtml(written)}</div>`, text = richToText(written);
+  if (input.signature !== false && from.signature) { html += `<br><div class="gmail_signature">${from.signature}</div>`; text += '\n\n-- \n' + htmlToText(from.signature); }
+
+  // replying or forwarding: read the original from Gmail (never trust the page for its headers)
+  let threadId: string | undefined, inReplyTo: string | null = null, references: string | null = null, subject = String(input.subject || '').trim();
+  const files: OutFile[] = [];
+  const original = input.replyTo || input.forward;
+  if (original) {
+    const m = await gget(t, `/messages/${encodeURIComponent(original)}?format=full`);
+    const b = bodyOf(m.payload);
+    const when = new Date(+m.internalDate || Date.now()).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/London' });
+    const who = header(m, 'From');
+    const origHtml = b.html || textToHtml(b.text || '');
+    const origText = b.text || htmlToText(b.html || '');
+    const esc = (s: string) => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
+    if (input.replyTo) {
+      threadId = m.threadId;
+      inReplyTo = header(m, 'Message-ID') || null; references = header(m, 'References') || null;
+      subject = subject || replySubject(header(m, 'Subject'));
+      html += `<br><div class="gmail_quote"><div>On ${esc(when)}, ${esc(who)} wrote:</div><blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">${origHtml}</blockquote></div>`;
+      text += `\n\nOn ${when}, ${who} wrote:\n` + origText.split('\n').map(l => '> ' + l).join('\n');
+    } else {
+      subject = subject || forwardSubject(header(m, 'Subject'));
+      const head = [['From', who], ['Date', when], ['Subject', header(m, 'Subject')], ['To', header(m, 'To')], ...(header(m, 'Cc') ? [['Cc', header(m, 'Cc')]] : [])];
+      html += `<br><div class="gmail_quote">---------- Forwarded message ---------<br>${head.map(([k, v]) => `${k}: ${esc(v)}`).join('<br>')}<br><br>${origHtml}</div>`;
+      text += `\n\n---------- Forwarded message ---------\n${head.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${origText}`;
+      // a forward carries the original attachments
+      for (const a of b.attachments) {
+        const j = await gget(t, `/messages/${encodeURIComponent(original)}/attachments/${encodeURIComponent(a.id)}`);
+        const bin = atob(String(j.data || '').replace(/-/g, '+').replace(/_/g, '/'));
+        files.push({ name: a.name, mime: a.mime, bytes: Uint8Array.from(bin, c => c.charCodeAt(0)) });
+      }
+    }
+  }
+  if (!subject) subject = '(no subject)';
+  // files you attached: only your own uploads
+  for (const id of (input.files || []).slice(0, 20)) {
+    const f = await env.DB.prepare('SELECT * FROM files WHERE id = ? AND uploaded_by = ?').bind(String(id), user.id).first<any>();
+    const obj = f && await env.FILES.get(f.r2_key);
+    if (!f || !obj) throw new GmailError('One of the attachments has gone. Attach it again.', 400);
+    files.push({ name: f.name, mime: f.mime || 'application/octet-stream', bytes: new Uint8Array(await obj.arrayBuffer()) });
+  }
+  if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_BYTES) throw new GmailError('Attachments add up to more than 24 MB, Gmail’s limit. Share bigger files with a Drive link.', 400);
+
+  const raw = buildMime({ from: from.address, fromName: from.name || user.name || null, to, cc, bcc, subject, html, text, inReplyTo, references, attachments: files });
+  const sent = await gget(t, '/messages/send', { method: 'POST', body: JSON.stringify({ raw: toBase64Url(raw), ...(threadId ? { threadId } : {}) }) });
+  return { id: sent.id as string, threadId: (sent.threadId || threadId) as string, to, cc, bcc, subject, from: from.address };
 }
