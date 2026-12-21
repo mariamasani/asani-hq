@@ -87,7 +87,11 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   const [params, setParams] = useSearchParams();
   const { toast } = useSession();
   const view = (VIEWS as readonly string[]).includes(params.get('view') || '') ? params.get('view') as View : 'inbox';
-  const mailbox = params.get('mailbox'), tag = params.get('tag'), contact = params.get('contact'), q = params.get('q') || '';
+  // your main mailbox is where the Inbox opens; All (every mailbox together) is ?mailbox=all
+  const primary = status.mailboxes.find(m => m.primary)?.address || null;
+  const boxParam = params.get('mailbox');
+  const mailbox = boxParam === 'all' ? null : boxParam || primary;
+  const tag = params.get('tag'), contact = params.get('contact'), q = params.get('q') || '';
   const open = params.get('t'), panel = params.get('panel');
   const set = (next: Record<string, string | null>, keepThread = false) => {
     const p = new URLSearchParams(params);
@@ -201,8 +205,8 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
       <aside className={'ib-rail' + (railMore ? ' more' : '')} aria-label="Mailboxes, views and tags">
         <div className="ib-group">
           <div className="ib-lab">Mailboxes</div>
-          <button className={'ib-item' + (!mailbox ? ' on' : '')} onClick={() => set({ mailbox: null })}>{I.inbox}<span>All</span></button>
-          {status.mailboxes.map(m => <button key={m.address} className={'ib-item' + (mailbox === m.address ? ' on' : '')} onClick={() => set({ mailbox: m.address })} title={m.address}>
+          <button className={'ib-item' + (!mailbox ? ' on' : '')} onClick={() => set({ mailbox: 'all' })}>{I.inbox}<span>All</span></button>
+          {status.mailboxes.map(m => <button key={m.address} className={'ib-item' + (mailbox === m.address ? ' on' : '')} onClick={() => set({ mailbox: m.primary ? null : m.address })} title={m.address}>
             <span className={'ib-box-dot' + (m.primary ? '' : ' alias')} /><span>{m.label}<small>{m.address}</small></span></button>)}
           {/* on a phone only the mailboxes show; the arrow opens the views, Contacts and tags */}
           <button className={'ib-item ib-rail-more' + (railMore ? ' open' : '')} onClick={() => setRailMore(o => !o)} aria-expanded={railMore} aria-label={railMore ? 'Fewer filters' : 'More filters'}>
@@ -430,9 +434,9 @@ function TagPicker({ options, pick }: { options: Tag[]; pick: (tag: string) => v
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', away);
-    return () => document.removeEventListener('mousedown', away);
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', away, true);
+    return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
   const q = text.trim().toLowerCase();
   const shown = options.filter(o => o.tag.toLowerCase().includes(q));

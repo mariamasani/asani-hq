@@ -8,7 +8,7 @@ import { useActions } from '../actions';
 import { Calendar, canDrag, itemDay, itemTime, movedEvent, movedValue, moveItem, rangeFor, sourceLabel, useCalendar, useColour, type CalItem, type View } from '../calendar';
 import { QuickCapture } from '../capture';
 import { ChecklistInput, MilestonesInput, useRecords, type Rec } from '../records';
-import { I, PageHead, Person, Seg, Status } from '../ui';
+import { I, PageHead, Person, Seg, Status, useDismiss } from '../ui';
 import { BUCKETS, LAYERS, bucketOf, byDueThenPriority, layerOf, matches, untilText } from '../planner';
 
 export default function Planner() {
@@ -49,6 +49,9 @@ function CalendarHub() {
   const [moves, setMoves] = useState<Record<string, Partial<CalItem>>>({});
   const [chooser, setChooser] = useState<{ day: string; hour?: number; minute?: number; x: number; y: number } | null>(null);
   const [menu, setMenu] = useState(false);
+  const menuBox = useRef<HTMLDivElement>(null), chooserBox = useRef<HTMLDivElement>(null);
+  useDismiss(menu, () => setMenu(false), menuBox);
+  useDismiss(!!chooser, () => setChooser(null), chooserBox);
   const cal = useCalendar(view, anchor);
   const todayCal = useCalendar('day', new Date());
   // on a phone the big calendar is hidden: picking a date opens that one day in a sheet
@@ -167,9 +170,9 @@ function CalendarHub() {
           <input ref={search} value={q} onChange={e => setQ(e.target.value)} onFocus={() => setSearching(true)} onBlur={() => setSearching(false)} placeholder="Search the calendar" aria-label="Search the calendar" />
           {q && <button className="icon-btn sm" aria-label="Clear search" onClick={e => { e.stopPropagation(); setQ(''); }}>{I.x}</button>}</label>
         <Seg value={view} onChange={setView} items={VIEWS} />
-        {(canEvent || canTask) && <div className="pl-new">
+        {(canEvent || canTask) && <div className="pl-new" ref={menuBox}>
           <button className="btn" onClick={() => setMenu(!menu)} aria-haspopup="menu" aria-expanded={menu}>{I.plus} New</button>
-          {menu && <><div className="pop-scrim" onClick={() => setMenu(false)} /><div className="pop pl-menu" role="menu">
+          {menu && <><div className="pop pl-menu" role="menu">
             {canEvent && <button role="menuitem" onClick={() => { setMenu(false); newEvent(dayKey(anchor)); }}>{I.calendar} Event <span className="tiny muted">Google Calendar</span></button>}
             {canTask && <button role="menuitem" onClick={() => { setMenu(false); newTask(); }}>{I.check} Task</button>}
             {canTask && <button role="menuitem" onClick={() => { setMenu(false); create('projects', { status: 'active', owner: me.user.id }); }}>{I.stack} Project</button>}
@@ -193,7 +196,7 @@ function CalendarHub() {
     {sheet && <DaySheet day={sheet} items={(sheetCal.data?.items || []).filter(i => itemDay(i.start) === sheet && i.myResponse !== 'declined')} loading={!sheetCal.data}
       onDay={setSheet} onClose={() => setSheet(null)} onItem={openItem} canEvent={canEvent} canTask={canTask}
       onNewEvent={() => newEvent(sheet)} onNewTask={() => newTask(sheet)} />}
-    {chooser && <><div className="pop-scrim" onClick={() => setChooser(null)} /><div className="pop pl-chooser" style={{ left: Math.min(chooser.x, window.innerWidth - 230), top: Math.min(chooser.y, window.innerHeight - 120) }} role="menu">
+    {chooser && <><div ref={chooserBox} className="pop pl-chooser" style={{ left: Math.min(chooser.x, window.innerWidth - 230), top: Math.min(chooser.y, window.innerHeight - 120) }} role="menu">
       <div className="tiny muted" style={{ padding: '4px 10px 6px' }}>{new Date(chooser.day + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}{chooser.hour != null ? ` · ${String(chooser.hour).padStart(2, '0')}:${String(chooser.minute || 0).padStart(2, '0')}` : ''}</div>
       <button role="menuitem" onClick={() => { newEvent(chooser.day, chooser.hour, chooser.minute); setChooser(null); }}>{I.calendar} New event</button>
       <button role="menuitem" onClick={() => { newTask(chooser.day, chooser.hour, chooser.minute); setChooser(null); }}>{I.check} New task</button>

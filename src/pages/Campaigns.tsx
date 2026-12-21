@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CAMPAIGN_STAGES, COLLECTION_MAP, LISTS, campaignStage, optionLabel, type ListKey } from '../../shared/collections';
 import { ACTIVITY_GROUPS, channelKind, colourOf, duplicateTouchpoint, roas, roi, stageCounts, type Activity } from '../../shared/campaigns';
 import { api, ago, fmtDate, int, money, pct, useApi, useSession, useStored } from '../lib';
 import { useActions } from '../actions';
 import { FieldInput, RecordDrawer, type Rec } from '../records';
-import { Empty, I, Person, Status, Tabs } from '../ui';
+import { Empty, I, Person, Status, Tabs, useDismiss } from '../ui';
 import { thumbUrl } from '../studio';
 
 const DEF = COLLECTION_MAP.campaigns;
@@ -371,6 +371,9 @@ function ActivityTab({ d, reload, openTouch, canEdit }: Ctx) {
   const [adding, setAdding] = useState(false);
   const [costOf, setCostOf] = useState<Activity | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
+  const menuBox = useRef<HTMLSpanElement>(null), addBox = useRef<HTMLDivElement>(null);
+  useDismiss(!!menu, () => setMenu(null), menuBox);
+  useDismiss(adding, () => setAdding(false), addBox);
   const [lists, setLists] = useState(false);
   const { open } = useActions();
   const items = d.activities;
@@ -428,8 +431,8 @@ function ActivityTab({ d, reload, openTouch, canEdit }: Ctx) {
     <span className="act-actions">
       {canEdit && a.collection !== 'expenses' && <button className="icon-btn" aria-label={`Costs for “${a.title}”`} title="Estimated and actual cost" onClick={() => setCostOf(a)}>£</button>}
       {canEdit && a.collection === 'touchpoints' && touchOf(a) && (() => { const t = touchOf(a)!; const k = channelKind(t.channel);
-        return <span className="menu-wrap"><button className="icon-btn" aria-label={`More for “${a.title}”`} onClick={() => setMenu(menu === a.key ? null : a.key)}>{I.dots}</button>
-          {menu === a.key && <><div className="menu-scrim" onClick={() => setMenu(null)} /><div className="pop-menu small-menu" role="menu">
+        return <span className="menu-wrap" ref={menu === a.key ? menuBox : undefined}><button className="icon-btn" aria-label={`More for “${a.title}”`} onClick={() => setMenu(menu === a.key ? null : a.key)}>{I.dots}</button>
+          {menu === a.key && <><div className="pop-menu small-menu" role="menu">
             {can('marketing', 'create') && k !== 'send' && <button role="menuitem" onClick={() => make(t, 'post')}>Start post</button>}
             {can('marketing', 'create') && k === 'send' && <button role="menuitem" onClick={() => make(t, 'send')}>Start send</button>}
             {d.canSee.planner && can('planner', 'create') && !t.task && <button role="menuitem" onClick={() => run(() => api(`/touchpoints/${t.id}/task`, { body: {} }), 'Task added to the Planner')}>Planner task</button>}
@@ -448,8 +451,8 @@ function ActivityTab({ d, reload, openTouch, canEdit }: Ctx) {
       </div>
       <span className="spacer" />
       <div className="seg" role="group" aria-label="Status">{(['all', 'todo', 'done'] as const).map(k => <button key={k} className={state === k ? 'on' : ''} onClick={() => setState(k)}>{k === 'all' ? 'All' : k === 'todo' ? 'To do' : 'Done'}</button>)}</div>
-      {canEdit && <div className="menu-wrap"><button className="btn sm" onClick={() => setAdding(!adding)} aria-expanded={adding}>{I.plus} Add</button>
-        {adding && <><div className="menu-scrim" onClick={() => setAdding(false)} /><div className="pop-menu" role="menu">
+      {canEdit && <div className="menu-wrap" ref={addBox}><button className="btn sm" onClick={() => setAdding(!adding)} aria-expanded={adding}>{I.plus} Add</button>
+        {adding && <><div className="pop-menu" role="menu">
           <button role="menuitem" onClick={() => add('activity')}><b>Activity</b><span className="tiny muted">An ad, event, shoot or anything else</span></button>
           {can('marketing', 'create') && <><button role="menuitem" onClick={() => add('posts')}><b>Post</b><span className="tiny muted">In Content Studio</span></button>
             <button role="menuitem" onClick={() => add('crm')}><b>Email or SMS send</b><span className="tiny muted">In the Email & SMS plan</span></button>

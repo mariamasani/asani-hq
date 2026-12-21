@@ -16,9 +16,9 @@ import '@fontsource/montserrat/600.css';
 import '@fontsource/montserrat/700.css';
 import './styles.css';
 import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
-import { ago, api, loadTheme, logoSrc, noteGroups, useLogo, useSession, SessionProvider } from './lib';
+import { ago, api, loadTheme, logoSrc, noteEmoji, noteGroups, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
-import { Avatar, I } from './ui';
+import { Avatar, I, useDismiss } from './ui';
 import { SUBPAGES, firstPage, redirectFor, sectionOf, type SubPage } from './nav';
 import { Login, Setup, Invite } from './pages/Auth';
 import Overview from './pages/Overview';
@@ -74,9 +74,9 @@ function Bell() {
     if (seenMail.current) {
       const fresh = mail.filter(i => !seenMail.current!.has(i.key));
       if (fresh.length) {
-        toast(fresh.length === 1 ? fresh[0].title : `${fresh.length} new emails`);
+        toast(`${noteEmoji('mail')} ${fresh.length === 1 ? fresh[0].title : `${fresh.length} new emails`}`);
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') for (const n of fresh.slice(0, 3)) {
-          try { const d = new Notification('Aṣani HQ · New email', { body: n.title.replace(/^New email from /, ''), tag: n.key, icon: '/favicon.png' }); d.onclick = () => { window.focus(); nav(n.link); d.close(); }; } catch { /* not allowed here */ }
+          try { const d = new Notification(`${noteEmoji('mail')} New email · Aṣani HQ`, { body: n.title.replace(/^New email from /, ''), tag: n.key, icon: '/favicon.png' }); d.onclick = () => { window.focus(); nav(n.link); d.close(); }; } catch { /* not allowed here */ }
         }
       }
     }
@@ -105,9 +105,11 @@ function Bell() {
   const readAll = () => { local(i => ({ ...i, read: true })); send('/notifications/read'); };
   const clearAll = () => { local(i => i, () => false); send('/notifications/clear'); };
   const groups = noteGroups(data.items);
-  return <div style={{ position: 'relative' }}>
+  const wrap = useRef<HTMLDivElement>(null);
+  useDismiss(open, () => setOpen(false), wrap);
+  return <div style={{ position: 'relative' }} ref={wrap}>
     <button className="icon-btn" onClick={() => setOpen(o => !o)} aria-label="Notifications">{I.bell}{data.unread > 0 && <span className="dot-count">{data.unread > 9 ? '9+' : data.unread}</span>}</button>
-    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => setOpen(false)} />
+    {open && <>
       <div className="pop menu notes" style={{ right: 0, top: 40, width: 'min(380px, 88vw)', maxHeight: 480, overflowY: 'auto' }}>
         <div className="notes-head"><h3>Notifications</h3><span className="spacer" />
           {data.items.length > 0 && <><button className="notes-act" onClick={readAll} disabled={!data.unread}>Read all</button><button className="notes-act" onClick={clearAll}>Clear all</button></>}
@@ -116,7 +118,7 @@ function Bell() {
         {!data.items.length ? <p className="small muted" style={{ padding: '4px 10px 10px' }}>All quiet. Nothing needs you right now.</p> :
           groups.map(g => <div key={g.label} className="notes-group"><div className="notes-day">{g.label}</div>
             {g.items.map(n => <button key={n.key} className={'note' + (n.read ? ' read' : ' unread')} data-key={n.key} onClick={() => go(n)}>
-              <span className="swatch" style={{ background: ['overdue', 'integration'].includes(n.kind) ? 'var(--bad)' : n.kind === 'stock' || n.kind === 'compliance' ? 'var(--accent-pink)' : n.kind === 'mail' ? 'var(--butter, #E9D9A6)' : 'var(--powder)' }} />
+              <span className="note-emoji" aria-hidden="true">{noteEmoji(n.kind)}</span>
               <span className="note-body"><span className="note-title">{n.title}</span>{n.at && n.kind === 'assigned' && <span className="tiny muted">{ago(n.at)}</span>}</span>
               {!n.read && <i className="note-dot" aria-label="Unread" />}
             </button>)}</div>)}
@@ -138,10 +140,12 @@ function NewMenu() {
     { label: 'Expense', s: 'finance', go: () => create('expenses', { date: new Date().toISOString().slice(0, 10), recurring: 'one-off' }) },
     ...(me.calendarCanWrite ? [{ label: 'Calendar event', s: 'planner', go: () => newEvent() }] : []),
   ].filter(i => can(i.s, 'create'));
+  const wrap = useRef<HTMLDivElement>(null);
+  useDismiss(open, () => setOpen(false), wrap);
   if (!items.length) return null;
-  return <div style={{ position: 'relative' }}>
+  return <div style={{ position: 'relative' }} ref={wrap}>
     <button className="btn sm" onClick={() => setOpen(o => !o)}>{I.plus}<span className="desk-only">New</span></button>
-    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => setOpen(false)} />
+    {open && <>
       <div className="pop menu" style={{ right: 0, top: 36 }}>{items.map(i => <button key={i.label} onClick={() => { setOpen(false); i.go(); }}>{i.label}</button>)}</div></>}
   </div>;
 }
@@ -150,9 +154,11 @@ function ProfileMenu() {
   const { me } = useSession();
   const [open, setOpen] = useState(false);
   const logout = async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/login'; };
-  return <div style={{ position: 'relative' }}>
+  const wrap = useRef<HTMLDivElement>(null);
+  useDismiss(open, () => setOpen(false), wrap);
+  return <div style={{ position: 'relative' }} ref={wrap}>
     <button className="icon-btn" style={{ width: 'auto', padding: 2 }} onClick={() => setOpen(o => !o)} aria-label="Profile and settings"><Avatar name={me.user.name || me.user.email} src={me.user.avatar} /></button>
-    {open && <><div style={{ position: 'fixed', inset: 0, zIndex: 79 }} onClick={() => setOpen(false)} />
+    {open && <>
       <div className="pop menu" style={{ right: 0, top: 40 }} onClick={() => setOpen(false)}>
         <div style={{ padding: '6px 10px 10px', borderBottom: '1px solid var(--line-2)', marginBottom: 4 }}><b>{me.user.name || me.user.email}</b><div className="tiny muted">{ROLE_LABEL[me.user.role as Role]}</div></div>
         <Link to="/settings?tab=profile">{I.settings} Settings</Link>

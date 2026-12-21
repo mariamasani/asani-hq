@@ -1,4 +1,17 @@
-import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
+
+// A menu or panel that closes when you tap or click anywhere outside it (or press Escape). It listens on the whole
+// page, so the tap also does whatever you tapped; an invisible layer wouldn't, and iPhones ignore taps on one.
+export function useDismiss(open: boolean, close: () => void, ...inside: RefObject<HTMLElement | null>[]) {
+  const latest = useRef(close); latest.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => { if (!inside.some(r => r.current?.contains(e.target as Node))) latest.current(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') latest.current(); };
+    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', key);
+    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', key); };
+  }, [open]);
+}
 import { createPortal } from 'react-dom';
 import { optionLabel } from '../shared/collections';
 import { Link } from 'react-router-dom';
@@ -259,9 +272,9 @@ export function MoreMenu({ label, items }: { label: string; items: { label: stri
     const close = (e: Event) => { if (!ref.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setAt(null); };
     const key = (e: KeyboardEvent) => e.key === 'Escape' && setAt(null);
     const follow = () => setAt(place());   // stays with its button when the page or a row scrolls
-    document.addEventListener('mousedown', close); document.addEventListener('keydown', key);
+    document.addEventListener('pointerdown', close, true); document.addEventListener('keydown', key);
     window.addEventListener('scroll', follow, true); window.addEventListener('resize', follow);
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', key); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); };
+    return () => { document.removeEventListener('pointerdown', close, true); document.removeEventListener('keydown', key); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); };
   }, [open]);
   if (!items.length) return null;
   const toggle = () => setAt(at ? null : place());

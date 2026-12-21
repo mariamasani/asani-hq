@@ -1489,6 +1489,11 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
   });
 
   it('creating and editing an event writes to Google; deleting removes it', async () => {
+    // a click anywhere else closes the menu
+    await page.click('.pl-new > .btn');
+    await page.waitForSelector('.pl-menu');
+    await page.click('h1');
+    await page.waitForSelector('.pl-menu', { state: 'detached' });
     await page.click('.pl-new > .btn');
     await page.click('.pl-menu button:has-text("Event")');
     await page.waitForSelector('.drawer .evx');
@@ -2180,7 +2185,12 @@ describe('Inbox', () => {
   });
 
   it('sits in the main menu, with the mailboxes kept apart and threads tagged from the records', async () => {
+    // it opens on your main mailbox, not All
     await visit('/inbox', '.ib-row');
+    expect(await page.textContent('.ib-rail .ib-item.on >> nth=0')).toContain('Main');
+    expect(await page.$$eval('.ib-row', r => r.map(x => x.getAttribute('data-thread')))).toEqual(['th1', 'th3', 'th4']);
+    await page.click('.ib-item:has-text("All")');
+    await page.waitForFunction(() => location.search.includes('mailbox=all') && document.querySelectorAll('.ib-row').length === 5);
     expect(await page.textContent('h1')).toBe('Inbox');
     expect((await page.$$eval('.nav > a .lbl', a => a.map(x => x.textContent))).slice(0, 3)).toEqual(['Home', 'Inbox', 'Brand & Marketing']);
     expect(await page.$$eval('.ib-rail .ib-group:first-child .ib-item:not(.ib-rail-more) > span:not(.ib-box-dot)', s => s.map(x => x.childNodes[0].textContent))).toEqual(['All', 'Main', 'Hello']);
@@ -2204,7 +2214,7 @@ describe('Inbox', () => {
   });
 
   it('filters by tag; starring makes the sender a favourite, whose new emails sit at the top in pink', async () => {
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     await page.click('.ib-tag-item:has-text("Manufacturer")');
     await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1);
     expect(await page.textContent('.ib-list-head h2')).toBe('Manufacturer');
@@ -2238,7 +2248,7 @@ describe('Inbox', () => {
   });
 
   it('opens an email safely, with its attachment and the supplier it’s from, and marks it read', async () => {
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     await page.click('.ib-row[data-thread="th1"] .ib-row-main');
     await page.waitForSelector('.ib-read-head h2');
     expect(await page.textContent('.ib-read-head h2')).toBe('Cloud Balm V3 samples shipped');
@@ -2257,7 +2267,7 @@ describe('Inbox', () => {
   it('quick to move around: an email loads as you point at it (without being marked read), and the other mailboxes load ahead', async () => {
     await env.DB.prepare('SELECT 1').run();
     state.threads[4].labels.push('UNREAD');
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     // the Hello and Main lists are fetched quietly once the first list is in
     await expect.poll(() => g.calls.filter(c => c.path === '/threads' && /deliveredto:hello@asani\.test/.test(c.query.q || '')).length).toBeGreaterThan(0);
     const before = g.calls.length;
@@ -2281,7 +2291,7 @@ describe('Inbox', () => {
   });
 
   it('a conversation reads as in Gmail: earlier emails folded at the top, a long middle behind a count, the newest open; quoted emails behind “View entire message”', async () => {
-    await visit('/inbox?t=th3', '.ib-msg');
+    await visit('/inbox?mailbox=all&t=th3', '.ib-msg');
     const heads = () => page.$$eval('.ib-msg', m => m.map(x => ({ who: x.querySelector('.ib-msg-who b')!.textContent, open: x.classList.contains('open') })));
     expect(await heads()).toEqual([{ who: 'Lee Park', open: false }, { who: 'Mariam', open: true }]);
     expect(await page.$('.ib-msgs-more')).toBeNull();     // only two: nothing to fold
@@ -2292,7 +2302,7 @@ describe('Inbox', () => {
     state.threads.push({ id: 'long', labels: ['INBOX'], messages: Array.from({ length: 8 }, (_, i) => ({ id: 'lg' + i, from: i % 2 ? 'me@asani.test' : 'Eimear Coffey <eimear@coffey.test>', to: i % 2 ? 'eimear@coffey.test' : 'me@asani.test',
       subject: 'Asani', date: new Date(Date.now() - (10 - i) * 3600000).toISOString(), html: quoted(i) })) });
     try {
-      await visit('/inbox?t=long', '.ib-msg.open');
+      await visit('/inbox?mailbox=all&t=long', '.ib-msg.open');
       expect(await page.$$eval('.ib-msg', m => m.length)).toBe(3);
       expect(await page.textContent('.ib-msgs-more')).toBe('5');
       expect(await page.$$eval('.ib-msgs > *', m => m.map(x => x.className))).toEqual(['ib-msg', 'ib-msgs-more', 'ib-msg', 'ib-msg open']);
@@ -2308,7 +2318,7 @@ describe('Inbox', () => {
   });
 
   it('a tag added by hand can become a rule for everyone at that company', async () => {
-    await visit('/inbox?t=th3', '.ib-read-head h2');
+    await visit('/inbox?mailbox=all&t=th3', '.ib-read-head h2');
     expect(await page.$$eval('.ib-read-tags .ib-tag', t => t.length)).toBe(0);
     // "+ Tag" opens a drop-down of your tags, each in its colour
     await page.click('.ib-tag-btn');
@@ -2342,7 +2352,7 @@ describe('Inbox', () => {
   });
 
   it('the sidebar’s tags: coloured pills on emails, fold the list away, drag them into your own order', async () => {
-    await visit('/inbox', '.ib-tag-item');
+    await visit('/inbox?mailbox=all', '.ib-tag-item');
     // pills on each email are tinted with the tag's colour
     const pill = await page.$eval('.ib-row[data-thread="th1"] .ib-tag', e => ({ bg: getComputedStyle(e).backgroundColor, tag: e.getAttribute('style') }));
     expect(pill.tag).toContain('--tag');
@@ -2365,13 +2375,13 @@ describe('Inbox', () => {
     const keyed = [moved[1], moved[0], ...moved.slice(2)];
     await page.waitForFunction(w => JSON.stringify([...document.querySelectorAll('.ib-tag-list .ib-tag-item')].map(x => x.getAttribute('data-tag'))) === w, JSON.stringify(keyed));
     // kept after a reload
-    await visit('/inbox', '.ib-tag-item');
+    await visit('/inbox?mailbox=all', '.ib-tag-item');
     expect(await names()).toEqual(keyed);
     // fold the tags away, and they stay folded
     await page.click('.ib-lab-toggle');
     await page.waitForSelector('.ib-tag-list', { state: 'hidden' });
     expect(await page.getAttribute('.ib-lab-toggle', 'aria-expanded')).toBe('false');
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     expect(await page.isVisible('.ib-tag-list')).toBe(false);
     await page.click('.ib-lab-toggle');
     await page.waitForSelector('.ib-tag-list', { state: 'visible' });
@@ -2379,7 +2389,7 @@ describe('Inbox', () => {
   });
 
   it('Contacts: people you email with and the records’ contacts, each opening their emails', async () => {
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     await page.click('.ib-item:has-text("Contacts")');
     await page.waitForSelector('.ib-ctable tbody tr');
     const row = (e: string) => page.locator(`.ib-ctable tr[data-contact="${e}"]`);
@@ -2396,7 +2406,7 @@ describe('Inbox', () => {
   });
 
   it('Tags & mailboxes: rename a mailbox and make a tag', async () => {
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     await page.click('[aria-label="Tags & mailboxes"]');
     await page.waitForSelector('.drawer .ib-set-box');
     // every tag is folded to its name until opened; pick it a colour there
@@ -2422,7 +2432,7 @@ describe('Inbox', () => {
   });
 
   it('reply from the email itself: from the address it came to, in the same thread, formatted', async () => {
-    await visit('/inbox?t=th2', '.ib-read-head h2');
+    await visit('/inbox?mailbox=all&t=th2', '.ib-read-head h2');
     // the actions sit at the top of the email, under its subject
     expect(await page.$$eval('.ib-read-head .ib-tools .ib-tool', b => b.map(x => x.textContent))).toEqual(['Reply', 'Forward', 'Delete']);
     expect(await page.$$eval('.ib-tools .ib-tool svg', s => s.length)).toBe(3);
@@ -2449,20 +2459,20 @@ describe('Inbox', () => {
   });
 
   it('a reply you start is kept if you close the email, until it’s sent or discarded', async () => {
-    await visit('/inbox?t=th4', '.ib-read-head h2');
+    await visit('/inbox?mailbox=all&t=th4', '.ib-read-head h2');
     await page.click('.ib-tools .ib-tool:has-text("Reply")');
     await page.fill('.ib-compose textarea', 'Yes please, we’d love that.');
-    await visit('/inbox?t=th1', '.ib-read-head h2');
-    await visit('/inbox?t=th4', '.ib-compose');
+    await visit('/inbox?mailbox=all&t=th1', '.ib-read-head h2');
+    await visit('/inbox?mailbox=all&t=th4', '.ib-compose');
     expect(await page.inputValue('.ib-compose textarea')).toBe('Yes please, we’d love that.');
     await page.click('.ib-compose button:has-text("Discard")');
     await page.waitForSelector('.ib-compose', { state: 'detached' });
-    await visit('/inbox?t=th4', '.ib-tools');
+    await visit('/inbox?mailbox=all&t=th4', '.ib-tools');
     expect(await page.$('.ib-compose')).toBeNull();
   });
 
   it('write a new email: pick people from your contacts, attach a file, send from your main address', async () => {
-    await visit('/inbox', '.ib-row');
+    await visit('/inbox?mailbox=all', '.ib-row');
     await page.click('.ib-write');
     await page.waitForSelector('.drawer .ib-compose');
     expect(await page.inputValue('.drawer select[aria-label="From"]')).toBe('me@asani.test');
@@ -2490,7 +2500,7 @@ describe('Inbox', () => {
   });
 
   it('email someone straight from Contacts', async () => {
-    await visit('/inbox?panel=contacts', '.ib-ctable tbody tr');
+    await visit('/inbox?mailbox=all&panel=contacts', '.ib-ctable tbody tr');
     await page.click('.ib-ctable tr[data-contact="jo@glowmag.test"] button:has-text("Email")');
     await page.waitForSelector('.drawer .ib-compose');
     expect(await page.$$eval('.drawer .ib-chip', c => c.map(x => x.getAttribute('title')))).toEqual(['jo@glowmag.test']);
@@ -2499,7 +2509,7 @@ describe('Inbox', () => {
   });
 
   it('delete from the list with the bin that shows on hover, then restore it from Deleted', async () => {
-    await visit('/inbox', '.ib-row[data-thread="th5"]');
+    await visit('/inbox?mailbox=all', '.ib-row[data-thread="th5"]');
     const bin = '.ib-row[data-thread="th5"] .ib-trash';
     expect(await page.$eval(bin, e => getComputedStyle(e).opacity)).toBe('0');
     await page.hover('.ib-row[data-thread="th5"]');
@@ -2540,7 +2550,7 @@ describe('Inbox', () => {
     await ctx.addInitScript(() => { (globalThis as any).__inboxSyncMs = 1000; });
     const p = await ctx.newPage();
     try {
-      await p.goto(base + '/inbox?t=th4'); await p.waitForSelector('.ib-row'); await p.waitForSelector('.ib-msg');
+      await p.goto(base + '/inbox?mailbox=all&t=th4'); await p.waitForSelector('.ib-row'); await p.waitForSelector('.ib-msg');
       await p.waitForSelector('.ib-synced');
       expect(await p.textContent('.ib-synced')).toMatch(/^Updated \d\d:\d\d$/);
       const n = await p.$$eval('.ib-msg', m => m.length);
@@ -2564,7 +2574,7 @@ describe('Inbox', () => {
   it('every email you’ve received is in the Inbox, including a favourite Gmail moved out of its inbox', async () => {
     state.threads.push({ id: 'th7', labels: ['STARRED'], messages: [{ id: 'ms7', from: 'Ana Lima <ana@petalform.test>', to: 'me@asani.test', subject: 'Signed formula sheet', date: new Date(Date.now() - 2 * 3600000).toISOString(), text: 'Signed and attached.' }] });
     try {
-      await visit('/inbox', '.ib-row');
+      await visit('/inbox?mailbox=all', '.ib-row');
       await page.waitForSelector('.ib-row[data-thread="th7"]');
       expect(await page.getAttribute('.ib-row[data-thread="th7"] .ib-star', 'aria-pressed')).toBe('true');
       await page.click('.ib-item:has-text("Main")');
@@ -2591,11 +2601,20 @@ describe('Inbox', () => {
       // the menu stays open: the new email appears in it as it arrives
       state.threads.push({ id: 'th8', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'ms8', from: 'Grace Obi <grace@shop.test>', to: 'hello@asani.test', subject: 'Is the balm vegan?', date: new Date().toISOString(), text: 'Thanks!' }] });
       await p.waitForSelector('.toast:has-text("Is the balm vegan?")', { timeout: 8000 });
-      expect(await p.textContent('.toast')).toBe('New email from Grace Obi: “Is the balm vegan?”');
+      expect(await p.textContent('.toast')).toBe('💌 New email from Grace Obi: “Is the balm vegan?”');
       await expect.poll(() => p.evaluate(() => (window as any).__alerts.map((a: any) => a.body))).toEqual(['Grace Obi: “Is the balm vegan?”']);
+      expect(await p.evaluate(() => (window as any).__alerts[0].t)).toBe('💌 New email · Aṣani HQ');
       await p.waitForSelector('.dot-count');
       await p.waitForSelector('.note:has-text("Is the balm vegan?")');
+      expect(await p.textContent('.note:has-text("Is the balm vegan?") .note-emoji')).toBe('💌');
       await p.screenshot({ path: `${shots}/inbox-new-mail-bell.png` });
+      // a click anywhere else closes it, and does what was clicked
+      await p.click('h1');
+      await p.waitForSelector('.pop.notes', { state: 'detached' });
+      await p.click('[aria-label="Notifications"]');
+      await p.keyboard.press('Escape');
+      await p.waitForSelector('.pop.notes', { state: 'detached' });
+      await p.click('[aria-label="Notifications"]');
       await p.click('.note:has-text("Is the balm vegan?")');
       await p.waitForURL(/\/inbox\?t=th8/);
       await p.waitForSelector('.ib-read-head h2:has-text("Is the balm vegan?")');
@@ -2614,9 +2633,20 @@ describe('Inbox', () => {
     await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
     const p = await ctx.newPage();
     try {
-      await p.goto(base + '/inbox'); await p.waitForSelector('.ib-row');
+      await p.goto(base + '/inbox?mailbox=all'); await p.waitForSelector('.ib-row');
+      // tapping anywhere outside a menu closes it: the bell, then the profile menu
+      await p.tap('[aria-label="Notifications"]');
+      await p.waitForSelector('.pop.notes');
+      await p.touchscreen.tap(12, 830);      // below the panel, on the page
+      await p.waitForSelector('.pop.notes', { state: 'detached' });
+      await p.goto(base + '/inbox?mailbox=all'); await p.waitForSelector('.ib-row');
+      await p.tap('[aria-label="Profile and settings"]');
+      await p.waitForSelector('.pop.menu');
+      await p.tap('h1');
+      await p.waitForSelector('.pop.menu', { state: 'detached' });
       // an iPhone doesn't zoom in when you tap Reply (or any text box); a computer's page is left alone
       expect(await p.getAttribute('meta[name="viewport"]', 'content')).toContain('maximum-scale=1');
+      await visit('/inbox?mailbox=all', '.ib-row');
       expect(await page.getAttribute('meta[name="viewport"]', 'content')).not.toContain('maximum-scale');
       expect(await p.isVisible('.ib-read')).toBe(false);
       // the tab bar: just the mailboxes, then an arrow for everything else
@@ -2647,7 +2677,7 @@ describe('Inbox', () => {
       const wide = await p.evaluate(() => [...document.querySelectorAll('main *')].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > 391 && !e.closest('.ib-rail'); }).length);
       expect(wide).toBe(0);
     } finally { await ctx.close(); }
-  });
+  }, 40000);
 
   it('before Gmail is connected, it asks you to connect it', async () => {
     await env.DB.prepare("UPDATE oauth_tokens SET scope = 'openid email https://www.googleapis.com/auth/calendar.events' WHERE user_id = ?").bind(adminId).run();

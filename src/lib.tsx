@@ -141,6 +141,9 @@ export function useStored<T>(key: string, initial: T | (() => T)) {
 }
 
 // date headings for the bell: Upcoming, Today, Yesterday, then the day itself
+// each kind of notification has its own emoji, in the bell and in alerts
+export const NOTE_EMOJI: Record<string, string> = { mail: '💌', assigned: '🙋‍♀️', due: '⏰', overdue: '🚨', compliance: '📋', stock: '📦', integration: '🔌' };
+export const noteEmoji = (kind: string) => NOTE_EMOJI[kind] || '🔔';
 export function noteGroups<T extends { at?: string | null }>(items: T[], today = new Date()): { label: string; items: T[] }[] {
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const t = iso(today), y = iso(new Date(today.getTime() - 86400000));
