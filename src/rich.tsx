@@ -1,6 +1,6 @@
 // Notes with light formatting: **bold**, *italic*, bullet and numbered lists. Stored as plain text (simple markdown),
 // so older notes read exactly as before; shown as React elements, never as HTML.
-import { Fragment, useRef, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react';
 
 // **bold** and *italic* (or _italic_) inside a line
 function inline(s: string, key = ''): ReactNode[] {
@@ -41,7 +41,14 @@ export function RichText({ text, className }: { text?: string | null; className?
 // a textarea with a small toolbar: Bold, Italic, Bullets, Numbers
 export function RichArea({ value, onChange, placeholder, autoFocus, label, rows = 4 }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; label?: string; rows?: number }) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const apply = (next: string, a: number, b: number) => { onChange(next); requestAnimationFrame(() => { const t = ref.current; if (t) { t.focus(); t.setSelectionRange(a, b); } }); };
+  // the selection to put back once the new text is on screen: set straight after the render, so a key pressed
+  // a moment later lands where the person expects (a frame later could overwrite what they just typed)
+  const pending = useRef<{ text: string; a: number; b: number } | null>(null);
+  useLayoutEffect(() => {
+    const p = pending.current, t = ref.current;
+    if (p && t && t.value === p.text) { pending.current = null; t.focus(); t.setSelectionRange(p.a, p.b); }
+  }, [value]);
+  const apply = (next: string, a: number, b: number) => { pending.current = { text: next, a, b }; onChange(next); };
   const wrap = (mark: string) => {
     const t = ref.current; if (!t) return;
     const [a, b] = [t.selectionStart, t.selectionEnd], sel = value.slice(a, b) || (mark === '**' ? 'bold' : 'italic');

@@ -13,6 +13,7 @@ import { Avatar, I } from './ui';
 import { SUBPAGES, firstPage, redirectFor, sectionOf, type SubPage } from './nav';
 import { Login, Setup, Invite } from './pages/Auth';
 import Overview from './pages/Overview';
+import Inbox from './pages/Inbox';
 import Marketing from './pages/Marketing';
 import { CampaignWorkspace } from './pages/Campaigns';
 import Commerce from './pages/Commerce';
@@ -22,7 +23,7 @@ import Planner, { ProjectOverview } from './pages/Planner';
 import Finance from './pages/Finance';
 import Settings from './pages/Settings';
 
-const ICON: Record<string, ReactNode> = { overview: I.home, marketing: I.marketing, commerce: I.commerce, products: I.products, planner: I.planner, finance: I.finance };
+const ICON: Record<string, ReactNode> = { overview: I.home, inbox: I.inbox, marketing: I.marketing, commerce: I.commerce, products: I.products, planner: I.planner, finance: I.finance };
 
 function Search({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState('');
@@ -217,6 +218,7 @@ function App() {
       <Shell>
         <Routes>
           <Route path="/" element={<Overview />} />
+          <Route path="/inbox" element={<Guard section="inbox"><Inbox /></Guard>} />
           <Route path="/marketing/campaigns/:id/:view?" element={<Guard section="marketing"><CampaignWorkspace /></Guard>} />
           <Route path="/marketing/:sub?" element={<SectionRoute section="marketing"><Marketing /></SectionRoute>} />
           <Route path="/commerce/:sub?" element={<SectionRoute section="commerce"><Commerce /></SectionRoute>} />

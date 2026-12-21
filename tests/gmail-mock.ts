@@ -1,0 +1,90 @@
+// A stand-in for the Gmail API, for tests only: a mailbox held in memory that answers the calls Aṣani HQ makes
+// (send-as addresses, thread search, thread reads, star / mark read, attachments) the way Gmail does,
+// including the search operators it relies on: in:, is:, from:, to:, cc:, deliveredto:, subject:, -negation and {OR groups}.
+export type MockMsg = { id: string; from: string; to: string; cc?: string; deliveredTo?: string; subject: string; date: string; html?: string; text?: string;
+  attachments?: { id: string; name: string; mime: string; data: string }[] };
+export type MockThread = { id: string; labels: string[]; messages: MockMsg[] };
+export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string }[] };
+
+const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+function tokens(q: string): string[] {
+  const out: string[] = []; let cur = '', depth = 0, quote = false;
+  for (const ch of q) {
+    if (ch === '"') quote = !quote;
+    if (!quote && ch === '{') depth++;
+    if (!quote && ch === '}') depth--;
+    if (ch === ' ' && !depth && !quote) { if (cur) out.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function matches(t: MockThread, tok: string): boolean {
+  if (tok.startsWith('-')) return !matches(t, tok.slice(1));
+  if (tok.startsWith('{') && tok.endsWith('}')) return tokens(tok.slice(1, -1)).some(x => matches(t, x));
+  const [op, ...rest] = tok.split(':'); const val = rest.join(':').replace(/^"|"$/g, '').toLowerCase();
+  const any = (f: (m: MockMsg) => string | undefined) => t.messages.some(m => (f(m) || '').toLowerCase().includes(val));
+  if (!rest.length) { const w = tok.toLowerCase(); return t.messages.some(m => (m.subject + ' ' + (m.text || m.html || '')).toLowerCase().includes(w)); }
+  switch (op) {
+    case 'in': return val === 'inbox' ? t.labels.includes('INBOX') : val === 'sent' ? t.labels.includes('SENT') : t.labels.includes(val.toUpperCase());
+    case 'is': return val === 'starred' ? t.labels.includes('STARRED') : val === 'unread' ? t.labels.includes('UNREAD') : false;
+    case 'from': return any(m => m.from);
+    case 'to': return any(m => m.to);
+    case 'cc': return any(m => m.cc);
+    case 'deliveredto': return any(m => m.deliveredTo);
+    case 'subject': return any(m => m.subject);
+    default: return false;
+  }
+}
+
+export function mockGmail(state: GmailState) {
+  const real = globalThis.fetch;
+  const calls: { method: string; path: string; query: Record<string, string>; body: any }[] = [];
+  const json = (data: any, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  const msgJson = (t: MockThread, m: MockMsg, full: boolean) => {
+    const headers = [['From', m.from], ['To', m.to], ['Subject', m.subject], ['Date', m.date], ...(m.cc ? [['Cc', m.cc]] : []), ...(m.deliveredTo ? [['Delivered-To', m.deliveredTo]] : [])]
+      .map(([name, value]) => ({ name, value }));
+    const parts: any[] = [];
+    if (m.text) parts.push({ mimeType: 'text/plain', body: full ? { data: b64url(m.text), size: m.text.length } : { size: m.text.length } });
+    if (m.html) parts.push({ mimeType: 'text/html', body: full ? { data: b64url(m.html), size: m.html.length } : { size: m.html.length } });
+    for (const a of m.attachments || []) parts.push({ mimeType: a.mime, filename: a.name, body: { attachmentId: a.id, size: a.data.length } });
+    return { id: m.id, threadId: t.id, labelIds: t.labels, internalDate: String(Date.parse(m.date)), snippet: (m.text || m.html || '').replace(/<[^>]+>/g, '').slice(0, 90),
+      payload: { mimeType: 'multipart/mixed', headers, parts } };
+  };
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const u = new URL(typeof input === 'string' ? input : input.url ?? input.href);
+    if (u.hostname !== 'gmail.googleapis.com') return real(input, init);
+    const method = (init?.method || 'GET').toUpperCase();
+    const path = u.pathname.replace('/gmail/v1/users/me', '');
+    const body = init?.body ? JSON.parse(init.body) : null;
+    calls.push({ method, path, query: Object.fromEntries(u.searchParams), body });
+    if (path === '/settings/sendAs') return json({ sendAs: state.sendAs });
+    if (path === '/threads') {
+      const q = u.searchParams.get('q') || '';
+      const found = state.threads.filter(t => tokens(q).every(tok => matches(t, tok)))
+        .sort((a, b) => Date.parse(b.messages.at(-1)!.date) - Date.parse(a.messages.at(-1)!.date));
+      const size = +(u.searchParams.get('maxResults') || 100), from = +(u.searchParams.get('pageToken') || 0);
+      const page = found.slice(from, from + size);
+      return json({ threads: page.map(t => ({ id: t.id })), ...(from + size < found.length ? { nextPageToken: String(from + size) } : {}), resultSizeEstimate: found.length });
+    }
+    let m = path.match(/^\/threads\/([^/]+)(\/modify)?$/);
+    if (m) {
+      const t = state.threads.find(x => x.id === decodeURIComponent(m![1]));
+      if (!t) return json({ error: { code: 404, message: 'Requested entity was not found.' } }, 404);
+      if (m[2]) {
+        for (const l of body?.addLabelIds || []) if (!t.labels.includes(l)) t.labels.push(l);
+        t.labels = t.labels.filter(l => !(body?.removeLabelIds || []).includes(l));
+        return json({ id: t.id });
+      }
+      const full = u.searchParams.get('format') === 'full';
+      return json({ id: t.id, messages: t.messages.map(x => msgJson(t, x, full)) });
+    }
+    m = path.match(/^\/messages\/([^/]+)\/attachments\/([^/]+)$/);
+    if (m) {
+      const a = state.threads.flatMap(t => t.messages).find(x => x.id === m![1])?.attachments?.find(x => x.id === decodeURIComponent(m![2]));
+      return a ? json({ size: a.data.length, data: b64url(a.data) }) : json({ error: { message: 'Not found' } }, 404);
+    }
+    return json({ error: { message: 'Unsupported' } }, 400);
+  }) as any;
+  return { calls, restore: () => { globalThis.fetch = real; } };
+}

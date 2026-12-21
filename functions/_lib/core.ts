@@ -97,7 +97,7 @@ export async function userAccess(env: Env, user: User): Promise<Access> {
     const { results } = await env.DB.prepare(
       'SELECT t.sections FROM teams t JOIN team_members m ON m.team_id = t.id WHERE m.user_id = ?'
     ).bind(user.id).all<{ sections: string }>();
-    allowed = new Set(['overview', 'planner']);
+    allowed = new Set(['overview', 'planner', 'inbox']);
     for (const r of results) for (const s of JSON.parse(r.sections || '[]')) allowed.add(s);
   }
   const out = {} as Access;

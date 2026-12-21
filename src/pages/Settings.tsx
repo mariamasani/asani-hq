@@ -25,6 +25,8 @@ export default function Settings() {
 }
 
 // ── profile ──
+// sections every team member can open whatever their team: Home, their own Inbox and the Planner
+const ALWAYS_OPEN = ['overview', 'inbox', 'planner'];
 const NOTIFY = [['assigned', 'Someone assigns me something'], ['due', 'My tasks are due or overdue'], ['compliance', 'Compliance documents are missing or due for review'],
   ['stock', 'Stock needs reordering'], ['integrations', 'An integration stops syncing (admins)']];
 function Profile() {
@@ -179,7 +181,7 @@ function TeamDrawer({ team, onClose, onDone }: any) {
     <div className="form-grid">
       <label className="field">Team name<input className="input" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="Marketing" /></label>
       <label className="field">What they do<input className="input" value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></label>
-      <div className="field wide">Sections this team can open<div className="stack" style={{ gap: 6 }}>{SECTIONS.map(s => <label key={s.key} className="check"><input type="checkbox" checked={f.sections.includes(s.key)} disabled={s.key === 'overview' || s.key === 'planner'} onChange={() => toggle('sections', s.key)} />{s.label}{(s.key === 'overview' || s.key === 'planner') && <span className="tiny muted">always open</span>}</label>)}</div></div>
+      <div className="field wide">Sections this team can open<div className="stack" style={{ gap: 6 }}>{SECTIONS.map(s => <label key={s.key} className="check"><input type="checkbox" checked={f.sections.includes(s.key)} disabled={ALWAYS_OPEN.includes(s.key)} onChange={() => toggle('sections', s.key)} />{s.label}{ALWAYS_OPEN.includes(s.key) && <span className="tiny muted">always open</span>}</label>)}</div></div>
       <div className="field wide">Members<div className="stack" style={{ gap: 6 }}>{dir.users.map(u => <label key={u.id} className="check"><input type="checkbox" checked={f.members.includes(u.id)} onChange={() => toggle('members', u.id)} /><Avatar name={u.name} src={u.avatar} />{u.name}<span className="tiny muted">{ROLE_LABEL[u.role as Role]}</span></label>)}</div></div>
     </div>
   </Drawer>;
@@ -249,8 +251,8 @@ const HOWTO: Record<string, string[]> = {
     'Create an app with the Admin API scopes read_orders, read_products and read_inventory (add read_all_orders for more than 60 days of history), then install it on your store.',
     'Copy the Client ID and Client secret from the app settings into the boxes below.'],
   klaviyo: ['In Klaviyo, go to Settings > API keys > Create private API key.', 'Give it read access to Campaigns, Flows and Metrics, then paste it below.'],
-  google: ['In console.cloud.google.com, create a project, turn on the Google Calendar API and set up the OAuth consent screen (Internal if you use Google Workspace).',
-    'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile.'],
+  google: ['In console.cloud.google.com, create a project, turn on the Google Calendar API and the Gmail API, and set up the OAuth consent screen (Internal if you use Google Workspace). Add the Gmail scope gmail.modify to the consent screen for the Inbox.',
+    'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile, and their Gmail from the Inbox.'],
   instagram: ['Your Instagram account needs to be a Business or Creator account (Instagram app > Settings > Account type and tools).',
     'In developers.facebook.com, open your app’s Instagram use case. New apps show “API setup with Unified login” (older apps may still show “API setup with Instagram login”: then use its Instagram app ID and secret, leave Configuration ID empty and skip the next step).',
     'Unified login: first open Use cases › your Instagram use case › Customise › Permissions and features, and press Add next to instagram_manage_insights (it should then say Ready for testing). Then go to Facebook Login for Business › Configurations and create a configuration (or press Edit on yours: the insights permission may only be offered there, not in the Unified login tab). Choose a System-user access token set to never expire, pick your business portfolio and the Instagram account, and tick only instagram_basic and instagram_manage_insights. Copy its Configuration ID.',
@@ -296,8 +298,10 @@ function Integrations() {
           {i.last_error && <div className="tiny down">Last error {i.last_error_at ? ago(i.last_error_at) : ''}: {i.last_error}</div>}
           {msg[i.key] && <div className={'tiny ' + (msg[i.key].ok ? 'up' : 'down')}>{msg[i.key].message}</div>}
           {i.key === 'instagram' && i.configured && !i.connected && <div className="tiny muted ig-tip">If the sign-in says “Invalid platform app”, your Meta app uses Unified login: add its Configuration ID under Edit keys.</div>}</div>
-        {i.linkOnly ? <span className="badge blue">Links</span> : i.key === 'instagram' && i.configured && !i.connected ? <span className="badge gold">Keys saved</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
-        {!i.linkOnly && i.configured && (i.key !== 'instagram' || i.connected) && <button className="btn ghost sm" onClick={() => test(i.key)}>{i.key === 'instagram' ? 'Sync now' : 'Test'}</button>}
+        {i.key === 'gmail' ? <span className={'badge' + (i.connected ? ' good' : '')}>{i.connected ? 'Your Gmail is connected' : 'Not connected'}</span>
+          : i.linkOnly ? <span className="badge blue">Links</span> : i.key === 'instagram' && i.configured && !i.connected ? <span className="badge gold">Keys saved</span> : !i.configured ? <span className="badge">Not connected</span> : <span className={'badge ' + (i.last_error ? 'bad' : 'good')}>{i.last_error ? 'Error' : 'Connected'}</span>}
+        {i.key === 'gmail' && i.configured && <a className={'btn sm' + (i.connected ? ' ghost' : '')} href={i.connected ? '/inbox' : '/api/auth/google?consent=1&gmail=1'}>{i.connected ? 'Open Inbox' : 'Connect Gmail'}</a>}
+        {!i.linkOnly && i.key !== 'gmail' && i.configured && (i.key !== 'instagram' || i.connected) && <button className="btn ghost sm" onClick={() => test(i.key)}>{i.key === 'instagram' ? 'Sync now' : 'Test'}</button>}
         {i.key === 'instagram' && i.configured && me.perms.superAdmin && <a className={'btn sm' + (i.connected ? ' ghost' : '')} href="/api/instagram/connect">{i.connected ? 'Reconnect' : 'Connect Instagram'}</a>}
         {i.key === 'instagram' && i.connected && me.perms.superAdmin && <button className="btn ghost sm" onClick={igDisconnect}>Disconnect</button>}
         {!i.linkOnly && keys.data?.providers?.[i.key] && <button className={'btn sm' + (i.configured ? ' ghost' : '')} onClick={() => setEditing(editing === i.key ? null : i.key)}>

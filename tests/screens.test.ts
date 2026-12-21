@@ -4,6 +4,7 @@ import { execSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { mockShopify } from './shopify-mock';
 import { mockGoogleCalendar, type MockEvent } from './google-mock';
+import { mockGmail, type GmailState } from './gmail-mock';
 import { createServer, type Server } from 'node:http';
 import { extname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
@@ -66,7 +67,7 @@ const visit = async (path: string, ready = 'main .content > *') => {
 
 describe('every screen opens without errors', () => {
   for (const s of SECTIONS) {
-    if (s.key !== 'overview') it(`${s.label} has no landing page: its address opens its first page`, async () => {
+    if (SUBPAGES[s.key]) it(`${s.label} has no landing page: its address opens its first page`, async () => {
       const first = SUBPAGES[s.key][0];
       await visit(s.path, `#menu-${s.key} a.on`);
       expect(new URL(page.url()).pathname).toBe(`${s.path}/${first.key}`);
@@ -2135,5 +2136,170 @@ describe('On a phone', () => {
     const t = await p.textContent('body');
     expect(t).toContain('Everything Aṣani spends'); expect(t).not.toContain('Aśani');
     expect(await overflow()).toEqual([]);
+  });
+});
+
+describe('Inbox', () => {
+  const shots = '/tmp/claude-0/s/796917351034/scratchpad';
+  const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
+  const state: GmailState = { sendAs: [{ sendAsEmail: 'me@asani.test', isPrimary: true }, { sendAsEmail: 'hello@asani.test' }], threads: [] };
+  let g: ReturnType<typeof mockGmail>;
+  const json = (path: string, method = 'GET', body?: any) => call(env, path, { method, cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  beforeAll(async () => {
+    await json('/admin/integrations/google/keys', 'PUT', { values: { GOOGLE_CLIENT_ID: 'abc.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'g-secret-1111' } });
+    await env.DB.prepare("INSERT OR REPLACE INTO oauth_tokens (user_id, provider, refresh_token, access_token, expires_at, scope) VALUES (?, 'google', 'r1', 'ya29.ok', ?, ?)")
+      .bind(adminId, Math.floor(Date.now() / 1000) + 7200, 'openid email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/gmail.modify').run();
+    await json('/records/manufacturers', 'POST', { name: 'Petal Formulations', kind: 'manufacturer', email: 'ana@petalform.test' });
+    await json('/records/creators', 'POST', { name: 'Jo at Glow Mag', platform: 'press', contact: 'jo@glowmag.test' });
+    state.threads = [
+      { id: 'th1', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'ms1', from: '"Ana Lima" <ana@petalform.test>', to: 'me@asani.test', subject: 'Cloud Balm V3 samples shipped', date: ago(1),
+        html: '<p>Hi Mariam,</p><p>The <b>V3 samples</b> left this morning. The COA is attached.</p><p>Best,<br>Ana</p><script>document.title="x"</script>',
+        attachments: [{ id: 'a1', name: 'COA-V3.pdf', mime: 'application/pdf', data: '%PDF-1.4 coa' }] }] },
+      { id: 'th2', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'ms2', from: 'Priya Shah <priya.shah@gmail.com>', to: 'hello@asani.test', deliveredTo: 'me@asani.test', subject: 'Question about my order #1043', date: ago(3),
+        text: 'Hello! My parcel says delivered but it isn’t here. Could you help?\n\nThanks, Priya' }] },
+      { id: 'th3', labels: ['INBOX', 'STARRED'], messages: [
+        { id: 'ms3', from: 'Lee Park <lee@northstudio.test>', to: 'me@asani.test', subject: 'Label artwork, round 2', date: ago(28), text: 'New proofs attached, with the foil layer separated.' },
+        { id: 'ms4', from: 'Mariam <me@asani.test>', to: 'lee@northstudio.test', subject: 'Re: Label artwork, round 2', date: ago(26), text: 'These are lovely. One note on the back label.' }] },
+      { id: 'th4', labels: ['INBOX'], messages: [{ id: 'ms5', from: 'Jo <jo@glowmag.test>', to: 'me@asani.test', subject: 'Feature in the spring issue?', date: ago(50), text: 'We’d love to include the Body Glaze.' }] },
+      { id: 'th5', labels: ['INBOX'], messages: [{ id: 'ms6', from: 'Tom <tom@yahoo.com>', to: 'hello@asani.test', subject: 'Wholesale enquiry', date: ago(72), text: 'Do you sell wholesale?' }] },
+    ];
+    g = mockGmail(state);
+  });
+  afterAll(async () => {
+    g?.restore();
+    await json('/admin/integrations/google/keys', 'DELETE');
+    await env.DB.prepare('DELETE FROM oauth_tokens WHERE user_id = ?').bind(adminId).run();
+  });
+
+  it('sits in the main menu, with the mailboxes kept apart and threads tagged from the records', async () => {
+    await visit('/inbox', '.ib-row');
+    expect(await page.textContent('h1')).toBe('Inbox');
+    expect((await page.$$eval('.nav > a .lbl', a => a.map(x => x.textContent))).slice(0, 3)).toEqual(['Home', 'Inbox', 'Brand & Marketing']);
+    expect(await page.$$eval('.ib-rail .ib-group:first-child .ib-item > span:not(.ib-box-dot)', s => s.map(x => x.childNodes[0].textContent))).toEqual(['All', 'Main', 'Hello']);
+    expect(await page.$$eval('.ib-row', r => r.map(x => x.getAttribute('data-thread')))).toEqual(['th1', 'th2', 'th3', 'th4', 'th5']);
+    const tags = (id: string) => page.$$eval(`.ib-row[data-thread="${id}"] .ib-tag`, t => t.map(x => x.textContent));
+    expect(await tags('th1')).toEqual(['Manufacturer']);
+    expect(await tags('th2')).toEqual(['Customer']);
+    expect(await tags('th4')).toEqual(['PR']);
+    expect(await page.textContent('.ib-row[data-thread="th2"] .ib-to')).toBe('Hello');
+    expect(await page.getAttribute('.ib-row[data-thread="th1"]', 'class')).toContain('unread');
+    expect(await page.getAttribute('.ib-row[data-thread="th3"] .ib-star', 'aria-pressed')).toBe('true');
+    // the hello@ alias on its own
+    await page.click('.ib-item:has-text("Hello")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 2);
+    expect(await page.$$eval('.ib-row', r => r.map(x => x.getAttribute('data-thread')))).toEqual(['th2', 'th5']);
+    await page.click('.ib-item:has-text("Main")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 3);
+    await page.click('.ib-item:has-text("All")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 5);
+  });
+
+  it('filters by tag and shows favourites; starring goes to Gmail', async () => {
+    await visit('/inbox', '.ib-row');
+    await page.click('.ib-tag-item:has-text("Manufacturer")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1);
+    expect(await page.textContent('.ib-list-head h2')).toBe('Manufacturer');
+    await page.click('.ib-list-head button:has-text("Clear")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 5);
+    await page.click('.ib-item:has-text("Favourites")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1 && !!document.querySelector('.ib-row[data-thread="th3"]'));
+    expect(await page.textContent('.ib-list-head h2')).toBe('Favourites');
+    await page.click('.ib-item:has-text("Inbox")');
+    await page.waitForSelector('.ib-row[data-thread="th4"]');
+    await page.click('.ib-row[data-thread="th4"] .ib-star');
+    await page.waitForFunction(() => document.querySelector('.ib-row[data-thread="th4"] .ib-star')?.getAttribute('aria-pressed') === 'true');
+    await expect.poll(() => state.threads[3].labels.includes('STARRED')).toBe(true);
+  });
+
+  it('opens an email safely, with its attachment and the supplier it’s from, and marks it read', async () => {
+    await visit('/inbox', '.ib-row');
+    await page.click('.ib-row[data-thread="th1"] .ib-row-main');
+    await page.waitForSelector('.ib-read-head h2');
+    expect(await page.textContent('.ib-read-head h2')).toBe('Cloud Balm V3 samples shipped');
+    const frame = page.frameLocator('.ib-frame');
+    await expect.poll(() => frame.locator('body').textContent()).toContain('The V3 samples left this morning.');
+    expect(await frame.locator('script').count()).toBe(0);
+    expect(await page.textContent('.ib-file')).toContain('COA-V3.pdf');
+    expect(await page.getAttribute('.ib-file', 'href')).toBe('/api/inbox/messages/ms1/attachments/a1?name=COA-V3.pdf');
+    expect(await page.textContent('.ib-records')).toBe('Petal Formulations · Manufacturer');
+    expect(await page.getAttribute('.ib-read-acts a', 'href')).toBe('https://mail.google.com/mail/u/0/#all/th1');
+    await page.waitForFunction(() => !document.querySelector('.ib-row[data-thread="th1"]')?.classList.contains('unread'));
+    expect(state.threads[0].labels).not.toContain('UNREAD');
+    await page.screenshot({ path: `${shots}/inbox.png` });
+  });
+
+  it('a tag added by hand can become a rule for everyone at that company', async () => {
+    await visit('/inbox?t=th3', '.ib-read-head h2');
+    expect(await page.$$eval('.ib-read-tags .ib-tag', t => t.length)).toBe(0);
+    await page.fill('.ib-tag-add input', 'Designer');
+    await page.press('.ib-tag-add input', 'Enter');
+    await page.waitForSelector('.ib-read-tags .ib-tag:has-text("Designer")');
+    expect(await page.textContent('.ib-learn')).toContain('Tag every email from @northstudio.test as Designer?');
+    await page.click('.ib-learn button:has-text("Always")');
+    await page.waitForSelector('.ib-learn', { state: 'detached' });
+    const s = await (await json('/inbox/status')).json() as any;
+    expect(s.rules).toEqual([{ tag: 'Designer', addresses: [], domains: ['northstudio.test'], keywords: [] }]);
+    await page.waitForSelector('.ib-tag-item:has-text("Designer")');
+    await page.click('.ib-read-tags .ib-tag:has-text("Designer") button');
+    await page.waitForFunction(() => !document.querySelector('.ib-read-tags .ib-tag'));
+  });
+
+  it('Contacts: people you email with and the records’ contacts, each opening their emails', async () => {
+    await visit('/inbox', '.ib-row');
+    await page.click('.ib-item:has-text("Contacts")');
+    await page.waitForSelector('.ib-ctable tbody tr');
+    const row = (e: string) => page.locator(`.ib-ctable tr[data-contact="${e}"]`);
+    expect(await row('ana@petalform.test').textContent()).toContain('Manufacturer');
+    expect(await row('priya.shah@gmail.com').textContent()).toContain('Customer');
+    expect(await row('jo@glowmag.test').textContent()).toContain('PR');
+    expect(await page.$('.ib-ctable tr[data-contact="me@asani.test"]')).toBeNull();
+    await page.fill('.ib-filter', 'priya');
+    expect(await page.$$eval('.ib-ctable tbody tr', r => r.length)).toBe(1);
+    await page.screenshot({ path: `${shots}/inbox-contacts.png` });
+    await row('priya.shah@gmail.com').locator('.ib-cname').click();
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1);
+    expect(await page.textContent('.ib-list-head h2')).toBe('With priya.shah@gmail.com');
+  });
+
+  it('Tags & mailboxes: rename a mailbox and make a tag', async () => {
+    await visit('/inbox', '.ib-row');
+    await page.click('button:has-text("Tags & mailboxes")');
+    await page.waitForSelector('.drawer .ib-set-box');
+    await page.fill('.drawer input[aria-label="Name for hello@asani.test"]', 'Customers');
+    await page.click('.drawer button:has-text("New tag")');
+    await page.fill('.drawer .ib-rule:last-of-type .ib-rule-name', 'Invoices');
+    await page.fill('.drawer .ib-rule:last-of-type label:has-text("Words in the subject") input', 'invoice, receipt');
+    await page.click('.drawer footer button:has-text("Save")');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+    await page.waitForSelector('.ib-item:has-text("Customers")');
+    await page.waitForSelector('.ib-tag-item:has-text("Invoices")');
+    const s = await (await json('/inbox/status')).json() as any;
+    expect(s.rules.find((r: any) => r.tag === 'Invoices').keywords).toEqual(['invoice', 'receipt']);
+  });
+
+  it('on a phone: the list, then the email on its own screen', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    const p = await ctx.newPage();
+    try {
+      await p.goto(base + '/inbox'); await p.waitForSelector('.ib-row');
+      expect(await p.isVisible('.ib-read')).toBe(false);
+      await p.click('.ib-row[data-thread="th2"] .ib-row-main');
+      await p.waitForSelector('.ib-read-head h2');
+      expect(await p.isVisible('.ib-list')).toBe(false);
+      await p.waitForTimeout(300);
+      await p.screenshot({ path: `${shots}/inbox-phone.png` });
+      await p.click('.ib-back');
+      await p.waitForSelector('.ib-list');
+      const wide = await p.evaluate(() => [...document.querySelectorAll('main *')].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.right > 391 && !e.closest('.ib-rail'); }).length);
+      expect(wide).toBe(0);
+    } finally { await ctx.close(); }
+  });
+
+  it('before Gmail is connected, it asks you to connect it', async () => {
+    await env.DB.prepare("UPDATE oauth_tokens SET scope = 'openid email https://www.googleapis.com/auth/calendar.events' WHERE user_id = ?").bind(adminId).run();
+    await visit('/inbox', '.ib-connect');
+    expect(await page.getAttribute('.ib-connect a', 'href')).toBe('/api/auth/google?consent=1&gmail=1');
+    expect(await page.textContent('.ib-connect')).toContain('never sends or deletes anything');
   });
 });

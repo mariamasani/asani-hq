@@ -13,6 +13,8 @@ import { PROVIDERS, CREDENTIAL_KEYS, cleanValue, isProvider, mask, readCredentia
 import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } from '../_lib/brand';
 import { THEME_COLOURS, THEME_SETTING, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import * as ig from '../_lib/instagram';
+import * as gmail_ from '../_lib/gmail';
+import { VIEWS, allTags, applyOverrides, overridesFor, type View } from '../../shared/inbox';
 import * as camp from '../_lib/campaigns';
 import { channelKind } from '../../shared/campaigns';
 import { emailSmsReport } from '../_lib/klaviyo';
@@ -135,10 +137,12 @@ const GOOGLE_SCOPES = 'openid email profile https://www.googleapis.com/auth/cale
 app.get('/auth/google', async c => {
   if (!googleConfigured(c.env)) return c.text('Google sign-in is not set up yet.', 400);
   const state = randomToken(18);
-  await c.env.DB.prepare('INSERT INTO oauth_states (id, purpose) VALUES (?, ?)').bind(state, c.req.query('consent') ? 'consent' : 'login').run();
+  // ?gmail=1 adds Gmail for the Inbox (Google keeps the calendar permission too)
+  const gmail = !!c.req.query('gmail');
+  await c.env.DB.prepare('INSERT INTO oauth_states (id, purpose) VALUES (?, ?)').bind(state, gmail ? 'gmail' : c.req.query('consent') ? 'consent' : 'login').run();
   const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
     client_id: c.env.GOOGLE_CLIENT_ID!, redirect_uri: origin(c) + '/api/auth/google/callback', response_type: 'code',
-    scope: GOOGLE_SCOPES, access_type: 'offline', include_granted_scopes: 'true', state,
+    scope: GOOGLE_SCOPES + (gmail ? ' ' + gmail_.GMAIL_SCOPE : ''), access_type: 'offline', include_granted_scopes: 'true', state,
     prompt: c.req.query('consent') ? 'consent' : 'select_account',
   });
   return c.redirect(url);
@@ -168,6 +172,11 @@ app.get('/auth/google/callback', async c => {
     .bind(user.id, tok.refresh_token || null, tok.access_token, Math.floor(Date.now() / 1000) + (tok.expires_in || 3600), tok.scope || '').run();
   await startSession(c, user);
   await audit(c.env, user.id, 'login', 'auth', user.id, 'Signed in with Google', null, ip(c));
+  if ((st as any).purpose === 'gmail') {
+    const ok = String(tok.scope || '').includes('gmail');
+    if (ok) await audit(c.env, user.id, 'config', 'integration', 'gmail', `Connected Gmail (${info.email})`, null, ip(c));
+    return c.redirect(ok ? '/inbox' : '/inbox?gmail=denied');
+  }
   return c.redirect('/');
 });
 
@@ -544,6 +553,8 @@ app.get('/admin/integrations', async c => {
     { key: 'shopify', name: 'Shopify', role: 'Sales, orders, products and stock', configured: shopifyConfigured(c.env), detail: c.env.SHOPIFY_STORE_DOMAIN || null, ...st.shopify },
     { key: 'klaviyo', name: 'Klaviyo', role: 'Email + SMS performance', configured: klaviyoConfigured(c.env), ...st.klaviyo },
     { key: 'google', name: 'Google Calendar', role: 'Meetings in the Planner, adding events', configured: googleConfigured(c.env), detail: me?.ok ? 'Your calendar is connected' : 'Each person connects their own calendar in Settings', ...st.google },
+    { key: 'gmail', name: 'Gmail', role: 'Your Inbox: emails read live, tagged and starred (never sent or deleted from here)', configured: googleConfigured(c.env), connected: (await gmail_.gmailState(c.env, c.get('user').id)).connected,
+      detail: googleConfigured(c.env) ? 'Uses the Google keys above. Each person connects their own Gmail from the Inbox' : 'Add the Google keys first', ...st.gmail },
     { key: 'instagram', name: 'Instagram', role: 'Followers, reach, insights and real post media in Content Studio (read-only, never posts)', configured: ig.igConfigured(c.env),
       connected: !!igAcc, detail: igAcc ? '@' + igAcc.username + ' is connected' + (ig.hasInsights(igAcc) ? '' : ' · insights permission (instagram_manage_insights) not granted by Meta') : ig.igConfigured(c.env) ? 'Keys saved: connect your account' : null, ...st.instagram },
     { key: 'meta', name: 'Meta Ads', role: 'Spend, impressions, clicks, purchases and revenue for ad campaigns you link to a campaign (read-only)', configured: meta.metaConfigured(c.env), detail: c.env.META_AD_ACCOUNT_ID ? meta.adAccount(c.env.META_AD_ACCOUNT_ID) : null, ...st.meta },
@@ -1344,6 +1355,56 @@ app.delete('/calendar/events/:id', async c => {
     await audit(c.env, u.id, 'delete', 'calendar_event', ev.id, `Deleted Google Calendar event “${ev.title.slice(0, 80)}”`, null, ip(c));
     return c.json({ ok: true });
   } catch (e: any) { return gcalError(c, e); }
+});
+
+// ═════════════════════════ Inbox: your own Gmail, read live (see _lib/gmail.ts) ═════════════════════════
+const inboxError = (c: any, e: any) => e instanceof gmail_.GmailError ? c.json({ error: e.message }, e.status) : c.json({ error: 'Gmail didn’t answer. Try again in a moment.' }, 502);
+app.use('/inbox/*', async (c, next) => { if (!may(c, 'inbox')) return forbid(c); await next(); });
+app.get('/inbox/status', async c => {
+  const u = c.get('user');
+  const st = await gmail_.gmailState(c.env, u.id);
+  const p = await gmail_.prefs(c.env, u.id);
+  const known = await gmail_.knownContacts(c.env);
+  let boxes: any[] = [];
+  if (st.connected) try { boxes = await gmail_.mailboxes(c.env, u.id); } catch { /* shown as not loaded */ }
+  const used = await gmail_.usedTags(c.env, u.id);
+  return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes,
+    tags: allTags(known, p.rules, used, boxes.some(b => !b.primary)), known: known.length });
+});
+app.get('/inbox/threads', async c => {
+  const q = (k: string) => c.req.query(k) || null;
+  const view = (VIEWS as readonly string[]).includes(q('view') || '') ? q('view') as View : 'inbox';
+  try { return c.json(await gmail_.listThreads(c.env, c.get('user').id, { view, mailbox: q('mailbox'), tag: q('tag'), q: q('q'), contact: q('contact'), page: q('page') })); }
+  catch (e) { return inboxError(c, e); }
+});
+app.get('/inbox/threads/:id', async c => {
+  try { return c.json(await gmail_.getThread(c.env, c.get('user').id, c.req.param('id'))); } catch (e) { return inboxError(c, e); }
+});
+app.post('/inbox/threads/:id/star', async c => {
+  const { starred } = await c.req.json<any>().catch(() => ({}));
+  try { return c.json(await gmail_.star(c.env, c.get('user').id, c.req.param('id'), !!starred)); } catch (e) { return inboxError(c, e); }
+});
+// set a thread's tags: what differs from the automatic tags is kept as your change
+app.put('/inbox/threads/:id/tags', async c => {
+  const b = await c.req.json<any>().catch(() => ({}));
+  const auto = Array.isArray(b.auto) ? b.auto.map(String) : [];
+  const want = Array.isArray(b.tags) ? b.tags.map(String) : [];
+  const { added, removed } = overridesFor(auto, want);
+  await gmail_.setTags(c.env, c.get('user').id, c.req.param('id'), added, removed);
+  return c.json({ ok: true, tags: applyOverrides(auto, added, removed) });
+});
+app.get('/inbox/messages/:msg/attachments/:att', async c => {
+  try {
+    const bytes = await gmail_.attachment(c.env, c.get('user').id, c.req.param('msg'), c.req.param('att'));
+    const name = (c.req.query('name') || 'attachment').replace(/["\r\n]/g, '');
+    return new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' } });
+  } catch (e) { return inboxError(c, e); }
+});
+app.get('/inbox/contacts', async c => c.json(await gmail_.contacts(c.env, c.get('user').id)));
+app.put('/inbox/prefs', async c => {
+  const b = await c.req.json<any>().catch(() => ({}));
+  const saved = await gmail_.savePrefs(c.env, c.get('user').id, { rules: b.rules, mailboxes: b.mailboxes });
+  return c.json(saved);
 });
 
 // ═════════════════════════ search ═════════════════════════

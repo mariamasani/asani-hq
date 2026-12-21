@@ -1,0 +1,201 @@
+// The Inbox: each person's own Gmail, read live from Google (Google stays the only copy of an email).
+// Aṣani HQ adds three things on top, kept in its own small tables: tags (worked out automatically
+// from the records you already keep, plus your own rules), tags you add or remove by hand, and the
+// list of people you email with.
+
+export type Addr = { name: string | null; email: string };
+export type Mailbox = { address: string; label: string; primary: boolean };
+// a tag rule: emails from (or to) these addresses or domains, or with these words in the subject
+export type TagRule = { tag: string; colour?: string; addresses: string[]; domains: string[]; keywords: string[] };
+// someone the records already know: a supplier, an influencer or a press contact
+export type KnownContact = { email: string; name: string; tag: string; collection: string; id: string };
+
+export const TAG_COLOURS = ['#C9A6B4', '#B8C7B0', '#E6C9A8', '#A9BCD0', '#D8B4A0', '#C4B5D6', '#E3D49A', '#A8C8C4'];
+// tags that come from records, with the record kind they come from
+export const RECORD_TAGS: Record<string, string> = {
+  manufacturer: 'Manufacturer', 'packaging supplier': 'Packaging', 'raw material supplier': 'Supplier', other: 'Supplier',
+};
+export const CUSTOMER_TAG = 'Customer';
+export const VIEWS = ['inbox', 'starred', 'sent', 'all'] as const;
+export type View = typeof VIEWS[number];
+export const VIEW_LABEL: Record<View, string> = { inbox: 'Inbox', starred: 'Favourites', sent: 'Sent', all: 'All mail' };
+
+// public mail services: sharing one of these isn't a reason to tag someone as a supplier's colleague
+const FREEMAIL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk',
+  'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'btinternet.com', 'sky.com', 'gmx.com']);
+
+const EMAIL_RE = /[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+export const emailsIn = (text: string | null | undefined) => [...new Set((String(text || '').match(EMAIL_RE) || []).map(e => e.toLowerCase()))];
+export const domainOf = (email: string) => email.slice(email.lastIndexOf('@') + 1).toLowerCase();
+
+// "Ana Lima" <ana@lumi.com>, bob@x.com → [{name, email}]
+export function parseAddrs(header: string | null | undefined): Addr[] {
+  const out: Addr[] = [];
+  if (!header) return out;
+  // split on commas that aren't inside quotes
+  const parts: string[] = []; let cur = '', q = false;
+  for (const ch of header) { if (ch === '"') q = !q; if (ch === ',' && !q) { parts.push(cur); cur = ''; } else cur += ch; }
+  parts.push(cur);
+  for (const p of parts) {
+    const m = p.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+    const email = (m ? m[2] : p).trim().toLowerCase();
+    if (!email.includes('@')) continue;
+    out.push({ name: m && m[1].trim() ? m[1].trim() : null, email });
+  }
+  return out;
+}
+
+// ── tag rules, cleaned ───────────────────────────────────────────────────
+const list = (v: any, fn: (s: string) => string | null) => [...new Set((Array.isArray(v) ? v : String(v || '').split(/[\n,]+/))
+  .map(s => fn(String(s).trim())).filter((s): s is string => !!s))].slice(0, 200);
+
+export function cleanRules(raw: any): TagRule[] {
+  const out: TagRule[] = [];
+  for (const r of Array.isArray(raw) ? raw : []) {
+    const tag = String(r?.tag || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    if (!tag || out.some(x => x.tag.toLowerCase() === tag.toLowerCase())) continue;
+    out.push({
+      tag, colour: /^#[0-9a-f]{6}$/i.test(r.colour || '') ? r.colour : undefined,
+      addresses: list(r.addresses, s => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s) ? s.toLowerCase() : null),
+      domains: list(r.domains, s => { const d = s.replace(/^@/, '').toLowerCase(); return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d) ? d : null; }),
+      keywords: list(r.keywords, s => s ? s.slice(0, 60) : null),
+    });
+  }
+  return out.slice(0, 50);
+}
+export function cleanMailboxes(raw: any): Mailbox[] {
+  const out: Mailbox[] = [];
+  for (const m of Array.isArray(raw) ? raw : []) {
+    const address = String(m?.address || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address) || out.some(x => x.address === address)) continue;
+    out.push({ address, label: String(m.label || '').trim().slice(0, 30) || address.split('@')[0], primary: !!m.primary });
+  }
+  return out.slice(0, 10);
+}
+
+// ── which mailbox an email belongs to ────────────────────────────────────
+// Gmail delivers an alias's mail into the main account, so the alias is told apart by who it was sent to.
+export function mailboxOf(to: Addr[], mailboxes: Mailbox[]): string | null {
+  const aliases = mailboxes.filter(m => !m.primary);
+  for (const a of aliases) if (to.some(t => t.email === a.address)) return a.address;
+  return mailboxes.find(m => m.primary)?.address || null;
+}
+
+// the Gmail search for one mailbox: an alias is what was sent to it; the main one is everything else
+export function mailboxQuery(address: string | null | undefined, mailboxes: Mailbox[]): string {
+  const box = mailboxes.find(m => m.address === address);
+  if (!box) return '';
+  const aliases = mailboxes.filter(m => !m.primary);
+  if (!box.primary) return `{to:${box.address} cc:${box.address} deliveredto:${box.address}}`;
+  return aliases.map(a => `-to:${a.address} -cc:${a.address}`).join(' ');
+}
+
+// ── automatic tags ───────────────────────────────────────────────────────
+export type TagInput = { from: Addr[]; to: Addr[]; subject: string; mailbox: string | null; self: string[] };
+
+export function autoTags(t: TagInput, known: KnownContact[], rules: TagRule[], mailboxes: Mailbox[]): string[] {
+  const tags = new Set<string>();
+  const self = new Set(t.self.map(s => s.toLowerCase()));
+  // the other people on the thread (not you or your own addresses)
+  const people = [...t.from, ...t.to].map(a => a.email).filter(e => !self.has(e));
+  const byEmail = new Map(known.map(k => [k.email, k]));
+  // a supplier's colleagues share its company domain
+  const byDomain = new Map<string, KnownContact>();
+  for (const k of known) { const d = domainOf(k.email); if (!FREEMAIL.has(d) && !byDomain.has(d)) byDomain.set(d, k); }
+  for (const e of people) {
+    const k = byEmail.get(e) || byDomain.get(domainOf(e));
+    if (k) tags.add(k.tag);
+  }
+  const subject = t.subject.toLowerCase();
+  for (const r of rules) {
+    if (people.some(e => r.addresses.includes(e) || r.domains.some(d => domainOf(e) === d || domainOf(e).endsWith('.' + d)))
+      || r.keywords.some(k => subject.includes(k.toLowerCase()))) tags.add(r.tag);
+  }
+  // mail to a non-primary address that nothing else explains is from a customer
+  const box = mailboxes.find(m => m.address === t.mailbox);
+  if (box && !box.primary && !tags.size) tags.add(CUSTOMER_TAG);
+  return [...tags];
+}
+
+// your own additions and removals on top of the automatic tags
+export function applyOverrides(auto: string[], added: string[] = [], removed: string[] = []) {
+  const gone = new Set(removed.map(r => r.toLowerCase()));
+  const out = auto.filter(t => !gone.has(t.toLowerCase()));
+  for (const a of added) if (!out.some(t => t.toLowerCase() === a.toLowerCase())) out.push(a);
+  return out;
+}
+// what to store when someone sets a thread's tags by hand: the difference from the automatic ones
+export function overridesFor(auto: string[], wanted: string[]) {
+  const lc = (a: string[]) => new Set(a.map(x => x.toLowerCase()));
+  const a = lc(auto), w = lc(wanted);
+  return { added: wanted.filter(t => !a.has(t.toLowerCase())), removed: auto.filter(t => !w.has(t.toLowerCase())) };
+}
+
+// the Gmail search that finds a tag's emails (so filtering by tag searches all your mail, not one page)
+export function tagQuery(tag: string, known: KnownContact[], rules: TagRule[], mailboxes: Mailbox[]): string | null {
+  const parts: string[] = [];
+  const emails = known.filter(k => k.tag.toLowerCase() === tag.toLowerCase()).map(k => k.email);
+  const domains = [...new Set(emails.map(domainOf).filter(d => !FREEMAIL.has(d)))];
+  const r = rules.find(x => x.tag.toLowerCase() === tag.toLowerCase());
+  const who = [...new Set([...emails.filter(e => !domains.includes(domainOf(e))), ...(r?.addresses || [])])];
+  const doms = [...new Set([...domains, ...(r?.domains || [])])];
+  for (const e of who) parts.push(`from:${e}`, `to:${e}`);
+  for (const d of doms) parts.push(`from:${d}`, `to:${d}`);
+  for (const k of r?.keywords || []) parts.push(`subject:"${k.replace(/"/g, '')}"`);
+  if (tag.toLowerCase() === CUSTOMER_TAG.toLowerCase()) {
+    const aliases = mailboxes.filter(m => !m.primary);
+    if (aliases.length) parts.push(...aliases.map(a => `to:${a.address}`));
+  }
+  return parts.length ? `{${parts.join(' ')}}` : null;
+}
+
+// every tag there is: from the records, your rules, the customer tag, and any you've typed on a thread
+export function allTags(known: KnownContact[], rules: TagRule[], used: string[] = [], hasAlias = false) {
+  const out: { tag: string; colour: string; source: 'records' | 'rule' | 'manual' | 'mailbox' }[] = [];
+  const add = (tag: string, source: typeof out[number]['source'], colour?: string) => {
+    if (out.some(t => t.tag.toLowerCase() === tag.toLowerCase())) return;
+    out.push({ tag, source, colour: colour || TAG_COLOURS[hashOf(tag) % TAG_COLOURS.length] });
+  };
+  for (const k of known) add(k.tag, 'records');
+  for (const r of rules) add(r.tag, 'rule', r.colour);
+  if (hasAlias) add(CUSTOMER_TAG, 'mailbox');
+  for (const u of used) add(u, 'manual');
+  return out;
+}
+const hashOf = (s: string) => { let h = 0; for (const c of s.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
+
+// ── reading Gmail messages ───────────────────────────────────────────────
+export const b64urlDecode = (s: string) => {
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, ''));
+  return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+};
+export const header = (m: any, name: string): string => (m?.payload?.headers || []).find((h: any) => h.name.toLowerCase() === name.toLowerCase())?.value || '';
+
+export type Attachment = { id: string; name: string; mime: string; size: number };
+// the readable body of a message (HTML if it has it, else plain text) and its attachments
+export function bodyOf(payload: any): { html: string | null; text: string | null; attachments: Attachment[] } {
+  let html: string | null = null, text: string | null = null;
+  const attachments: Attachment[] = [];
+  const walk = (p: any) => {
+    if (!p) return;
+    if (p.filename && p.body?.attachmentId) attachments.push({ id: p.body.attachmentId, name: p.filename, mime: p.mimeType || 'application/octet-stream', size: p.body.size || 0 });
+    else if (p.mimeType === 'text/html' && p.body?.data && html == null) html = b64urlDecode(p.body.data);
+    else if (p.mimeType === 'text/plain' && p.body?.data && text == null) text = b64urlDecode(p.body.data);
+    for (const c of p.parts || []) walk(c);
+  };
+  walk(payload);
+  return { html, text, attachments };
+}
+
+// an email's HTML made safe to show in a sandboxed frame: no scripts, no forms, links open in a new tab,
+// and pictures from other sites only when you ask (they can tell the sender you've opened it)
+export function safeEmailHtml(html: string, showImages = false) {
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data: cid:${showImages ? ' https: http:' : ''}`;
+  const body = html.replace(/<(script|iframe|object|embed)\b[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<\/?(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)\b[^>]*>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">`
+    + `<style>body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#2b2430;word-wrap:break-word}img{max-width:100%;height:auto}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #e6dde2;color:#6b6270}</style></head><body>${body}</body></html>`;
+}
+export const textToHtml = (t: string) => '<div style="white-space:pre-wrap">' + t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!)) + '</div>';
+export const hasRemoteImages = (html: string) => /<img[^>]+src\s*=\s*["']?https?:/i.test(html) || /url\(\s*["']?https?:/i.test(html);

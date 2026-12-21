@@ -74,6 +74,29 @@ Keys set the old way, as Cloudflare secrets with the names below, still work. An
 
 Only invited people can sign in with Google. Anyone else is turned away and the attempt is logged.
 
+### Inbox (your Gmail)
+The **Inbox** sits in the main menu, just under Home. Each person sees only their own Gmail, read live: Google keeps the only copy of every email, and nothing is copied into Aṣani HQ apart from your tags, your tag rules and the list of people you email with.
+
+**To turn it on:**
+1. Use the same Google Cloud project as above: APIs & Services > Library > turn on **Gmail API**.
+2. Add the scope `.../auth/gmail.modify` to the OAuth consent screen.
+   - Gmail scopes are "restricted". With **Internal** (Google Workspace) there's nothing more to do. An External app has to stay in Testing with you added as a test user, because publishing it would mean a Google security review.
+3. Open **Inbox** and press **Connect Gmail**. Your calendar stays connected.
+
+**What it does:**
+- **Mailboxes.** Your main address and your "Send mail as" aliases (such as hello@) are found in Gmail and listed separately. Mail sent to an alias shows in that alias's mailbox; everything else is in your main one. **All** shows both. You can rename them or add an alias by hand under **Tags & mailboxes**.
+- **Views.** Inbox, **Favourites** (your Gmail stars: starring here stars in Gmail, and the other way round), Sent and All mail. Search uses Gmail's own search.
+- **Automatic tags,** worked out each time you look, never guessed:
+  - Anyone whose email is on a supplier in Products > Manufacturers (or who shares that supplier's company domain) is tagged **Manufacturer**, **Packaging** or **Supplier** by the supplier's type. Public mail services like gmail.com don't count.
+  - Contacts in Influencer & PR are tagged **Influencer** or **PR**.
+  - Mail to an alias that nothing else explains is tagged **Customer**.
+  - Your own tags (for example **Designer**) match email addresses, domains or words in the subject. Make them under **Tags & mailboxes**.
+  - On any email you can add or remove a tag by hand. When you add one, you're offered "Tag every email from @theirdomain.com as Designer?" to make it a rule.
+  - Picking a tag searches all your mail, not just the current page.
+- **Contacts.** Everyone you email with, plus the suppliers and creators in your records, with their tags and when you last emailed. Clicking someone shows your emails with them, and **Record** opens their supplier or creator record.
+- **Reading.** An email opens beside the list (on a phone, on its own screen). Its HTML is shown in a locked-down frame where no scripts can run, pictures from other sites stay hidden until you press **Show pictures** (they can tell a sender you opened the email), attachments download, and the supplier or creator it's from is linked. Opening an email marks it read in Gmail.
+- **What it never does:** send, reply, archive, trash or delete. **Reply in Gmail** opens the thread in Gmail.
+
 ### Planner
 Three pages: **Calendar**, **Tasks** and **Projects**. Today now lives inside the calendar.
 

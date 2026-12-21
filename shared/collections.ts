@@ -46,10 +46,12 @@ export interface Collection {
   listFields: string[];
 }
 
-export type SectionKey = 'overview' | 'marketing' | 'commerce' | 'products' | 'planner' | 'finance';
+export type SectionKey = 'overview' | 'inbox' | 'marketing' | 'commerce' | 'products' | 'planner' | 'finance';
 
 export const SECTIONS: { key: SectionKey; label: string; path: string }[] = [
   { key: 'overview', label: 'Home', path: '/' },
+  // your own Gmail: everyone sees only their own, so it's open to every role
+  { key: 'inbox', label: 'Inbox', path: '/inbox' },
   { key: 'marketing', label: 'Brand & Marketing', path: '/marketing' },
   { key: 'commerce', label: 'Commerce', path: '/commerce' },
   { key: 'products', label: 'Products', path: '/products' },

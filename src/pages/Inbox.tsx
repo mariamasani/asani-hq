@@ -1,0 +1,322 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { api, useApi, useSession } from '../lib';
+import { useActions } from '../actions';
+import { Drawer, Empty, I, Loading, NotConnected, PageHead } from '../ui';
+import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, domainOf, hasRemoteImages, safeEmailHtml, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
+
+// The Inbox: your own Gmail, live. Mailboxes (your main address and aliases like hello@) are told apart
+// by who an email was sent to; threads are tagged from the records you keep and your own rules.
+
+type Tag = { tag: string; colour: string; source: 'records' | 'rule' | 'manual' | 'mailbox' };
+type Status = { available: boolean; connected: boolean; mailboxes: Mailbox[]; rules: TagRule[]; tags: Tag[]; customMailboxes: boolean; known: number };
+type Thread = { id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; count: number; from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean };
+type Message = { id: string; from: Addr | null; to: Addr[]; cc: Addr[]; date: string; html: string | null; text: string | null; snippet: string; attachments: { id: string; name: string; mime: string; size: number }[] };
+type FullThread = Thread & { messages: Message[]; records: { email: string; name: string; tag: string; collection: string; id: string }[] };
+type Contact = { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null };
+
+const FREEMAIL = /@(gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|aol|proton|protonmail|btinternet|sky|gmx)\./i;
+export const shortDate = (iso: string, now = new Date()) => {
+  const d = new Date(iso);
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+};
+const who = (a: Addr | null | undefined) => a ? a.name || a.email.split('@')[0] : 'Unknown';
+const size = (n: number) => n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+
+export default function Inbox() {
+  const status = useApi<Status>('/inbox/status');
+  const [params] = useSearchParams();
+  if (status.loading && !status.data) return <><PageHead title="Inbox" /><Loading what="your inbox" /></>;
+  const s = status.data;
+  if (!s?.available) return <><PageHead title="Inbox" /><NotConnected what="Google">Once the Google keys are in Settings, you can connect your Gmail here.</NotConnected></>;
+  if (!s.connected) return <><PageHead title="Inbox" /><ConnectGmail denied={params.get('gmail') === 'denied'} /></>;
+  return <Mail status={s} reload={() => status.reload()} />;
+}
+
+function ConnectGmail({ denied }: { denied: boolean }) {
+  return <div className="card ib-connect">
+    <span className="ib-connect-icon">{I.inbox}</span>
+    <div className="display">Bring your email in</div>
+    <p className="soft">Connect your Gmail to read your mail here, with your main address and aliases like hello@ kept apart, and threads tagged
+      automatically from the formulators, suppliers and creators you already keep. Aṣani HQ reads and stars emails; it never sends or deletes anything.</p>
+    {denied && <p className="small down">Gmail wasn’t connected: tick the box that lets Aṣani HQ read your email, then try again.</p>}
+    <a className="btn" href="/api/auth/google?consent=1&gmail=1">Connect Gmail</a>
+  </div>;
+}
+
+function Mail({ status, reload }: { status: Status; reload: () => void }) {
+  const [params, setParams] = useSearchParams();
+  const { toast } = useSession();
+  const view = (VIEWS as readonly string[]).includes(params.get('view') || '') ? params.get('view') as View : 'inbox';
+  const mailbox = params.get('mailbox'), tag = params.get('tag'), contact = params.get('contact'), q = params.get('q') || '';
+  const open = params.get('t'), panel = params.get('panel');
+  const set = (next: Record<string, string | null>, keepThread = false) => {
+    const p = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(next)) v ? p.set(k, v) : p.delete(k);
+    if (!keepThread && !('t' in next)) p.delete('t');
+    setParams(p);
+  };
+  const query = new URLSearchParams({ view, ...(mailbox ? { mailbox } : {}), ...(tag ? { tag } : {}), ...(contact ? { contact } : {}), ...(q ? { q } : {}) }).toString();
+  const list = useApi<{ threads: Thread[]; next: string | null }>(panel === 'contacts' ? null : '/inbox/threads?' + query, [query]);
+  const [more, setMore] = useState<Thread[]>([]); const [next, setNext] = useState<string | null>(null);
+  useEffect(() => { setMore([]); setNext(list.data?.next || null); }, [list.data]);
+  const threads = [...(list.data?.threads || []), ...more];
+  const [search, setSearch] = useState(q);
+  useEffect(() => setSearch(q), [q]);
+  const [settings, setSettings] = useState(false);
+  const colour = (t: string) => status.tags.find(x => x.tag.toLowerCase() === t.toLowerCase())?.colour || '#D9CFD4';
+  const loadMore = async () => {
+    if (!next) return;
+    try { const r = await api('/inbox/threads?' + query + '&page=' + encodeURIComponent(next)); setMore(m => [...m, ...r.threads]); setNext(r.next); } catch (e: any) { toast(e.message); }
+  };
+  const patch = (id: string, ch: Partial<Thread>) => {
+    list.setData(d => d && { ...d, threads: d.threads.map(t => t.id === id ? { ...t, ...ch } : t) });
+    setMore(m => m.map(t => t.id === id ? { ...t, ...ch } : t));
+  };
+  const star = async (t: Thread) => {
+    patch(t.id, { starred: !t.starred });
+    try { await api(`/inbox/threads/${t.id}/star`, { body: { starred: !t.starred } }); }
+    catch (e: any) { patch(t.id, { starred: t.starred }); toast(e.message); }
+  };
+  const boxLabel = (a: string | null) => status.mailboxes.find(m => m.address === a)?.label || '';
+  const aliases = status.mailboxes.some(m => !m.primary);
+  const heading = panel === 'contacts' ? 'Contacts' : contact ? `With ${contact}` : tag ? tag : VIEW_LABEL[view];
+
+  return <>
+    <PageHead title="Inbox">
+      <form className="ib-search" onSubmit={e => { e.preventDefault(); set({ q: search.trim() || null, panel: null }); }}>
+        {I.search}<input type="search" placeholder="Search your mail" value={search} onChange={e => setSearch(e.target.value)} aria-label="Search your mail" />
+      </form>
+      <button className="btn ghost sm" onClick={() => setSettings(true)}>{I.tag}Tags &amp; mailboxes</button>
+    </PageHead>
+    <div className={'ib' + (open ? ' reading' : '')}>
+      <aside className="ib-rail" aria-label="Mailboxes, views and tags">
+        <div className="ib-group">
+          <div className="ib-lab">Mailboxes</div>
+          <button className={'ib-item' + (!mailbox ? ' on' : '')} onClick={() => set({ mailbox: null })}>{I.inbox}<span>All</span></button>
+          {status.mailboxes.map(m => <button key={m.address} className={'ib-item' + (mailbox === m.address ? ' on' : '')} onClick={() => set({ mailbox: m.address })} title={m.address}>
+            <span className={'ib-box-dot' + (m.primary ? '' : ' alias')} /><span>{m.label}<small>{m.address}</small></span></button>)}
+        </div>
+        <div className="ib-group">
+          {VIEWS.map(v => <button key={v} className={'ib-item' + (view === v && !panel ? ' on' : '')} onClick={() => set({ view: v === 'inbox' ? null : v, panel: null })}>
+            {v === 'starred' ? I.star : v === 'sent' ? I.send : v === 'all' ? I.stack : I.inbox}<span>{VIEW_LABEL[v]}</span></button>)}
+          <button className={'ib-item' + (panel === 'contacts' ? ' on' : '')} onClick={() => set({ panel: panel === 'contacts' ? null : 'contacts' })}>{I.users}<span>Contacts</span></button>
+        </div>
+        <div className="ib-group">
+          <div className="ib-lab">Tags</div>
+          {status.tags.length ? status.tags.map(t => <button key={t.tag} className={'ib-item ib-tag-item' + (tag === t.tag ? ' on' : '')} onClick={() => set({ tag: tag === t.tag ? null : t.tag, panel: null })}>
+            <i style={{ background: t.colour }} /><span>{t.tag}</span></button>)
+            : <p className="tiny muted ib-hint">Tags appear as you add suppliers and creators with an email, or make your own.</p>}
+        </div>
+      </aside>
+
+      {panel === 'contacts' ? <Contacts colour={colour} pick={email => set({ contact: email, panel: null, tag: null })} />
+        : <section className="ib-list" aria-label="Emails">
+          <div className="ib-list-head">
+            <h2>{heading}</h2>
+            {(tag || contact || q) && <button className="link-btn tiny" onClick={() => set({ tag: null, contact: null, q: null })}>Clear</button>}
+            <span className="spacer" />
+            <button className="icon-btn" onClick={() => list.reload()} aria-label="Refresh" title="Refresh">{I.refresh}</button>
+          </div>
+          {list.error ? <div className="ib-empty"><p className="small down">{list.error}</p>{/expired|connect/i.test(list.error) && <a className="btn sm" href="/api/auth/google?consent=1&gmail=1">Connect Gmail again</a>}</div>
+            : list.loading && !threads.length ? <Loading what="emails" />
+            : !threads.length ? <div className="ib-empty"><p className="small muted">{tag ? `Nothing tagged ${tag} here yet.` : q ? 'No emails match that search.' : 'Nothing here.'}</p></div>
+            : <ul className="ib-threads">{threads.map(t => {
+              const others = [...t.from, ...t.to].filter(a => !status.mailboxes.some(m => m.address === a.email));
+              const people = view === 'sent' ? t.to.filter(a => !status.mailboxes.some(m => m.address === a.email)) : t.from.filter(a => !status.mailboxes.some(m => m.address === a.email));
+              const names = (people.length ? people : others.length ? others : t.from).slice(0, 3).map(who).join(', ');
+              return <li key={t.id} className={'ib-row' + (t.unread ? ' unread' : '') + (open === t.id ? ' on' : '')} data-thread={t.id}>
+                <button className={'ib-star' + (t.starred ? ' on' : '')} onClick={() => star(t)} aria-label={t.starred ? 'Remove from favourites' : 'Add to favourites'} aria-pressed={t.starred}>{I.star}</button>
+                <button className="ib-row-main" onClick={() => set({ t: t.id }, true)}>
+                  <span className="ib-row-top"><span className="ib-from">{names}{t.count > 1 && <span className="ib-count">{t.count}</span>}</span>
+                    {!mailbox && aliases && t.mailbox && !status.mailboxes.find(m => m.address === t.mailbox)?.primary && <span className="ib-to">{boxLabel(t.mailbox)}</span>}
+                    {t.attachments && <span className="ib-clip" aria-label="Has attachments">{I.clip}</span>}
+                    <time className="ib-date" dateTime={t.date}>{shortDate(t.date)}</time></span>
+                  <span className="ib-subject">{t.subject}</span>
+                  <span className="ib-snippet">{t.snippet}</span>
+                  {!!t.tags.length && <span className="ib-tags">{t.tags.map(x => <span key={x} className="ib-tag"><i style={{ background: colour(x) }} />{x}</span>)}</span>}
+                </button>
+              </li>;
+            })}</ul>}
+          {next && <button className="btn ghost sm ib-more" onClick={loadMore}>Load more</button>}
+        </section>}
+
+      {open && panel !== 'contacts' ? <Reader id={open} status={status} colour={colour} close={() => set({ t: null })}
+        onChange={(ch) => patch(open, ch)} onRulesChanged={reload} />
+        : panel !== 'contacts' && <section className="ib-read ib-read-empty"><p className="small muted">Choose an email to read it.</p></section>}
+    </div>
+    {settings && <InboxSettings status={status} close={() => setSettings(false)} saved={() => { reload(); list.reload(); }} />}
+  </>;
+}
+
+function Reader({ id, status, colour, close, onChange, onRulesChanged }: { id: string; status: Status; colour: (t: string) => string; close: () => void; onChange: (ch: Partial<Thread>) => void; onRulesChanged: () => void }) {
+  const t = useApi<FullThread>('/inbox/threads/' + id, [id]);
+  const { toast } = useSession();
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState(''); const [suggest, setSuggest] = useState<string | null>(null);
+  useEffect(() => { setExpanded(new Set()); setSuggest(null); setAdding(''); }, [id]);
+  useEffect(() => { if (t.data) onChange({ unread: false }); }, [t.data?.id]);
+  if (t.error) return <section className="ib-read"><button className="link-btn small ib-back" onClick={close}>{I.left} Back</button><p className="small down">{t.error}</p></section>;
+  if (!t.data) return <section className="ib-read"><Loading what="the email" /></section>;
+  const th = t.data;
+  const msgs = th.messages;
+  const self = status.mailboxes.map(m => m.address);
+  const saveTags = async (tags: string[]) => {
+    try {
+      const r = await api(`/inbox/threads/${id}/tags`, { method: 'PUT', body: { tags, auto: th.auto } });
+      t.setData(d => d && { ...d, tags: r.tags }); onChange({ tags: r.tags });
+    } catch (e: any) { toast(e.message); }
+  };
+  const add = (raw: string) => {
+    const tag = raw.trim().replace(/\s+/g, ' ');
+    if (!tag || th.tags.some(x => x.toLowerCase() === tag.toLowerCase())) { setAdding(''); return; }
+    saveTags([...th.tags, tag]); setAdding('');
+    setSuggest(tag);
+  };
+  // whoever wrote in (not you): the address to learn from
+  const sender = th.from.find(a => !self.includes(a.email)) || th.to.find(a => !self.includes(a.email));
+  const learnFrom = sender ? (FREEMAIL.test(sender.email) ? sender.email : '@' + domainOf(sender.email)) : null;
+  const learn = async () => {
+    if (!suggest || !learnFrom) return;
+    const rules = [...status.rules];
+    const i = rules.findIndex(r => r.tag.toLowerCase() === suggest.toLowerCase());
+    const r = i >= 0 ? { ...rules[i] } : { tag: suggest, addresses: [], domains: [], keywords: [] } as TagRule;
+    if (learnFrom.startsWith('@')) r.domains = [...new Set([...r.domains, learnFrom.slice(1)])]; else r.addresses = [...new Set([...r.addresses, learnFrom])];
+    if (i >= 0) rules[i] = r; else rules.push(r);
+    try { await api('/inbox/prefs', { method: 'PUT', body: { rules } }); toast(`Emails from ${learnFrom} will be tagged ${suggest}`); setSuggest(null); onRulesChanged(); }
+    catch (e: any) { toast(e.message); }
+  };
+  const star = async () => {
+    const on = !th.starred; t.setData(d => d && { ...d, starred: on }); onChange({ starred: on });
+    try { await api(`/inbox/threads/${id}/star`, { body: { starred: on } }); } catch (e: any) { t.setData(d => d && { ...d, starred: !on }); onChange({ starred: !on }); toast(e.message); }
+  };
+  const gmail = `https://mail.google.com/mail/u/0/#all/${th.id}`;
+  return <section className="ib-read" aria-label="Email">
+    <button className="link-btn small ib-back" onClick={close}>{I.left} Back</button>
+    <header className="ib-read-head">
+      <div className="ib-read-title">
+        <h2>{th.subject}</h2>
+        <div className="ib-read-acts">
+          <button className={'ib-star' + (th.starred ? ' on' : '')} onClick={star} aria-label={th.starred ? 'Remove from favourites' : 'Add to favourites'} aria-pressed={th.starred}>{I.star}</button>
+          <a className="btn ghost sm" href={gmail} target="_blank" rel="noreferrer">Reply in Gmail {I.ext}</a>
+        </div>
+      </div>
+      <div className="ib-read-tags">
+        {th.tags.map(x => <span key={x} className="ib-tag ib-tag-edit"><i style={{ background: colour(x) }} />{x}
+          <button onClick={() => saveTags(th.tags.filter(y => y !== x))} aria-label={`Remove tag ${x}`}>{I.x}</button></span>)}
+        <form className="ib-tag-add" onSubmit={e => { e.preventDefault(); add(adding); }}>
+          <input list="ib-tag-list" placeholder="Add a tag" value={adding} onChange={e => setAdding(e.target.value)} aria-label="Add a tag" />
+          <datalist id="ib-tag-list">{status.tags.filter(x => !th.tags.includes(x.tag)).map(x => <option key={x.tag} value={x.tag} />)}</datalist>
+        </form>
+      </div>
+      {suggest && learnFrom && <div className="ib-learn small">Tag every email from <b>{learnFrom}</b> as <b>{suggest}</b>?
+        <button className="btn sm" onClick={learn}>Always</button><button className="link-btn tiny" onClick={() => setSuggest(null)}>Just this one</button></div>}
+      {!!th.records.length && <div className="ib-records tiny">{th.records.map(r => <RecordLink key={r.id} r={r}>{r.name} · {r.tag}</RecordLink>)}</div>}
+    </header>
+    <div className="ib-msgs">{msgs.map((m, i) => {
+      const isOpen = i === msgs.length - 1 || expanded.has(m.id);
+      return <article key={m.id} className={'ib-msg' + (isOpen ? ' open' : '')}>
+        <button className="ib-msg-head" onClick={() => i < msgs.length - 1 && setExpanded(s => { const n = new Set(s); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })} aria-expanded={isOpen}>
+          <span className="ib-avatar">{who(m.from).slice(0, 1).toUpperCase()}</span>
+          <span className="ib-msg-who"><b>{who(m.from)}</b> <span className="muted">{m.from?.email}</span>
+            {isOpen ? <small>to {[...m.to, ...m.cc].map(a => self.includes(a.email) ? 'you' + (status.mailboxes.length > 1 ? ` (${a.email})` : '') : who(a)).join(', ')}</small> : <small>{m.snippet}</small>}</span>
+          <time className="ib-date" dateTime={m.date}>{new Date(m.date).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>
+        </button>
+        {isOpen && <MessageBody m={m} />}
+      </article>;
+    })}</div>
+  </section>;
+}
+
+function MessageBody({ m }: { m: Message }) {
+  const [images, setImages] = useState(false);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const html = m.html || textToHtml(m.text || m.snippet || '');
+  const remote = !!m.html && hasRemoteImages(m.html);
+  const doc = useMemo(() => safeEmailHtml(html, images), [html, images]);
+  const fit = () => { const f = frame.current; const h = f?.contentDocument?.documentElement?.scrollHeight; if (f && h) f.style.height = Math.min(h + 8, 20000) + 'px'; };
+  return <div className="ib-msg-body">
+    {remote && !images && <div className="ib-images tiny muted">Pictures from other sites are hidden.<button className="link-btn tiny" onClick={() => setImages(true)}>Show pictures</button></div>}
+    {/* no scripts can run: the frame allows none and the page's own policy blocks them too */}
+    <iframe ref={frame} title="Email" className="ib-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} onLoad={fit} />
+    {!!m.attachments.length && <div className="ib-files">{m.attachments.map(a =>
+      <a key={a.id} className="ib-file" href={`/api/inbox/messages/${m.id}/attachments/${encodeURIComponent(a.id)}?name=${encodeURIComponent(a.name)}`} download={a.name}>
+        {I.clip}<span>{a.name}</span><small>{size(a.size)}</small></a>)}</div>}
+  </div>;
+}
+
+// a supplier opens on its own page; a creator in its record panel
+function RecordLink({ r, children }: { r: { collection: string; id: string }; children: ReactNode }) {
+  const { open } = useActions();
+  return r.collection === 'manufacturers' ? <Link className="tiny" to={`/products/manufacturers/${r.id}`}>{children}</Link>
+    : <button className="link-btn tiny" onClick={() => open(r.collection, r.id)}>{children}</button>;
+}
+
+function Contacts({ colour, pick }: { colour: (t: string) => string; pick: (email: string) => void }) {
+  const list = useApi<Contact[]>('/inbox/contacts');
+  const [q, setQ] = useState(''); const [tag, setTag] = useState('');
+  const rows = (list.data || []).filter(c => (!q || (c.name + ' ' + c.email).toLowerCase().includes(q.toLowerCase())) && (!tag || c.tags.includes(tag)));
+  const tags = [...new Set((list.data || []).flatMap(c => c.tags))];
+  return <section className="ib-list ib-contacts" aria-label="Contacts">
+    <div className="ib-list-head"><h2>Contacts</h2><span className="spacer" />
+      <input className="ib-filter" type="search" placeholder="Find someone" value={q} onChange={e => setQ(e.target.value)} aria-label="Find someone" />
+      {!!tags.length && <select value={tag} onChange={e => setTag(e.target.value)} aria-label="Filter contacts by tag"><option value="">Every tag</option>{tags.map(t => <option key={t}>{t}</option>)}</select>}
+    </div>
+    {list.loading && !list.data ? <Loading what="contacts" /> : !rows.length ? <div className="ib-empty"><p className="small muted">{q || tag ? 'Nobody matches.' : 'People you email with appear here, along with the suppliers and creators in your records.'}</p></div>
+      : <table className="ib-ctable"><thead><tr><th>Name</th><th>Tags</th><th>Last email</th><th /></tr></thead>
+        <tbody>{rows.map(c => <tr key={c.email} data-contact={c.email}>
+          <td><button className="link-btn ib-cname" onClick={() => pick(c.email)}><b>{c.name}</b><small>{c.email}</small></button></td>
+          <td>{c.tags.map(x => <span key={x} className="ib-tag"><i style={{ background: colour(x) }} />{x}</span>)}</td>
+          <td className="small muted">{c.last ? shortDate(c.last) : '–'}{c.threads > 0 && <small> · {c.threads} thread{c.threads === 1 ? '' : 's'}</small>}</td>
+          <td>{c.record && <RecordLink r={c.record}>Record</RecordLink>}</td>
+        </tr>)}</tbody></table>}
+  </section>;
+}
+
+function InboxSettings({ status, close, saved }: { status: Status; close: () => void; saved: () => void }) {
+  const { toast } = useSession();
+  const [rules, setRules] = useState<(TagRule & { _a: string; _d: string; _k: string })[]>(() => status.rules.map(r => ({ ...r, _a: r.addresses.join(', '), _d: r.domains.join(', '), _k: r.keywords.join(', ') })));
+  const [boxes, setBoxes] = useState<Mailbox[]>(status.mailboxes);
+  const [busy, setBusy] = useState(false);
+  const fromRecords = status.tags.filter(t => t.source === 'records');
+  const upd = (i: number, ch: any) => setRules(rs => rs.map((r, j) => j === i ? { ...r, ...ch } : r));
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api('/inbox/prefs', { method: 'PUT', body: {
+        rules: rules.filter(r => r.tag.trim()).map(r => ({ tag: r.tag, colour: r.colour, addresses: r._a, domains: r._d, keywords: r._k })),
+        mailboxes: boxes,
+      } });
+      toast('Saved'); saved(); close();
+    } catch (e: any) { toast(e.message); } finally { setBusy(false); }
+  };
+  return <Drawer title="Tags & mailboxes" onClose={close} footer={<><button className="btn ghost" onClick={close}>Cancel</button><button className="btn" disabled={busy} onClick={save}>Save</button></>}>
+    <h3 className="ib-set-h">Mailboxes</h3>
+    <p className="small muted">Found in your Gmail’s “Send mail as” addresses. Mail sent to an alias shows in its own mailbox; everything else is in your main one.</p>
+    {boxes.map((b, i) => <div key={b.address} className="ib-set-box">
+      <span className={'ib-box-dot' + (b.primary ? '' : ' alias')} /><span className="small">{b.address}</span>
+      <input aria-label={`Name for ${b.address}`} value={b.label} onChange={e => setBoxes(bs => bs.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} />
+    </div>)}
+    <AddAlias add={a => setBoxes(bs => bs.some(x => x.address === a) ? bs : [...bs, { address: a, label: a.split('@')[0], primary: false }])} />
+
+    <h3 className="ib-set-h">Automatic tags</h3>
+    {!!fromRecords.length && <p className="small muted">From your records: {fromRecords.map(t => t.tag).join(', ')}. Anyone whose email is on a supplier or creator (or who shares a supplier’s company domain) is tagged for you.
+      {status.mailboxes.some(m => !m.primary) && <> Mail to an alias that nothing else explains is tagged {CUSTOMER_TAG}.</>}</p>}
+    {rules.map((r, i) => <div key={i} className="ib-rule">
+      <div className="ib-rule-top"><input className="ib-rule-name" aria-label="Tag name" placeholder="Tag, e.g. Designer" value={r.tag} onChange={e => upd(i, { tag: e.target.value })} />
+        <button className="icon-btn" aria-label={`Remove ${r.tag || 'tag'}`} onClick={() => setRules(rs => rs.filter((_, j) => j !== i))}>{I.trash}</button></div>
+      <label className="field">Email addresses<input value={r._a} placeholder="ana@studio.com" onChange={e => upd(i, { _a: e.target.value })} /></label>
+      <label className="field">Domains<input value={r._d} placeholder="studio.com" onChange={e => upd(i, { _d: e.target.value })} /></label>
+      <label className="field">Words in the subject<input value={r._k} placeholder="artwork, dieline" onChange={e => upd(i, { _k: e.target.value })} /></label>
+    </div>)}
+    <button className="btn ghost sm" onClick={() => setRules(rs => [...rs, { tag: '', addresses: [], domains: [], keywords: [], _a: '', _d: '', _k: '' }])}>{I.plus} New tag</button>
+  </Drawer>;
+}
+
+function AddAlias({ add }: { add: (a: string) => void }) {
+  const [v, setV] = useState('');
+  return <form className="ib-set-add" onSubmit={e => { e.preventDefault(); const a = v.trim().toLowerCase(); if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a)) { add(a); setV(''); } }}>
+    <input placeholder="Add an alias, e.g. orders@…" value={v} onChange={e => setV(e.target.value)} aria-label="Add an alias" /><button className="btn ghost sm">Add</button>
+  </form>;
+}
