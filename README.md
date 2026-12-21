@@ -79,24 +79,25 @@ The **Inbox** sits in the main menu, just under Home. Each person sees only thei
 
 **To turn it on:**
 1. Use the same Google Cloud project as above: APIs & Services > Library > turn on **Gmail API**.
-2. Add the scope `.../auth/gmail.modify` to the OAuth consent screen. It covers reading, starring, marking read and sending; nothing else is needed.
+2. Add the scope `.../auth/gmail.modify` to the OAuth consent screen. It covers reading, starring, marking read, sending and moving to the Bin; nothing else is needed.
    - Gmail scopes are "restricted". With **Internal** (Google Workspace) there's nothing more to do. An External app has to stay in Testing with you added as a test user, because publishing it would mean a Google security review.
 3. Open **Inbox** and press **Connect Gmail**. Your calendar stays connected.
 
 **What it does:**
 - **Mailboxes.** Your main address and your "Send mail as" aliases (such as hello@) are found in Gmail and listed separately. Mail sent to an alias shows in that alias's mailbox; everything else is in your main one. **All** shows both. You can rename them or add an alias by hand under **Tags & mailboxes**.
-- **Views.** Inbox, **Favourites** (your Gmail stars: starring here stars in Gmail, and the other way round), Sent and All mail. Search uses Gmail's own search.
+- **Views.** Inbox, **Favourites** (your Gmail stars: starring here stars in Gmail, and the other way round), Sent, All mail and **Deleted** (Gmail's Bin). Search uses Gmail's own search.
 - **Automatic tags,** worked out each time you look, never guessed:
   - Anyone whose email is on a supplier in Products > Manufacturers (or who shares that supplier's company domain) is tagged **Manufacturer**, **Packaging** or **Supplier** by the supplier's type. Public mail services like gmail.com don't count.
   - Contacts in Influencer & PR are tagged **Influencer** or **PR**.
-  - Mail to an alias that nothing else explains is tagged **Customer**.
-  - Your own tags (for example **Designer**) match email addresses, domains or words in the subject. Make them under **Tags & mailboxes**.
+  - **Customer** is tagged only when an email uses one of its words: order, delivery, delivered, parcel, tracking, shipping, refund, return, exchange, damaged, wrong item, missing item, cancel my, discount code, my purchase, checkout, out of stock, restock, back in stock. Words match whole words in the subject or the opening lines of the first email ("order" doesn't match "border"), and people in your records are never tagged Customer. Change the words under **Tags & mailboxes**, or clear them to stop tagging customers.
+  - Your own tags (for example **Designer**) match email addresses, domains or words. Make them under **Tags & mailboxes**.
   - On any email you can add or remove a tag by hand. When you add one, you're offered "Tag every email from @theirdomain.com as Designer?" to make it a rule.
   - Picking a tag searches all your mail, not just the current page.
 - **Contacts.** Everyone you email with, plus the suppliers and creators in your records, with their tags and when you last emailed. Clicking someone shows your emails with them, and **Record** opens their supplier or creator record.
 - **Reading.** An email opens beside the list (on a phone, on its own screen). Its HTML is shown in a locked-down frame where no scripts can run, pictures from other sites stay hidden until you press **Show pictures** (they can tell a sender you opened the email), attachments download, and the supplier or creator it's from is linked. Opening an email marks it read in Gmail.
+- **Speed.** Lists and emails you've opened are kept while the Inbox is open, so going back is instant (and refreshed behind the scenes). An email loads as you rest the pointer on it, without being marked read, and the other mailboxes load quietly once the first list is in. On the server, Gmail's address list is kept for 10 minutes and the list of people you email with is updated after the page has answered.
 - **Writing:**
-  - **Write** starts a new email. Under an open email, **Reply**, **Reply all** (shown when others were on it) and **Forward** open a reply box in place, and in Contacts **Email** writes to that person.
+  - **Write** starts a new email. At the top of an open email, under its subject, **Reply**, **Reply all** (shown when others were on it) and **Forward** open a reply box above the messages, and in Contacts **Email** writes to that person.
   - **From** is any of your Gmail "Send mail as" addresses. A reply goes from the address the email came to, so customers who wrote to hello@ hear back from hello@.
   - **To**, **Cc** and **Bcc** take people as chips: type part of a name to pick from your contacts, or type an address and press Enter or a comma.
   - The message has the same formatting toolbar as notes (bold, italic, bulleted and numbered lists; Ctrl/Cmd+B and I), and links become clickable.
@@ -105,7 +106,8 @@ The **Inbox** sits in the main menu, just under Home. Each person sees only thei
   - Everything is sent through Gmail, so it sits in your Sent mail, here and in Gmail. Ctrl/Cmd+Enter sends.
   - Unsent writing is kept on the device until you send or discard it, so closing the email by mistake loses nothing.
   - The activity log notes who you emailed and the subject, never what you wrote.
-- **What it never does:** archive, trash or delete. The ↗ button opens the thread in Gmail.
+- **Deleting.** Rest the pointer on an email in the list and a bin appears; or use **Delete** at the top of an open email. It moves to **Deleted** (Gmail's Bin), where **Restore** puts it back. Gmail removes it for good after 30 days; Aṣani HQ never deletes anything for good itself, and never archives. The activity log notes the subject of what was deleted or restored.
+- The ↗ button opens the thread in Gmail.
 
 ### Planner
 Three pages: **Calendar**, **Tasks** and **Projects**. Today now lives inside the calendar.

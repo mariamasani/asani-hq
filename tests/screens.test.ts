@@ -2185,8 +2185,9 @@ describe('Inbox', () => {
     expect(await page.$$eval('.ib-row', r => r.map(x => x.getAttribute('data-thread')))).toEqual(['th1', 'th2', 'th3', 'th4', 'th5']);
     const tags = (id: string) => page.$$eval(`.ib-row[data-thread="${id}"] .ib-tag`, t => t.map(x => x.textContent));
     expect(await tags('th1')).toEqual(['Manufacturer']);
-    expect(await tags('th2')).toEqual(['Customer']);
+    expect(await tags('th2')).toEqual(['Customer']);   // "order" is one of the Customer words
     expect(await tags('th4')).toEqual(['PR']);
+    expect(await tags('th5')).toEqual([]);            // arriving at hello@ alone doesn't make it a customer
     expect(await page.textContent('.ib-row[data-thread="th2"] .ib-to')).toBe('Hello');
     expect(await page.getAttribute('.ib-row[data-thread="th1"]', 'class')).toContain('unread');
     expect(await page.getAttribute('.ib-row[data-thread="th3"] .ib-star', 'aria-pressed')).toBe('true');
@@ -2234,6 +2235,30 @@ describe('Inbox', () => {
     await page.screenshot({ path: `${shots}/inbox.png` });
   });
 
+  it('quick to move around: an email loads as you point at it (without being marked read), and the other mailboxes load ahead', async () => {
+    await env.DB.prepare('SELECT 1').run();
+    state.threads[4].labels.push('UNREAD');
+    await visit('/inbox', '.ib-row');
+    // the Hello and Main lists are fetched quietly once the first list is in
+    await expect.poll(() => g.calls.filter(c => c.path === '/threads' && /deliveredto:hello@asani\.test/.test(c.query.q || '')).length).toBeGreaterThan(0);
+    const before = g.calls.length;
+    await page.hover('.ib-row[data-thread="th5"] .ib-row-main');
+    await expect.poll(() => g.calls.slice(before).some(c => c.path === '/threads/th5' && c.query.format === 'full')).toBe(true);
+    expect(state.threads[4].labels).toContain('UNREAD');
+    await page.waitForTimeout(150);
+    const fetched = g.calls.length;
+    // clicking shows it straight away from what was loaded, then marks it read
+    await page.click('.ib-row[data-thread="th5"] .ib-row-main');
+    await page.waitForSelector('.ib-read-head .ib-tools');
+    await expect.poll(() => state.threads[4].labels.includes('UNREAD')).toBe(false);
+    expect(g.calls.slice(fetched).filter(c => c.path === '/threads/th5' && c.query.format === 'full').length).toBe(0);
+    // going back to a list you've seen shows it at once
+    await page.click('.ib-item:has-text("Hello")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 2);
+    await page.click('.ib-item:has-text("All")');
+    expect(await page.$$eval('.ib-row', r => r.length)).toBe(5);
+  });
+
   it('a tag added by hand can become a rule for everyone at that company', async () => {
     await visit('/inbox?t=th3', '.ib-read-head h2');
     expect(await page.$$eval('.ib-read-tags .ib-tag', t => t.length)).toBe(0);
@@ -2244,7 +2269,7 @@ describe('Inbox', () => {
     await page.click('.ib-learn button:has-text("Always")');
     await page.waitForSelector('.ib-learn', { state: 'detached' });
     const s = await (await json('/inbox/status')).json() as any;
-    expect(s.rules).toEqual([{ tag: 'Designer', addresses: [], domains: ['northstudio.test'], keywords: [] }]);
+    expect(s.rules.find((r: any) => r.tag === 'Designer')).toEqual({ tag: 'Designer', addresses: [], domains: ['northstudio.test'], keywords: [] });
     await page.waitForSelector('.ib-tag-item:has-text("Designer")');
     await page.click('.ib-read-tags .ib-tag:has-text("Designer") button');
     await page.waitForFunction(() => !document.querySelector('.ib-read-tags .ib-tag'));
@@ -2274,7 +2299,7 @@ describe('Inbox', () => {
     await page.fill('.drawer input[aria-label="Name for hello@asani.test"]', 'Customers');
     await page.click('.drawer button:has-text("New tag")');
     await page.fill('.drawer .ib-rule:last-of-type .ib-rule-name', 'Invoices');
-    await page.fill('.drawer .ib-rule:last-of-type label:has-text("Words in the subject") input', 'invoice, receipt');
+    await page.fill('.drawer .ib-rule:last-of-type label:has-text("Words") input', 'invoice, receipt');
     await page.click('.drawer footer button:has-text("Save")');
     await page.waitForSelector('.drawer', { state: 'detached' });
     await page.waitForSelector('.ib-item:has-text("Customers")');
@@ -2285,8 +2310,10 @@ describe('Inbox', () => {
 
   it('reply from the email itself: from the address it came to, in the same thread, formatted', async () => {
     await visit('/inbox?t=th2', '.ib-read-head h2');
-    expect(await page.$$eval('.ib-reply-bar button', b => b.map(x => x.textContent))).toEqual(['Reply', 'Forward']);
-    await page.click('.ib-reply-bar button:has-text("Reply")');
+    // the actions sit at the top of the email, under its subject
+    expect(await page.$$eval('.ib-read-head .ib-tools .ib-tool', b => b.map(x => x.textContent))).toEqual(['Reply', 'Forward', 'Delete']);
+    expect(await page.$$eval('.ib-tools .ib-tool svg', s => s.length)).toBe(3);
+    await page.click('.ib-tools .ib-tool:has-text("Reply")');
     await page.waitForSelector('.ib-compose');
     expect(await page.inputValue('.ib-compose select[aria-label="From"]')).toBe('hello@asani.test');
     expect(await page.$$eval('.ib-compose .ib-chip', c => c.map(x => x.textContent))).toEqual(['Priya Shah']);
@@ -2295,8 +2322,10 @@ describe('Inbox', () => {
     await page.$eval('.ib-compose textarea', (t: any) => t.setSelectionRange(t.value.indexOf('new parcel'), t.value.indexOf('new parcel') + 10));
     await page.click('.ib-compose .rich-tool[aria-label="Bold"]');
     await page.screenshot({ path: `${shots}/inbox-reply.png` });
+    // the reply opens above the messages, not below them
+    expect(await page.evaluate(() => !!(document.querySelector('.ib-compose')!.compareDocumentPosition(document.querySelector('.ib-msgs')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
     await page.click('.ib-compose .ib-cbar button:has-text("Send")');
-    await page.waitForSelector('.ib-reply-bar');
+    await page.waitForSelector('.ib-compose', { state: 'detached' });
     const m = state.sent!.at(-1)!;
     expect(m.threadId).toBe('th2');
     expect(m.headers['In-Reply-To']).toBe('<ms2@mail.test>');
@@ -2308,14 +2337,15 @@ describe('Inbox', () => {
 
   it('a reply you start is kept if you close the email, until it’s sent or discarded', async () => {
     await visit('/inbox?t=th4', '.ib-read-head h2');
-    await page.click('.ib-reply-bar button:has-text("Reply")');
+    await page.click('.ib-tools .ib-tool:has-text("Reply")');
     await page.fill('.ib-compose textarea', 'Yes please, we’d love that.');
     await visit('/inbox?t=th1', '.ib-read-head h2');
     await visit('/inbox?t=th4', '.ib-compose');
     expect(await page.inputValue('.ib-compose textarea')).toBe('Yes please, we’d love that.');
     await page.click('.ib-compose button:has-text("Discard")');
-    await page.waitForSelector('.ib-reply-bar');
-    await visit('/inbox?t=th4', '.ib-reply-bar');
+    await page.waitForSelector('.ib-compose', { state: 'detached' });
+    await visit('/inbox?t=th4', '.ib-tools');
+    expect(await page.$('.ib-compose')).toBeNull();
   });
 
   it('write a new email: pick people from your contacts, attach a file, send from your main address', async () => {
@@ -2355,6 +2385,41 @@ describe('Inbox', () => {
     await page.waitForSelector('.drawer', { state: 'detached' });
   });
 
+  it('delete from the list with the bin that shows on hover, then restore it from Deleted', async () => {
+    await visit('/inbox', '.ib-row[data-thread="th5"]');
+    const bin = '.ib-row[data-thread="th5"] .ib-trash';
+    expect(await page.$eval(bin, e => getComputedStyle(e).opacity)).toBe('0');
+    await page.hover('.ib-row[data-thread="th5"]');
+    await page.waitForFunction(s => getComputedStyle(document.querySelector(s)!).opacity === '1', bin);
+    await page.screenshot({ path: `${shots}/inbox-hover-delete.png` });
+    expect(await page.getAttribute(bin, 'aria-label')).toBe('Delete');
+    await page.click(bin);
+    await page.waitForSelector('.ib-row[data-thread="th5"]', { state: 'detached' });
+    await expect.poll(() => state.threads[4].labels.includes('TRASH')).toBe(true);
+    // the Deleted folder
+    await page.click('.ib-item:has-text("Deleted")');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 1 && !!document.querySelector('.ib-row[data-thread="th5"]'));
+    expect(await page.textContent('.ib-list-head h2')).toBe('Deleted');
+    expect(await page.textContent('.ib-bin-note')).toContain('30 days');
+    // open it: Restore instead of Delete, and no replying from the bin
+    await page.click('.ib-row[data-thread="th5"] .ib-row-main');
+    await page.waitForSelector('.ib-tools .ib-tool:has-text("Restore")');
+    expect(await page.$$eval('.ib-tools .ib-tool', b => b.map(x => x.textContent))).toEqual(['Restore']);
+    await page.screenshot({ path: `${shots}/inbox-deleted.png` });
+    await page.click('.ib-tools .ib-tool:has-text("Restore")');
+    await page.waitForSelector('.ib-row[data-thread="th5"]', { state: 'detached' });
+    await expect.poll(() => state.threads[4].labels.includes('TRASH')).toBe(false);
+    await page.click('.ib-item:has-text("Inbox")');
+    await page.waitForSelector('.ib-row[data-thread="th5"]');
+    // delete from the open email too, then put it back
+    await page.click('.ib-row[data-thread="th5"] .ib-row-main');
+    await page.click('.ib-tools .ib-tool:has-text("Delete")');
+    await page.waitForSelector('.ib-row[data-thread="th5"]', { state: 'detached' });
+    expect(await page.$('.ib-read-head')).toBeNull();
+    await expect.poll(() => state.threads[4].labels.includes('TRASH')).toBe(true);
+    await json('/inbox/threads/th5/restore', 'POST', {});
+  });
+
   it('on a phone: the list, then the email on its own screen', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
     await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
@@ -2378,6 +2443,6 @@ describe('Inbox', () => {
     await env.DB.prepare("UPDATE oauth_tokens SET scope = 'openid email https://www.googleapis.com/auth/calendar.events' WHERE user_id = ?").bind(adminId).run();
     await visit('/inbox', '.ib-connect');
     expect(await page.getAttribute('.ib-connect a', 'href')).toBe('/api/auth/google?consent=1&gmail=1');
-    expect(await page.textContent('.ib-connect')).toContain('never deletes anything');
+    expect(await page.textContent('.ib-connect')).toContain('restore it for 30 days');
   });
 });

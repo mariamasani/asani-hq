@@ -16,9 +16,13 @@ export const RECORD_TAGS: Record<string, string> = {
   manufacturer: 'Manufacturer', 'packaging supplier': 'Packaging', 'raw material supplier': 'Supplier', other: 'Supplier',
 };
 export const CUSTOMER_TAG = 'Customer';
-export const VIEWS = ['inbox', 'starred', 'sent', 'all'] as const;
+// an email is from a customer only when it uses words like these (in the subject or the opening lines), and it isn't
+// from a supplier or creator you already know. Edit the list under Tags & mailboxes; clear it to stop tagging customers.
+export const CUSTOMER_WORDS = ['order', 'delivery', 'delivered', 'parcel', 'tracking', 'shipping', 'refund', 'return', 'exchange', 'damaged',
+  'wrong item', 'missing item', 'cancel my', 'discount code', 'my purchase', 'checkout', 'out of stock', 'restock', 'back in stock'];
+export const VIEWS = ['inbox', 'starred', 'sent', 'all', 'trash'] as const;
 export type View = typeof VIEWS[number];
-export const VIEW_LABEL: Record<View, string> = { inbox: 'Inbox', starred: 'Favourites', sent: 'Sent', all: 'All mail' };
+export const VIEW_LABEL: Record<View, string> = { inbox: 'Inbox', starred: 'Favourites', sent: 'Sent', all: 'All mail', trash: 'Deleted' };
 
 // public mail services: sharing one of these isn't a reason to tag someone as a supplier's colleague
 const FREEMAIL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk',
@@ -63,6 +67,11 @@ export function cleanRules(raw: any): TagRule[] {
   }
   return out.slice(0, 50);
 }
+// your rules, with the Customer rule's starting words if you haven't set it yet
+export function withCustomerRule(rules: TagRule[]): TagRule[] {
+  if (rules.some(r => r.tag.toLowerCase() === CUSTOMER_TAG.toLowerCase())) return rules;
+  return [...rules, { tag: CUSTOMER_TAG, addresses: [], domains: [], keywords: [...CUSTOMER_WORDS] }];
+}
 export function cleanMailboxes(raw: any): Mailbox[] {
   const out: Mailbox[] = [];
   for (const m of Array.isArray(raw) ? raw : []) {
@@ -91,7 +100,7 @@ export function mailboxQuery(address: string | null | undefined, mailboxes: Mail
 }
 
 // ── automatic tags ───────────────────────────────────────────────────────
-export type TagInput = { from: Addr[]; to: Addr[]; subject: string; mailbox: string | null; self: string[] };
+export type TagInput = { from: Addr[]; to: Addr[]; subject: string; mailbox: string | null; self: string[]; snippet?: string };
 
 export function autoTags(t: TagInput, known: KnownContact[], rules: TagRule[], mailboxes: Mailbox[]): string[] {
   const tags = new Set<string>();
@@ -106,14 +115,17 @@ export function autoTags(t: TagInput, known: KnownContact[], rules: TagRule[], m
     const k = byEmail.get(e) || byDomain.get(domainOf(e));
     if (k) tags.add(k.tag);
   }
-  const subject = t.subject.toLowerCase();
+  const fromRecords = tags.size > 0;
+  // words match whole words in the subject or the opening lines, so "order" doesn't match "border"
+  const text = (t.subject + ' ' + (t.snippet || '')).toLowerCase();
+  const hasWord = (k: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(text);
   for (const r of rules) {
+    const customer = r.tag.toLowerCase() === CUSTOMER_TAG.toLowerCase();
+    // someone in your records isn't a customer, whatever they write about
+    if (customer && fromRecords && !r.addresses.length && !r.domains.length) continue;
     if (people.some(e => r.addresses.includes(e) || r.domains.some(d => domainOf(e) === d || domainOf(e).endsWith('.' + d)))
-      || r.keywords.some(k => subject.includes(k.toLowerCase()))) tags.add(r.tag);
+      || r.keywords.some(hasWord)) tags.add(r.tag);
   }
-  // mail to a non-primary address that nothing else explains is from a customer
-  const box = mailboxes.find(m => m.address === t.mailbox);
-  if (box && !box.primary && !tags.size) tags.add(CUSTOMER_TAG);
   return [...tags];
 }
 
@@ -141,24 +153,20 @@ export function tagQuery(tag: string, known: KnownContact[], rules: TagRule[], m
   const doms = [...new Set([...domains, ...(r?.domains || [])])];
   for (const e of who) parts.push(`from:${e}`, `to:${e}`);
   for (const d of doms) parts.push(`from:${d}`, `to:${d}`);
-  for (const k of r?.keywords || []) parts.push(`subject:"${k.replace(/"/g, '')}"`);
-  if (tag.toLowerCase() === CUSTOMER_TAG.toLowerCase()) {
-    const aliases = mailboxes.filter(m => !m.primary);
-    if (aliases.length) parts.push(...aliases.map(a => `to:${a.address}`));
-  }
+  // words are looked for anywhere in the email; the list then keeps only what the tagging agrees with
+  for (const k of r?.keywords || []) parts.push(`"${k.replace(/"/g, '')}"`);
   return parts.length ? `{${parts.join(' ')}}` : null;
 }
 
 // every tag there is: from the records, your rules, the customer tag, and any you've typed on a thread
-export function allTags(known: KnownContact[], rules: TagRule[], used: string[] = [], hasAlias = false) {
-  const out: { tag: string; colour: string; source: 'records' | 'rule' | 'manual' | 'mailbox' }[] = [];
+export function allTags(known: KnownContact[], rules: TagRule[], used: string[] = []) {
+  const out: { tag: string; colour: string; source: 'records' | 'rule' | 'manual' }[] = [];
   const add = (tag: string, source: typeof out[number]['source'], colour?: string) => {
     if (out.some(t => t.tag.toLowerCase() === tag.toLowerCase())) return;
     out.push({ tag, source, colour: colour || TAG_COLOURS[hashOf(tag) % TAG_COLOURS.length] });
   };
   for (const k of known) add(k.tag, 'records');
   for (const r of rules) add(r.tag, 'rule', r.colour);
-  if (hasAlias) add(CUSTOMER_TAG, 'mailbox');
   for (const u of used) add(u, 'manual');
   return out;
 }

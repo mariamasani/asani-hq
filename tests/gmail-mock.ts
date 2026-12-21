@@ -25,7 +25,7 @@ function matches(t: MockThread, tok: string): boolean {
   if (tok.startsWith('{') && tok.endsWith('}')) return tokens(tok.slice(1, -1)).some(x => matches(t, x));
   const [op, ...rest] = tok.split(':'); const val = rest.join(':').replace(/^"|"$/g, '').toLowerCase();
   const any = (f: (m: MockMsg) => string | undefined) => t.messages.some(m => (f(m) || '').toLowerCase().includes(val));
-  if (!rest.length) { const w = tok.toLowerCase(); return t.messages.some(m => (m.subject + ' ' + (m.text || m.html || '')).toLowerCase().includes(w)); }
+  if (!rest.length) { const w = tok.toLowerCase().replace(/^"|"$/g, ''); return t.messages.some(m => (m.subject + ' ' + (m.text || m.html || '')).toLowerCase().includes(w)); }
   switch (op) {
     case 'in': return val === 'inbox' ? t.labels.includes('INBOX') : val === 'sent' ? t.labels.includes('SENT') : t.labels.includes(val.toUpperCase());
     case 'is': return val === 'starred' ? t.labels.includes('STARRED') : val === 'unread' ? t.labels.includes('UNREAD') : false;
@@ -62,16 +62,19 @@ export function mockGmail(state: GmailState) {
     if (path === '/settings/sendAs') return json({ sendAs: state.sendAs });
     if (path === '/threads') {
       const q = u.searchParams.get('q') || '';
-      const found = state.threads.filter(t => tokens(q).every(tok => matches(t, tok)))
+      // as in Gmail, the Bin is left out of every search that doesn't ask for it
+      const found = state.threads.filter(t => (/\bin:trash\b/.test(q) || !t.labels.includes('TRASH')) && tokens(q).every(tok => matches(t, tok)))
         .sort((a, b) => Date.parse(b.messages.at(-1)!.date) - Date.parse(a.messages.at(-1)!.date));
       const size = +(u.searchParams.get('maxResults') || 100), from = +(u.searchParams.get('pageToken') || 0);
       const page = found.slice(from, from + size);
       return json({ threads: page.map(t => ({ id: t.id })), ...(from + size < found.length ? { nextPageToken: String(from + size) } : {}), resultSizeEstimate: found.length });
     }
-    let m = path.match(/^\/threads\/([^/]+)(\/modify)?$/);
+    let m = path.match(/^\/threads\/([^/]+)(\/modify|\/trash|\/untrash)?$/);
     if (m) {
       const t = state.threads.find(x => x.id === decodeURIComponent(m![1]));
       if (!t) return json({ error: { code: 404, message: 'Requested entity was not found.' } }, 404);
+      if (m[2] === '/trash' && method === 'POST') { if (!t.labels.includes('TRASH')) t.labels.push('TRASH'); return json({ id: t.id }); }
+      if (m[2] === '/untrash' && method === 'POST') { t.labels = t.labels.filter(l => l !== 'TRASH'); return json({ id: t.id }); }
       if (m[2]) {
         for (const l of body?.addLabelIds || []) if (!t.labels.includes(l)) t.labels.push(l);
         t.labels = t.labels.filter(l => !(body?.removeLabelIds || []).includes(l));

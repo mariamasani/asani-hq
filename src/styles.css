@@ -2711,8 +2711,22 @@ table.t th { color: var(--ink-3); }
 .ib-cname:hover b { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
 
 /* ═══ Inbox: writing ═══ */
-.ib-replies { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line-2); }
-.ib-reply-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+.ib-replies { margin: 0 0 14px; padding-bottom: 14px; border-bottom: 1px solid var(--line-2); }
+/* reply, reply all, forward and delete: at the top of the email */
+.ib-tools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 10px; }
+.ib-tool { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); border-radius: 999px; padding: 5px 12px 5px 10px; font: inherit; font-size: 12.5px; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.ib-tool svg { width: 15px; height: 15px; }
+.ib-tool:hover, .ib-tool.on { background: color-mix(in srgb, var(--blush-50) 70%, #fff); border-color: color-mix(in srgb, var(--accent-pink) 35%, var(--line-2)); color: var(--ink); }
+.ib-tool-del:hover { color: var(--down, #B4534B); border-color: color-mix(in srgb, var(--down, #B4534B) 35%, var(--line-2)); background: #fff; }
+/* the bin on each row shows as the pointer rests on it (always there on touch screens) */
+.ib-trash { flex: none; align-self: center; border: 0; background: none; cursor: pointer; color: var(--ink-3); padding: 7px; border-radius: 8px; display: inline-flex; opacity: 0; transition: opacity .12s, background .12s, color .12s; }
+.ib-trash svg { width: 15px; height: 15px; }
+.ib-row:hover .ib-trash, .ib-trash:focus-visible { opacity: 1; }
+.ib-trash:hover { background: #fff; color: var(--down, #B4534B); }
+.ib-trash.ib-restore:hover { color: var(--ink); }
+@media (hover: none) { .ib-trash { opacity: .7; } }
+.ib-bin-note { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line-2); background: color-mix(in srgb, var(--sunken) 50%, transparent); }
+.ib-rule-fixed { display: block; padding: 6px 0; }
 .ib-compose { border: 1px solid var(--line); border-radius: 14px; background: #fff; box-shadow: var(--shadow); padding: 4px 14px 12px; }
 .ib-compose-new { border: 0; box-shadow: none; padding: 0; }
 .ib-compose-title { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-3); padding: 10px 0 4px; }

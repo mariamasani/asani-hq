@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   buildMime, encodeWord, forwardSubject, replyRecipients, replySubject, richToHtml, richToText,
-  applyOverrides, autoTags, bodyOf, cleanRules, mailboxOf, mailboxQuery, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
+  applyOverrides, autoTags, bodyOf, cleanRules, withCustomerRule, CUSTOMER_WORDS, mailboxOf, mailboxQuery, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
   type KnownContact, type Mailbox,
 } from '../shared/inbox';
 import type { Env } from '../functions/_lib/core';
@@ -36,9 +36,26 @@ describe('inbox rules', () => {
     expect(t('boxes@gmail.com')).toEqual(['Packaging']);
     expect(t('someone@gmail.com')).toEqual([]);                         // sharing gmail.com means nothing
     expect(t('jo@press.test')).toEqual(['PR']);
-    // mail to the alias that nothing else explains is from a customer
-    expect(t('shopper@gmail.com', 'hello@asani.test')).toEqual(['Customer']);
+    // mail to the alias isn't a customer just for arriving there
+    expect(t('shopper@gmail.com', 'hello@asani.test')).toEqual([]);
     expect(t('ana@lumilabs.test', 'hello@asani.test')).toEqual(['Manufacturer']);
+  });
+
+  it('Customer is tagged only when the email uses one of its words, as whole words, and never for people in the records', () => {
+    const rules = withCustomerRule([]);
+    expect(rules).toEqual([{ tag: 'Customer', addresses: [], domains: [], keywords: CUSTOMER_WORDS }]);
+    expect(withCustomerRule(cleanRules([{ tag: 'customer', keywords: '' }]))).toEqual([{ tag: 'customer', colour: undefined, addresses: [], domains: [], keywords: [] }]);
+    const t = (from: string, subject: string, snippet = '', rs = rules) => autoTags({ from: [{ name: null, email: from }], to: [{ name: null, email: 'hello@asani.test' }], subject, snippet, mailbox: 'hello@asani.test', self: ['me@asani.test', 'hello@asani.test'] }, known, rs, boxes);
+    expect(t('shopper@gmail.com', 'Where is my order?')).toEqual(['Customer']);
+    expect(t('shopper@gmail.com', 'Quick question', 'Hi, my parcel arrived DAMAGED and I’d like a refund')).toEqual(['Customer']);
+    expect(t('shopper@gmail.com', 'Can I cancel my subscription?')).toEqual(['Customer']);   // a phrase
+    expect(t('shopper@gmail.com', 'Wholesale enquiry', 'We run a boutique in Leeds')).toEqual([]);
+    expect(t('shopper@gmail.com', 'Love the border on your box')).toEqual([]);             // "border" isn't "order"
+    expect(t('shopper@gmail.com', 'Hello')).toEqual([]);
+    // a supplier writing about an order is still a supplier
+    expect(t('ana@lumilabs.test', 'Your order is ready to ship')).toEqual(['Manufacturer']);
+    // with its words cleared, nobody is tagged Customer
+    expect(t('shopper@gmail.com', 'Where is my order?', '', cleanRules([{ tag: 'Customer', keywords: [] }]))).toEqual([]);
   });
 
   it('your own rules tag by address, domain (and its subdomains) or words in the subject', () => {
@@ -62,10 +79,11 @@ describe('inbox rules', () => {
     const rules = cleanRules([{ tag: 'Designer', domains: ['studio.test'], keywords: ['artwork'] }]);
     expect(tagQuery('Manufacturer', known, rules, boxes)).toBe('{from:lumilabs.test to:lumilabs.test}');
     expect(tagQuery('Packaging', known, rules, boxes)).toBe('{from:boxes@gmail.com to:boxes@gmail.com}');
-    expect(tagQuery('Designer', known, rules, boxes)).toBe('{from:studio.test to:studio.test subject:"artwork"}');
-    expect(tagQuery('Customer', known, rules, boxes)).toBe('{to:hello@asani.test}');
+    expect(tagQuery('Designer', known, rules, boxes)).toBe('{from:studio.test to:studio.test "artwork"}');
+    expect(tagQuery('Customer', known, withCustomerRule([]), boxes)).toBe('{' + CUSTOMER_WORDS.map(w => `"${w}"`).join(' ') + '}');
+    expect(tagQuery('Customer', known, rules, boxes)).toBeNull();
     expect(tagQuery('Nothing', known, rules, boxes)).toBeNull();
-    expect(allTags(known, rules, ['Urgent'], true).map(t => [t.tag, t.source])).toEqual([['Manufacturer', 'records'], ['Packaging', 'records'], ['PR', 'records'], ['Designer', 'rule'], ['Customer', 'mailbox'], ['Urgent', 'manual']]);
+    expect(allTags(known, withCustomerRule(rules), ['Urgent']).map(t => [t.tag, t.source])).toEqual([['Manufacturer', 'records'], ['Packaging', 'records'], ['PR', 'records'], ['Designer', 'rule'], ['Customer', 'rule'], ['Urgent', 'manual']]);
   });
 
   it('reads the HTML or plain text of a message and lists its attachments', () => {
@@ -200,7 +218,8 @@ describe('the Inbox API with Gmail connected', () => {
     expect(await ids('Customer')).toEqual(['t2']);
     expect(await ids('Designer')).toEqual([]);
     const saved = (await json('/inbox/prefs', 'PUT', { rules: [{ tag: 'Designer', domains: 'studio.test' }] })).body;
-    expect(saved.rules).toEqual([{ tag: 'Designer', addresses: [], domains: ['studio.test'], keywords: [] }]);
+    // the Customer words are kept alongside your own tags
+    expect(saved.rules).toEqual([{ tag: 'Designer', addresses: [], domains: ['studio.test'], keywords: [] }, { tag: 'Customer', addresses: [], domains: [], keywords: CUSTOMER_WORDS }]);
     expect(await ids('Designer')).toEqual(['t3']);
     expect((await json('/inbox/status')).body.tags.map((t: any) => t.tag)).toContain('Designer');
   });
@@ -218,8 +237,12 @@ describe('the Inbox API with Gmail connected', () => {
     expect((await json('/inbox/status')).body.tags.map((t: any) => t.tag)).toContain('Urgent');
   });
 
-  it('opens a thread with its messages, linked records and attachments, and marks it read in Gmail', async () => {
+  it('opens a thread with its messages, linked records and attachments; reading it marks it read in Gmail', async () => {
     const t = (await json('/inbox/threads/t1')).body;
+    // loading an email (as the pointer rests on it) doesn't read it; opening it does
+    expect(t.unread).toBe(true);
+    expect(state.threads[0].labels).toContain('UNREAD');
+    expect((await json('/inbox/threads/t1/read', 'POST', {})).body).toEqual({ ok: true });
     expect(t.messages).toHaveLength(1);
     expect(t.messages[0]).toMatchObject({ from: { name: 'Ana Lima', email: 'ana@lumilabs.test' }, text: 'Tracking inside.', attachments: [{ id: 'att1', name: 'COA.pdf' }] });
     expect(t.records).toEqual([expect.objectContaining({ name: 'Lumi Labs', tag: 'Manufacturer', collection: 'manufacturers' })]);
@@ -251,6 +274,23 @@ describe('the Inbox API with Gmail connected', () => {
     expect(by('shopper@gmail.com')).toMatchObject({ tags: ['Customer'], mailbox: 'hello@asani.test' });
     expect(by('jo@press.test')).toMatchObject({ tags: ['PR'], record: { collection: 'creators' } });
     expect(list.some((c: any) => c.email === 'me@asani.test' || c.email === 'hello@asani.test')).toBe(false);
+  });
+
+  it('deleting moves an email to Deleted (Gmail’s Bin), out of every other list, and restoring brings it back', async () => {
+    const ids = async (q: string) => (await json('/inbox/threads?' + q)).body.threads.map((t: any) => t.id);
+    expect((await json('/inbox/threads/t3/trash', 'POST', { subject: 'Artwork round 2' })).body).toEqual({ ok: true, deleted: true });
+    expect(g.calls.at(-1)).toMatchObject({ method: 'POST', path: '/threads/t3/trash' });
+    expect(await ids('view=inbox')).not.toContain('t3');
+    expect(await ids('view=starred')).not.toContain('t3');
+    expect(await ids('view=all')).not.toContain('t3');
+    const bin = (await json('/inbox/threads?view=trash')).body.threads;
+    expect(bin.map((t: any) => [t.id, t.trashed])).toEqual([['t3', true]]);
+    expect((await json('/inbox/threads/t3')).body.trashed).toBe(true);
+    const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_type = 'email' ORDER BY rowid DESC LIMIT 1").first<any>();
+    expect(log.summary).toBe('Moved an email to Deleted: “Artwork round 2”');
+    expect((await json('/inbox/threads/t3/restore', 'POST', { subject: 'Artwork round 2' })).body).toEqual({ ok: true, deleted: false });
+    expect(await ids('view=inbox')).toContain('t3');
+    expect(await ids('view=trash')).toEqual([]);
   });
 
   it('you can rename a mailbox or add an alias by hand', async () => {
@@ -348,10 +388,10 @@ describe('the Inbox API with Gmail connected', () => {
       expect(s.senders.map((x: any) => [x.address, x.signature])).toEqual([['me@asani.test', false], ['hello@asani.test', true]]);
     });
 
-    it('never deletes, trashes or archives: it only stars, marks read and sends', async () => {
+    it('never deletes for good or archives: it only stars, marks read, sends and moves to the Bin', async () => {
       const writes = g.calls.filter(c => c.method !== 'GET');
-      expect(writes.every(c => /\/threads\/[^/]+\/modify$/.test(c.path) || c.path === '/messages/send')).toBe(true);
-      expect(g.calls.some(c => /trash|delete|batchModify/.test(c.path) || c.method === 'DELETE')).toBe(false);
+      expect(writes.every(c => /\/threads\/[^/]+\/(modify|trash|untrash)$/.test(c.path) || c.path === '/messages/send')).toBe(true);
+      expect(g.calls.some(c => /delete|batchModify/.test(c.path) || c.method === 'DELETE')).toBe(false);
     });
   });
 });

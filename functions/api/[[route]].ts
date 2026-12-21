@@ -1362,25 +1362,38 @@ const inboxError = (c: any, e: any) => e instanceof gmail_.GmailError ? c.json({
 app.use('/inbox/*', async (c, next) => { if (!may(c, 'inbox')) return forbid(c); await next(); });
 app.get('/inbox/status', async c => {
   const u = c.get('user');
-  const st = await gmail_.gmailState(c.env, u.id);
-  const p = await gmail_.prefs(c.env, u.id);
-  const known = await gmail_.knownContacts(c.env);
+  const [st, p, known, used] = await Promise.all([gmail_.gmailState(c.env, u.id), gmail_.prefs(c.env, u.id), gmail_.knownContacts(c.env), gmail_.usedTags(c.env, u.id)]);
   let boxes: any[] = [];
   let senders: any[] = [];
   if (st.connected) try { [boxes, senders] = await Promise.all([gmail_.mailboxes(c.env, u.id), gmail_.sendAddresses(c.env, u.id)]); } catch { /* shown as not loaded */ }
-  const used = await gmail_.usedTags(c.env, u.id);
-  return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes, canSend: may(c, 'inbox', 'create'),
+  return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes, canSend: may(c, 'inbox', 'create'), canDelete: may(c, 'inbox', 'delete'),
     senders: senders.map(x => ({ address: x.address, name: x.name, primary: x.primary, signature: !!x.signature })),
-    tags: allTags(known, p.rules, used, boxes.some(b => !b.primary)), known: known.length });
+    tags: allTags(known, p.rules, used), known: known.length });
 });
 app.get('/inbox/threads', async c => {
   const q = (k: string) => c.req.query(k) || null;
   const view = (VIEWS as readonly string[]).includes(q('view') || '') ? q('view') as View : 'inbox';
-  try { return c.json(await gmail_.listThreads(c.env, c.get('user').id, { view, mailbox: q('mailbox'), tag: q('tag'), q: q('q'), contact: q('contact'), page: q('page') })); }
+  const defer = (p: Promise<unknown>) => { const done = p.catch(() => null); try { c.executionCtx.waitUntil(done); } catch { /* no worker context: it finishes on its own */ } };
+  try { return c.json(await gmail_.listThreads(c.env, c.get('user').id, { view, mailbox: q('mailbox'), tag: q('tag'), q: q('q'), contact: q('contact'), page: q('page') }, defer)); }
   catch (e) { return inboxError(c, e); }
 });
 app.get('/inbox/threads/:id', async c => {
   try { return c.json(await gmail_.getThread(c.env, c.get('user').id, c.req.param('id'))); } catch (e) { return inboxError(c, e); }
+});
+app.post('/inbox/threads/:id/read', async c => {
+  try { return c.json(await gmail_.markRead(c.env, c.get('user').id, c.req.param('id'))); } catch (e) { return inboxError(c, e); }
+});
+// delete = Gmail's Bin (Gmail empties it after 30 days); restore brings it back
+for (const restore of [false, true]) app.post(`/inbox/threads/:id/${restore ? 'restore' : 'trash'}`, async c => {
+  if (!may(c, 'inbox', 'delete')) return forbid(c, 'Your role can’t delete emails.');
+  const u = c.get('user');
+  const id = c.req.param('id');
+  const { subject } = await c.req.json<any>().catch(() => ({}));
+  try {
+    const r = await gmail_.trash(c.env, u.id, id, restore);
+    await audit(c.env, u.id, restore ? 'update' : 'delete', 'email', id, `${restore ? 'Restored an email from Deleted' : 'Moved an email to Deleted'}${subject ? `: “${String(subject).slice(0, 80)}”` : ''}`, null, ip(c));
+    return c.json(r);
+  } catch (e) { return inboxError(c, e); }
 });
 app.post('/inbox/threads/:id/star', async c => {
   const { starred } = await c.req.json<any>().catch(() => ({}));

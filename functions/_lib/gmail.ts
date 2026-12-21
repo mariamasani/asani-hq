@@ -1,20 +1,24 @@
-import type { Env } from './core';
+import { cached, type Env } from './core';
 import { googleAccess, googleConfigured } from './gcal';
 import {
-  RECORD_TAGS, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, parseAddrs, tagQuery,
+  RECORD_TAGS, withCustomerRule, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, parseAddrs, tagQuery,
   type Addr, type KnownContact, type Mailbox, type TagRule, type View,
 } from '../../shared/inbox';
 
 // Gmail, read live: Google keeps the only copy of every email. Aṣani HQ asks for one page of threads at a
 // time and opens a thread when you click it. It can star and unstar (your favourites, the same stars as in
-// Gmail), marks a thread read when you open it, and sends what you write (new emails, replies in the same
-// thread and forwards) through Gmail, so they sit in your Sent mail. It never deletes, trashes or archives anything.
+// Gmail), marks a thread read when you open it, sends what you write (new emails, replies in the same thread
+// and forwards) through Gmail, so they sit in your Sent mail, and moves a thread to Gmail's Bin when you delete
+// it (shown as Deleted; restorable until Gmail empties it after 30 days). It never deletes anything for good or archives.
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 export class GmailError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s; } }
 
+// the tables are made once per database (not on every request: that was a round trip each time)
+const ready = new WeakSet<object>();
 export async function ensureTables(env: Env) {
+  if (ready.has(env.DB)) return;
   await env.DB.batch([
     // your own changes to a thread's automatic tags
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS inbox_threads (user_id TEXT NOT NULL, thread_id TEXT NOT NULL, added TEXT NOT NULL DEFAULT '[]', removed TEXT NOT NULL DEFAULT '[]',
@@ -25,6 +29,9 @@ export async function ensureTables(env: Env) {
     // your tag rules and mailboxes
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS inbox_prefs (user_id TEXT PRIMARY KEY, rules TEXT NOT NULL DEFAULT '[]', mailboxes TEXT, updated_at TEXT NOT NULL)`),
   ]);
+  // the tags a person's emails carried, for the Contacts list (added after the table first shipped)
+  await env.DB.prepare("ALTER TABLE inbox_contacts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'").run().catch(() => null);
+  ready.add(env.DB);
 }
 
 export async function gmailState(env: Env, userId: string) {
@@ -54,11 +61,11 @@ async function gget(t: string, path: string, init: RequestInit = {}) {
 export async function prefs(env: Env, userId: string) {
   await ensureTables(env);
   const p = await env.DB.prepare('SELECT * FROM inbox_prefs WHERE user_id = ?').bind(userId).first<any>();
-  return { rules: cleanRules(JSON.parse(p?.rules || '[]')), mailboxes: p?.mailboxes ? cleanMailboxes(JSON.parse(p.mailboxes)) : null };
+  return { rules: withCustomerRule(cleanRules(JSON.parse(p?.rules || '[]'))), mailboxes: p?.mailboxes ? cleanMailboxes(JSON.parse(p.mailboxes)) : null };
 }
 export async function savePrefs(env: Env, userId: string, next: { rules?: TagRule[]; mailboxes?: Mailbox[] }) {
   const cur = await prefs(env, userId);
-  const rules = next.rules ? cleanRules(next.rules) : cur.rules;
+  const rules = withCustomerRule(next.rules ? cleanRules(next.rules) : cur.rules);
   const mailboxes = next.mailboxes ? cleanMailboxes(next.mailboxes) : cur.mailboxes;
   await env.DB.prepare(`INSERT INTO inbox_prefs (user_id, rules, mailboxes, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET rules = excluded.rules, mailboxes = excluded.mailboxes, updated_at = excluded.updated_at`)
@@ -70,13 +77,18 @@ export async function savePrefs(env: Env, userId: string, next: { rules?: TagRul
 export async function mailboxes(env: Env, userId: string, t?: string): Promise<Mailbox[]> {
   const saved = (await prefs(env, userId)).mailboxes;
   if (saved?.length) return saved;
-  const j = await gget(t || await token(env, userId), '/settings/sendAs');
+  const j = await sendAsList(env, userId, t);
   const boxes = cleanMailboxes((j.sendAs || []).map((s: any) => ({
     address: s.sendAsEmail, primary: !!s.isPrimary,
     label: s.isPrimary ? 'Main' : (s.sendAsEmail.split('@')[0].replace(/^./, (c: string) => c.toUpperCase())),
   })));
   if (!boxes.some(b => b.primary) && boxes[0]) boxes[0].primary = true;
   return boxes;
+}
+
+// Gmail's "Send mail as" list changes rarely: kept for 10 minutes (refreshed when the Inbox opens and before sending)
+export async function sendAsList(env: Env, userId: string, t?: string, fresh = false): Promise<{ sendAs: any[] }> {
+  return cached(env, 'gmail:sendas:' + userId, 600, async () => ({ sendAs: (await gget(t || await token(env, userId), '/settings/sendAs')).sendAs || [] }), fresh);
 }
 
 // ── who the records already know ─────────────────────────────────────────
@@ -94,11 +106,11 @@ export async function knownContacts(env: Env): Promise<KnownContact[]> {
 
 // ── threads ──────────────────────────────────────────────────────────────
 export type ThreadSummary = {
-  id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; count: number;
+  id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; trashed: boolean; count: number;
   from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean;
 };
 
-const VIEW_Q: Record<View, string> = { inbox: 'in:inbox', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash' };
+const VIEW_Q: Record<View, string> = { inbox: 'in:inbox', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash', trash: 'in:trash' };
 
 async function overrides(env: Env, userId: string, ids: string[]) {
   if (!ids.length) return new Map<string, { added: string[]; removed: string[] }>();
@@ -119,16 +131,17 @@ function summarise(th: any, boxes: Mailbox[], known: KnownContact[], rules: TagR
   const subject = header(first, 'Subject') || '(no subject)';
   const mailbox = mailboxOf(to, boxes);
   const labels = new Set(msgs.flatMap(m => m.labelIds || []));
-  const auto = autoTags({ from, to, subject, mailbox, self }, known, rules, boxes);
+  const auto = autoTags({ from, to, subject, mailbox, self, snippet: decodeEntities(first.snippet || '') }, known, rules, boxes);
   return {
     id: th.id, subject, snippet: decodeEntities(last.snippet || ''), date: new Date(+last.internalDate || Date.now()).toISOString(),
-    unread: labels.has('UNREAD'), starred: labels.has('STARRED'), count: msgs.length, from, to, mailbox, tags: auto, auto,
+    unread: labels.has('UNREAD'), starred: labels.has('STARRED'), trashed: labels.has('TRASH'), count: msgs.length, from, to, mailbox, tags: auto, auto,
     attachments: msgs.some(m => (m.payload?.parts || []).some((p: any) => p.filename)),
   } as ThreadSummary;
 }
 const decodeEntities = (s: string) => s.replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
-export async function listThreads(env: Env, userId: string, o: { view: View; mailbox?: string | null; tag?: string | null; q?: string | null; contact?: string | null; page?: string | null }) {
+export type Defer = (p: Promise<unknown>) => void;
+export async function listThreads(env: Env, userId: string, o: { view: View; mailbox?: string | null; tag?: string | null; q?: string | null; contact?: string | null; page?: string | null }, defer: Defer = p => { p.catch(() => null); }) {
   const t = await token(env, userId);
   const [boxes, known, { rules }] = await Promise.all([mailboxes(env, userId, t), knownContacts(env), prefs(env, userId)]);
   const parts = [VIEW_Q[o.view] || VIEW_Q.inbox, mailboxQuery(o.mailbox, boxes)];
@@ -160,7 +173,8 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   // a tag filter shows only threads that still carry the tag after your changes
   const shown = o.tag ? threads.filter(th => th.tags.some(x => x.toLowerCase() === o.tag!.toLowerCase())) : threads;
   shown.sort((a, b) => b.date.localeCompare(a.date));
-  await noteContacts(env, userId, threads, boxes);
+  // noting who you email with doesn't hold up the list
+  defer(noteContacts(env, userId, threads, boxes));
   return { threads: shown, next, mailboxes: boxes };
 }
 const tagQueryOk = (tag: string, known: KnownContact[], rules: TagRule[], boxes: Mailbox[]) => !!tagQuery(tag, known, rules, boxes);
@@ -168,31 +182,34 @@ const tagQueryOk = (tag: string, known: KnownContact[], rules: TagRule[], boxes:
 // people on the threads you've seen, for the Contacts list
 async function noteContacts(env: Env, userId: string, threads: ThreadSummary[], boxes: Mailbox[]) {
   const self = new Set(boxes.map(b => b.address));
-  const seen = new Map<string, { name: string | null; mailbox: string | null; last: string; threads: string[] }>();
+  const seen = new Map<string, { name: string | null; mailbox: string | null; last: string; threads: string[]; tags: Set<string> }>();
   for (const th of threads) for (const a of [...th.from, ...th.to]) {
     if (self.has(a.email) || /no-?reply|mailer-daemon|notifications?@/i.test(a.email)) continue;
-    const s = seen.get(a.email) || { name: a.name, mailbox: th.mailbox, last: th.date, threads: [] };
+    const s = seen.get(a.email) || { name: a.name, mailbox: th.mailbox, last: th.date, threads: [], tags: new Set<string>() };
+    // a thread's automatic tags describe the person who wrote it (tags you add by hand, like Urgent, are about the email)
+    if (th.from.some(f => f.email === a.email)) for (const x of th.auto) s.tags.add(x);
     if (!s.name && a.name) s.name = a.name;
     if (th.date > s.last) s.last = th.date;
     s.threads.push(th.id);
     seen.set(a.email, s);
   }
   if (!seen.size) return;
-  const { results } = await env.DB.prepare(`SELECT email, threads FROM inbox_contacts WHERE user_id = ? AND email IN (${[...seen.keys()].map(() => '?').join(',')})`)
+  const { results } = await env.DB.prepare(`SELECT email, threads, tags FROM inbox_contacts WHERE user_id = ? AND email IN (${[...seen.keys()].map(() => '?').join(',')})`)
     .bind(userId, ...seen.keys()).all<any>();
-  const had = new Map(results.map(r => [r.email, JSON.parse(r.threads) as string[]]));
-  await env.DB.batch([...seen].map(([email, s]) => env.DB.prepare(`INSERT INTO inbox_contacts (user_id, email, name, mailbox, last_at, threads) VALUES (?, ?, ?, ?, ?, ?)
+  const had = new Map(results.map(r => [r.email, { threads: JSON.parse(r.threads) as string[], tags: JSON.parse(r.tags || '[]') as string[] }]));
+  await env.DB.batch([...seen].map(([email, s]) => env.DB.prepare(`INSERT INTO inbox_contacts (user_id, email, name, mailbox, last_at, threads, tags) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, email) DO UPDATE SET name = COALESCE(excluded.name, inbox_contacts.name), mailbox = COALESCE(excluded.mailbox, inbox_contacts.mailbox),
-    last_at = MAX(COALESCE(inbox_contacts.last_at, ''), excluded.last_at), threads = excluded.threads`)
-    .bind(userId, email, s.name, s.mailbox, s.last, JSON.stringify([...new Set([...(had.get(email) || []), ...s.threads])].slice(-200)))));
+    last_at = MAX(COALESCE(inbox_contacts.last_at, ''), excluded.last_at), threads = excluded.threads, tags = excluded.tags`)
+    .bind(userId, email, s.name, s.mailbox, s.last, JSON.stringify([...new Set([...(had.get(email)?.threads || []), ...s.threads])].slice(-200)),
+      JSON.stringify([...new Set([...(had.get(email)?.tags || []), ...s.tags])].slice(0, 10)))));
 }
 
 export async function getThread(env: Env, userId: string, id: string) {
   const t = await token(env, userId);
-  const [boxes, known, { rules }] = await Promise.all([mailboxes(env, userId, t), knownContacts(env), prefs(env, userId)]);
-  const th = await gget(t, `/threads/${encodeURIComponent(id)}?format=full`);
+  // the email and what's needed to tag it, all at once
+  const [th, boxes, known, { rules }, ovs] = await Promise.all([gget(t, `/threads/${encodeURIComponent(id)}?format=full`), mailboxes(env, userId, t), knownContacts(env), prefs(env, userId), overrides(env, userId, [id])]);
   const sum = summarise(th, boxes, known, rules);
-  const ov = (await overrides(env, userId, [id])).get(id);
+  const ov = ovs.get(id);
   if (ov) sum.tags = applyOverrides(sum.auto, ov.added, ov.removed);
   const messages = (th.messages || []).map((m: any) => {
     const b = bodyOf(m.payload);
@@ -202,10 +219,22 @@ export async function getThread(env: Env, userId: string, id: string) {
       unread: (m.labelIds || []).includes('UNREAD'), snippet: decodeEntities(m.snippet || ''),
     };
   });
-  // opening it here reads it, as in Gmail
-  if (sum.unread) await gget(t, `/threads/${encodeURIComponent(id)}/modify`, { method: 'POST', body: JSON.stringify({ removeLabelIds: ['UNREAD'] }) }).catch(() => null);
   const people = [...sum.from, ...sum.to].map(a => known.find(k => k.email === a.email)).filter(Boolean) as KnownContact[];
-  return { ...sum, unread: false, messages, records: people.filter((k, i) => people.findIndex(x => x.id === k.id) === i) };
+  return { ...sum, messages, records: people.filter((k, i) => people.findIndex(x => x.id === k.id) === i) };
+}
+
+// opening an email reads it, as in Gmail (asked for separately, so loading one ahead of a click doesn't mark it read)
+export async function markRead(env: Env, userId: string, id: string) {
+  const t = await token(env, userId);
+  await gget(t, `/threads/${encodeURIComponent(id)}/modify`, { method: 'POST', body: JSON.stringify({ removeLabelIds: ['UNREAD'] }) });
+  return { ok: true };
+}
+
+// Deleting moves the thread to Gmail's Bin, where Gmail keeps it for 30 days; restoring brings it back
+export async function trash(env: Env, userId: string, id: string, restore = false) {
+  const t = await token(env, userId);
+  await gget(t, `/threads/${encodeURIComponent(id)}/${restore ? 'untrash' : 'trash'}`, { method: 'POST' });
+  return { ok: true, deleted: !restore };
 }
 
 export async function star(env: Env, userId: string, id: string, on: boolean) {
@@ -242,7 +271,8 @@ export async function contacts(env: Env, userId: string) {
   const { results } = await env.DB.prepare('SELECT * FROM inbox_contacts WHERE user_id = ? ORDER BY last_at DESC LIMIT 1000').bind(userId).all<any>();
   const out = new Map<string, { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null }>();
   for (const r of results) {
-    const tags = autoTags({ from: [{ email: r.email, name: r.name }], to: [], subject: '', mailbox: r.mailbox, self: boxes.map(b => b.address) }, known, rules, boxes);
+    const own = autoTags({ from: [{ email: r.email, name: r.name }], to: [], subject: '', mailbox: r.mailbox, self: boxes.map(b => b.address) }, known, rules, boxes);
+    const tags = [...new Set([...own, ...JSON.parse(r.tags || '[]')])];
     const k = known.find(x => x.email === r.email);
     out.set(r.email, { email: r.email, name: r.name || k?.name || r.email, tags, last: r.last_at, threads: JSON.parse(r.threads).length, mailbox: r.mailbox, record: k ? { collection: k.collection, id: k.id } : null });
   }
@@ -252,8 +282,8 @@ export async function contacts(env: Env, userId: string) {
 
 // ── sending ──────────────────────────────────────────────────────────────
 // the addresses Gmail lets you send from ("Send mail as"), with their names and whether they have a signature
-export async function sendAddresses(env: Env, userId: string, t?: string) {
-  const j = await gget(t || await token(env, userId), '/settings/sendAs');
+export async function sendAddresses(env: Env, userId: string, t?: string, fresh = false) {
+  const j = await sendAsList(env, userId, t, fresh);
   return (j.sendAs || []).map((s: any) => ({ address: String(s.sendAsEmail).toLowerCase(), name: s.displayName || null, primary: !!s.isPrimary,
     signature: s.signature || null, verified: s.isPrimary || !s.verificationStatus || s.verificationStatus === 'accepted' }))
     .filter((s: any) => s.verified) as { address: string; name: string | null; primary: boolean; signature: string | null }[];
@@ -271,7 +301,7 @@ export async function send(env: Env, user: { id: string; name: string }, input: 
   if (bad.length) throw new GmailError(`Check ${bad.length === 1 ? 'this address' : 'these addresses'}: ${bad.join(', ')}`, 400);
   if (!to.length && !cc.length && !bcc.length) throw new GmailError('Add who it’s to.', 400);
   if (to.length + cc.length + bcc.length > 100) throw new GmailError('That’s more than 100 people. Use Klaviyo for newsletters.', 400);
-  const senders = await sendAddresses(env, user.id, t);
+  const senders = await sendAddresses(env, user.id, t, true);
   const from = senders.find(s => s.address === String(input.from || '').toLowerCase()) || senders.find(s => s.primary) || senders[0];
   if (!from || (input.from && from.address !== String(input.from).toLowerCase()))
     throw new GmailError('Gmail can only send from the addresses in its “Send mail as” settings.', 400);
