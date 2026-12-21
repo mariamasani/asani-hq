@@ -2760,3 +2760,9 @@ table.t th { color: var(--ink-3); }
 .ib-cacts { display: flex; gap: 12px; justify-content: flex-end; align-items: center; }
 .ib-cacts svg { width: 13px; height: 13px; }
 @media (max-width: 900px) { .ib-cf-lab { width: 46px; } .ib-suggest { left: 0; } }
+/* the regular sync */
+.ib-synced { margin-right: 2px; white-space: nowrap; }
+.icon-btn.spinning svg { animation: ib-spin 1s linear infinite; }
+@keyframes ib-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .icon-btn.spinning svg { animation: none; } }
+.ib-failed { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line-2); color: var(--ink-2); background: color-mix(in srgb, #F4E3C3 35%, #fff); }

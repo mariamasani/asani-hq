@@ -2256,7 +2256,9 @@ describe('Inbox', () => {
     await page.click('.ib-item:has-text("Hello")');
     await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 2);
     await page.click('.ib-item:has-text("All")');
-    expect(await page.$$eval('.ib-row', r => r.length)).toBe(5);
+    // from what was loaded: no "Loading emails" in between
+    await page.waitForFunction(() => document.querySelectorAll('.ib-row').length === 5, undefined, { timeout: 500 });
+    expect(await page.textContent('.ib-list')).not.toContain('Loading emails');
   });
 
   it('a tag added by hand can become a rule for everyone at that company', async () => {
@@ -2418,6 +2420,34 @@ describe('Inbox', () => {
     expect(await page.$('.ib-read-head')).toBeNull();
     await expect.poll(() => state.threads[4].labels.includes('TRASH')).toBe(true);
     await json('/inbox/threads/th5/restore', 'POST', {});
+  });
+
+  it('keeps itself up to date: new mail appears on its own, and the open email picks up a new reply', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: await page.context().storageState() });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    // checked every second here rather than every minute
+    await ctx.addInitScript(() => { (globalThis as any).__inboxSyncMs = 1000; });
+    const p = await ctx.newPage();
+    try {
+      await p.goto(base + '/inbox?t=th4'); await p.waitForSelector('.ib-row'); await p.waitForSelector('.ib-msg');
+      await p.waitForSelector('.ib-synced');
+      expect(await p.textContent('.ib-synced')).toMatch(/^Updated \d\d:\d\d$/);
+      const n = await p.$$eval('.ib-msg', m => m.length);
+      state.threads.push({ id: 'th9', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'ms9', from: 'Nadia <nadia@shop.test>', to: 'hello@asani.test', subject: 'Refund for order #1101', date: new Date(Date.now() + 60000).toISOString(), text: 'Hi, could I get a refund?' }] });
+      state.threads[3].messages.push({ id: 'ms10', from: 'Jo <jo@glowmag.test>', to: 'me@asani.test', subject: 'Re: Feature in the spring issue?', date: new Date().toISOString(), text: 'Great, I’ll pencil you in.' });
+      await p.waitForSelector('.ib-row[data-thread="th9"]', { timeout: 8000 });
+      expect(await p.$$eval('.ib-row', r => r[0].getAttribute('data-thread'))).toBe('th9');
+      expect(await p.textContent('.ib-row[data-thread="th9"] .ib-tags')).toBe('Customer');
+      await p.waitForFunction(k => document.querySelectorAll('.ib-msg').length === k + 1, n, { timeout: 8000 });
+      // nothing new: no reloading
+      const lists = g.calls.filter(c => c.path === '/threads').length;
+      await p.waitForTimeout(2500);
+      expect(g.calls.filter(c => c.path === '/threads').length).toBe(lists);
+    } finally {
+      await ctx.close();
+      state.threads = state.threads.filter(t => t.id !== 'th9');
+      state.threads[3].messages = state.threads[3].messages.filter(m => m.id !== 'ms10');
+    }
   });
 
   it('on a phone: the list, then the email on its own screen', async () => {

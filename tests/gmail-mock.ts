@@ -5,7 +5,11 @@ export type MockMsg = { id: string; from: string; to: string; cc?: string; deliv
   attachments?: { id: string; name: string; mime: string; data: string }[] };
 export type MockThread = { id: string; labels: string[]; messages: MockMsg[] };
 export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string; signature?: string; verificationStatus?: string }[];
-  sent?: { raw: string; threadId?: string; headers: Record<string, string> }[] };
+  sent?: { raw: string; threadId?: string; headers: Record<string, string> }[];
+  // like Gmail: more than this many thread reads at once are turned away with 429 ("too many concurrent requests")
+  maxConcurrent?: number;
+  // thread ids Gmail keeps failing on (5xx), however often it's asked
+  broken?: string[] };
 
 const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -60,6 +64,20 @@ export function mockGmail(state: GmailState) {
     const body = init?.body ? JSON.parse(init.body) : null;
     calls.push({ method, path, query: Object.fromEntries(u.searchParams), body });
     if (path === '/settings/sendAs') return json({ sendAs: state.sendAs });
+    // Gmail's change counter moves whenever the mailbox does
+    if (path === '/profile') return json({ emailAddress: state.sendAs[0]?.sendAsEmail, historyId: String(hash(JSON.stringify(state.threads.map(t => [t.id, t.labels, t.messages.map(m => m.id)])))) });
+    const read = /^\/threads\/[^/]+$/.test(path) && method === 'GET';
+    if (read && state.broken?.includes(decodeURIComponent(path.split('/')[2]))) return json({ error: { code: 503, message: 'Backend Error' } }, 503);
+    if (read && state.maxConcurrent) {
+      if (inFlight >= state.maxConcurrent) { rejected++; return json({ error: { code: 429, message: 'Too many concurrent requests for user.' } }, 429); }
+      inFlight++;
+      try { await new Promise(r => setTimeout(r, 15)); return handle(u, method, path, body); } finally { inFlight--; }
+    }
+    return handle(u, method, path, body);
+  }) as any;
+  let inFlight = 0, rejected = 0;
+  const hash = (x: string) => { let h = 7; for (const ch of x) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; };
+  const handle = (u: URL, method: string, path: string, body: any): Response => {
     if (path === '/threads') {
       const q = u.searchParams.get('q') || '';
       // as in Gmail, the Bin is left out of every search that doesn't ask for it
@@ -109,6 +127,6 @@ export function mockGmail(state: GmailState) {
       return a ? json({ size: a.data.length, data: b64url(a.data) }) : json({ error: { message: 'Not found' } }, 404);
     }
     return json({ error: { message: 'Unsupported' } }, 400);
-  }) as any;
-  return { calls, restore: () => { globalThis.fetch = real; } };
+  };
+  return { calls, rejected: () => rejected, restore: () => { globalThis.fetch = real; } };
 }

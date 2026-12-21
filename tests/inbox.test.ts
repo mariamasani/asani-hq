@@ -201,6 +201,37 @@ describe('the Inbox API with Gmail connected', () => {
     expect(t3).toMatchObject({ starred: true, count: 2, tags: [] });
   });
 
+  it('no email goes missing when Gmail turns away a burst of requests: they are tried again, a few at a time', async () => {
+    const keep = state.threads;
+    state.threads = [...keep, ...Array.from({ length: 17 }, (_, i) => ({ id: 'bulk' + i, labels: ['INBOX'], messages: [{ id: 'bm' + i, from: `p${i}@shop.test`, to: 'me@asani.test', subject: 'Hello ' + i, date: ago(100 + i), text: 'Hi' }] }))];
+    state.maxConcurrent = 3;
+    try {
+      const before = g.rejected();
+      const { body } = await json('/inbox/threads');
+      expect(g.rejected()).toBeGreaterThan(before);      // Gmail did say "too many at once"...
+      expect(body.threads).toHaveLength(20);              // ...and still every email on the page arrived
+      expect(body.failed).toBe(0);
+      // one Gmail won't give at all is counted, not quietly dropped
+      state.maxConcurrent = undefined; state.broken = ['bulk3'];
+      const again = (await json('/inbox/threads')).body;
+      expect(again.failed).toBe(1);
+      expect(again.threads.map((t: any) => t.id)).not.toContain('bulk3');
+      expect(again.threads).toHaveLength(19);
+    } finally { state.threads = keep; state.maxConcurrent = undefined; state.broken = undefined; }
+  });
+
+  it('the regular sync asks Gmail whether anything changed: the counter moves with new mail and changes', async () => {
+    const a = (await json('/inbox/changes')).body;
+    expect(a.historyId).toMatch(/^\d+$/);
+    expect((await json('/inbox/changes')).body.historyId).toBe(a.historyId);
+    state.threads.push({ id: 'new1', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'nm1', from: 'x@new.test', to: 'me@asani.test', subject: 'Just arrived', date: ago(0), text: 'Hi' }] });
+    const b = (await json('/inbox/changes')).body;
+    expect(b.historyId).not.toBe(a.historyId);
+    expect((await json('/inbox/threads')).body.threads[0].id).toBe('new1');
+    state.threads.pop();
+    expect((await json('/inbox/changes', 'GET', undefined, other.cookie)).status).toBe(409);
+  });
+
   it('separates the hello@ alias from the main mailbox, and shows favourites and sent mail', async () => {
     const ids = async (q: string) => (await json('/inbox/threads?' + q)).body.threads.map((t: any) => t.id);
     expect(await ids('mailbox=hello@asani.test')).toEqual(['t2']);

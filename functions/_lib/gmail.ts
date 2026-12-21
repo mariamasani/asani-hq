@@ -48,8 +48,20 @@ async function token(env: Env, userId: string) {
   return t;
 }
 
+// Gmail turns away bursts ("too many concurrent requests for user", 429) and has the odd hiccup (5xx):
+// those are tried again after a short wait instead of failing (or, worse, an email quietly going missing)
+export let RETRY_WAIT = 250;
+export const setRetryWait = (ms: number) => { RETRY_WAIT = ms; };
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function gget(t: string, path: string, init: RequestInit = {}) {
-  const res = await fetch(API + path, { ...init, headers: { Authorization: `Bearer ${t}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
+  let res: Response;
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(API + path, { ...init, headers: { Authorization: `Bearer ${t}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
+    const busy = res.status === 429 || res.status >= 500 || (res.status === 403 && /rate ?limit|quota/i.test(await res.clone().text().catch(() => '')));
+    if (!busy || attempt >= 3) break;
+    const after = Number(res.headers.get('retry-after')) * 1000;
+    await sleep(Math.min(after > 0 ? after : RETRY_WAIT * 2 ** attempt + Math.random() * 100, 4000));
+  }
   if (!res.ok) {
     const j: any = await res.json().catch(() => ({}));
     throw new GmailError(res.status === 404 ? 'That email is no longer in Gmail.' : j.error?.message || 'Gmail didn’t answer.', res.status === 404 ? 404 : 502);
@@ -166,8 +178,11 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   }
   if (!o.page) for (const m of manual) if (!ids.includes(m)) ids.push(m);
   const meta = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Delivered-To';
-  const threads = (await Promise.all(ids.map(id => gget(t, `/threads/${id}?${meta}`).catch(() => null)))).filter(Boolean)
-    .map(th => summarise(th, boxes, known, rules));
+  // a few at a time, which Gmail accepts, rather than all twenty at once
+  const got = await pool(ids, 5, id => gget(t, `/threads/${id}?${meta}`).catch(e => (e instanceof GmailError && e.status === 404 ? 'gone' : null)));
+  // emails Gmail still wouldn't give are counted, so the page can say so and offer to try again
+  const failed = got.filter(x => x === null).length;
+  const threads = got.filter(x => x && x !== 'gone').map(th => summarise(th, boxes, known, rules));
   const ov = await overrides(env, userId, threads.map(x => x.id));
   for (const th of threads) { const o2 = ov.get(th.id); if (o2) th.tags = applyOverrides(th.auto, o2.added, o2.removed); }
   // a tag filter shows only threads that still carry the tag after your changes
@@ -175,7 +190,21 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   shown.sort((a, b) => b.date.localeCompare(a.date));
   // noting who you email with doesn't hold up the list
   defer(noteContacts(env, userId, threads, boxes));
-  return { threads: shown, next, mailboxes: boxes };
+  return { threads: shown, next, mailboxes: boxes, failed };
+}
+
+async function pool<T, R>(items: T[], size: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k]); } }));
+  return out;
+}
+
+// Gmail's change counter: it moves whenever anything in the mailbox does (new mail, read, starred, deleted).
+// The Inbox asks for it every minute or so (one tiny request) and reloads only when it has moved.
+export async function changes(env: Env, userId: string) {
+  const p = await gget(await token(env, userId), '/profile');
+  return { historyId: String(p.historyId || ''), checkedAt: new Date().toISOString() };
 }
 const tagQueryOk = (tag: string, known: KnownContact[], rules: TagRule[], boxes: Mailbox[]) => !!tagQuery(tag, known, rules, boxes);
 

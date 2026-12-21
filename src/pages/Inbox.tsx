@@ -36,6 +36,8 @@ function fetchOnce<T>(path: string): Promise<T> {
   }
   return p;
 }
+const seen: { history: string | null } = { history: null };
+export const SYNC_MS = Number((globalThis as any).__inboxSyncMs) || 60000;
 export const prefetch = (path: string) => { if (!cache.has(path) && !inflight.has(path)) fetchOnce(path).catch(() => null); };
 export const forget = (prefix: string) => { for (const k of [...cache.keys()]) if (k.startsWith(prefix)) cache.delete(k); };
 function useCached<T>(path: string | null, revalidate = true) {
@@ -93,20 +95,55 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   };
   const query = new URLSearchParams({ view, ...(mailbox ? { mailbox } : {}), ...(tag ? { tag } : {}), ...(contact ? { contact } : {}), ...(q ? { q } : {}) }).toString();
   const listPath = panel === 'contacts' ? null : '/inbox/threads?' + query;
-  const list = useCached<{ threads: Thread[]; next: string | null }>(listPath);
-  // once this list is in, the other mailboxes' lists load quietly so switching to them is instant
+  const list = useCached<{ threads: Thread[]; next: string | null; failed?: number }>(listPath);
+  // once this list is in, the other mailboxes' lists load quietly, one after another, so switching to them is instant
   useEffect(() => {
     if (!list.data || tag || contact || q) return;
-    const t = setTimeout(() => {
-      for (const m of [null, ...status.mailboxes.map(b => b.address)]) if (m !== mailbox) prefetch('/inbox/threads?' + new URLSearchParams({ view, ...(m ? { mailbox: m } : {}) }));
+    let stop = false;
+    const t = setTimeout(async () => {
+      for (const m of [null, ...status.mailboxes.map(b => b.address)]) {
+        if (stop || m === mailbox) continue;
+        const path = '/inbox/threads?' + new URLSearchParams({ view, ...(m ? { mailbox: m } : {}) });
+        if (!cache.has(path)) await fetchOnce(path).catch(() => null);
+      }
     }, 400);
-    return () => clearTimeout(t);
+    return () => { stop = true; clearTimeout(t); };
   }, [!!list.data, view, mailbox, tag, contact, q]);
+  // ── the regular sync: Gmail is asked every minute (and when you come back to the tab) whether anything changed;
+  // if it did, the list you're looking at and the open email reload, and the other lists load fresh when you go to them
+  const [synced, setSynced] = useState<Date | null>(null);
+  const [tick, setTick] = useState(0);
+  const listRef = useRef(list); listRef.current = list;
+  const pathRef = useRef(listPath); pathRef.current = listPath;
+  useEffect(() => {
+    let busy = false, last = 0;
+    const check = async (force = false) => {
+      if (busy || document.visibilityState === 'hidden' || (!force && Date.now() - last < 15000)) return;
+      busy = true; last = Date.now();
+      try {
+        const r = await api<{ historyId: string }>('/inbox/changes');
+        if (seen.history && r.historyId !== seen.history) {
+          for (const k of [...cache.keys()]) if (k.startsWith('/inbox/threads?') && k !== pathRef.current) cache.delete(k);
+          await listRef.current.reload();
+          setTick(n => n + 1);
+        }
+        seen.history = r.historyId; setSynced(new Date());
+      } catch { /* tried again next time */ } finally { busy = false; }
+    };
+    check(true);
+    const every = setInterval(() => check(true), SYNC_MS);
+    const back = () => check();
+    document.addEventListener('visibilitychange', back); window.addEventListener('focus', back);
+    return () => { clearInterval(every); document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
+  }, []);
+  const refresh = () => { for (const k of [...cache.keys()]) if (k.startsWith('/inbox/threads?') && k !== listPath) cache.delete(k); list.reload(); setTick(n => n + 1); setSynced(new Date()); };
   const hoverTimer = useRef<any>(null);
   const warm = (id: string) => { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch('/inbox/threads/' + id), 120); };
   const [more, setMore] = useState<Thread[]>([]); const [next, setNext] = useState<string | null>(null);
-  useEffect(() => { setMore([]); setNext(list.data?.next || null); }, [list.data]);
-  const threads = [...(list.data?.threads || []), ...more];
+  // pages loaded with "Load more" stay when you star or tag something; they go when you change list
+  useEffect(() => { setMore([]); }, [listPath]);
+  useEffect(() => { if (!more.length) setNext(list.data?.next || null); }, [list.data?.next, listPath]);
+  const threads = [...(list.data?.threads || []), ...more].filter((t, i, all) => all.findIndex(x => x.id === t.id) === i);
   const [search, setSearch] = useState(q);
   useEffect(() => setSearch(q), [q]);
   const [settings, setSettings] = useState(false);
@@ -180,8 +217,11 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
             <h2>{heading}</h2>
             {(tag || contact || q) && <button className="link-btn tiny" onClick={() => set({ tag: null, contact: null, q: null })}>Clear</button>}
             <span className="spacer" />
-            <button className="icon-btn" onClick={() => list.reload()} aria-label="Refresh" title="Refresh">{I.refresh}</button>
+            {synced && <span className="tiny muted ib-synced" title="New mail is checked for every minute">Updated {synced.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>}
+            <button className={'icon-btn' + (list.loading && list.data ? ' spinning' : '')} onClick={refresh} aria-label="Refresh" title="Refresh">{I.refresh}</button>
           </div>
+          {!!list.data?.failed && <div className="ib-failed small">{list.data.failed === 1 ? 'One email' : `${list.data.failed} emails`} couldn’t be loaded from Gmail just now.
+            <button className="link-btn small" onClick={() => list.reload()}>Try again</button></div>}
           {view === 'trash' && !panel && <p className="tiny muted ib-bin-note">Deleted emails stay here for 30 days, then Gmail removes them for good. Restore one to put it back.</p>}
           {list.error ? <div className="ib-empty"><p className="small down">{list.error}</p>{/expired|connect/i.test(list.error) && <a className="btn sm" href="/api/auth/google?consent=1&gmail=1">Connect Gmail again</a>}</div>
             : list.loading && !threads.length ? <Loading what="emails" />
@@ -209,7 +249,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
           {next && <button className="btn ghost sm ib-more" onClick={loadMore}>Load more</button>}
         </section>}
 
-      {open && panel !== 'contacts' ? <Reader id={open} summary={threads.find(t => t.id === open)} status={status} colour={colour} close={() => set({ t: null })}
+      {open && panel !== 'contacts' ? <Reader id={open} tick={tick} summary={threads.find(t => t.id === open)} status={status} colour={colour} close={() => set({ t: null })}
         onChange={(ch) => patch(open, ch)} onRulesChanged={reload} self={self} onSent={() => list.reload()}
         onDelete={canDelete ? (t, restore) => remove(t, restore) : undefined} />
         : panel !== 'contacts' && <section className="ib-read ib-read-empty"><p className="small muted">Choose an email to read it.</p></section>}
@@ -222,10 +262,13 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   </>;
 }
 
-function Reader({ id, summary, status, colour, close, onChange, onRulesChanged, self, onSent, onDelete }: { id: string; summary?: Thread; status: Status; colour: (t: string) => string; close: () => void;
+function Reader({ id, tick, summary, status, colour, close, onChange, onRulesChanged, self, onSent, onDelete }: { id: string; tick?: number; summary?: Thread; status: Status; colour: (t: string) => string; close: () => void;
   onChange: (ch: Partial<Thread>) => void; onRulesChanged: () => void; self: string[]; onSent: () => void; onDelete?: (t: Thread, restore: boolean) => void }) {
   // an email already opened (or loaded as you pointed at it) shows at once
   const t = useCached<FullThread>('/inbox/threads/' + id, false);
+  // a new reply arriving while it's open shows up with the next sync
+  const firstTick = useRef(tick);
+  useEffect(() => { if (tick !== firstTick.current) t.reload(); }, [tick]);
   const [reply, setReply] = useState<ComposeMode | null>(null);
   const replyBox = useRef<HTMLDivElement>(null);
   // a reply you'd started on this thread opens again where you left it

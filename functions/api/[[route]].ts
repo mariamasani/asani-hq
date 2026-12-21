@@ -1377,6 +1377,10 @@ app.get('/inbox/threads', async c => {
   try { return c.json(await gmail_.listThreads(c.env, c.get('user').id, { view, mailbox: q('mailbox'), tag: q('tag'), q: q('q'), contact: q('contact'), page: q('page') }, defer)); }
   catch (e) { return inboxError(c, e); }
 });
+// the regular check for new mail: Gmail's change counter, so the page reloads only when something changed
+app.get('/inbox/changes', async c => {
+  try { return c.json(await gmail_.changes(c.env, c.get('user').id)); } catch (e) { return inboxError(c, e); }
+});
 app.get('/inbox/threads/:id', async c => {
   try { return c.json(await gmail_.getThread(c.env, c.get('user').id, c.req.param('id'))); } catch (e) { return inboxError(c, e); }
 });
