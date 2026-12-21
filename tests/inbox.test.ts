@@ -272,6 +272,10 @@ describe('the Inbox API with Gmail connected', () => {
     state.threads = [...keep,
       { id: 'starOut', labels: ['STARRED'], messages: [{ id: 'so1', from: 'Ana <ana@lumilabs.test>', to: 'me@asani.test', subject: 'Final formula sign-off', date: ago(4), text: 'Signed' }] },
       { id: 'archived', labels: ['Label_7'], messages: [{ id: 'ar1', from: 'Bank <alerts@bank.test>', to: 'me@asani.test', subject: 'Statement ready', date: ago(6), text: 'Hi' }] },
+      // a long starred conversation you've replied in, with your reply last (as in "contact 42")
+      { id: 'longStar', labels: ['STARRED', 'SENT'], messages: Array.from({ length: 12 }, (_, i) => i % 2
+        ? { id: 'ls' + i, from: 'Mariam <me@asani.test>', to: 'anne@factory.test', subject: 'Re: Body Cream', date: ago(30 - i), text: 'Thanks Anne' }
+        : { id: 'ls' + i, from: 'Anne <anne@factory.test>', to: 'me@asani.test', subject: i ? 'Re: Body Cream' : 'Body Cream', date: ago(30 - i), text: 'Hi Mariam' }) },
       // a conversation you started and they answered
       { id: 'answered', labels: ['SENT'], messages: [
         { id: 'an1', from: 'me@asani.test', to: 'jo@press.test', subject: 'Samples', date: ago(10), text: 'Shall I send some?' },
@@ -280,9 +284,11 @@ describe('the Inbox API with Gmail connected', () => {
     try {
       const ids = async (q = '') => (await json('/inbox/threads' + q)).body.threads.map((t: any) => t.id);
       const inbox = await ids();
-      expect(inbox).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 't1', 't2', 't3']));
+      expect(inbox).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 'longStar', 't1', 't2', 't3']));
+      // never "-from:me": Gmail would drop every conversation you've replied in
+      expect(g.calls.filter(c => c.path === '/threads').every(c => !/-from:/.test(c.query.q || ''))).toBe(true);
       expect(inbox).not.toContain('t4');                                    // only things you sent: that's Sent
-      expect(await ids('?mailbox=me@asani.test')).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered']));
+      expect(await ids('?mailbox=me@asani.test')).toEqual(expect.arrayContaining(['starOut', 'archived', 'answered', 'longStar']));
       expect(await ids('?view=starred')).toEqual(expect.arrayContaining(['starOut', 't3']));
       expect(await ids('?view=sent')).toEqual(expect.arrayContaining(['t4', 'answered']));
     } finally { state.threads = keep; }

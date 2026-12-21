@@ -137,7 +137,10 @@ export type ThreadSummary = {
 
 // Inbox: every email you've received, wherever Gmail has put it (starred, archived, under a label), not just
 // what still carries Gmail's Inbox label. Conversations that are only things you sent stay in Sent.
-const VIEW_Q: Record<View, string> = { inbox: '-in:spam -in:trash -in:drafts -from:me', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash', trash: 'in:trash' };
+// It asks for mail addressed or delivered to one of your addresses, never "-from:me": Gmail applies a minus to the
+// whole conversation, so "-from:me" dropped every thread you had replied to (most of your favourites).
+const receivedQ = (boxes: Mailbox[]) => `{${boxes.flatMap(b => [`deliveredto:${b.address}`, `to:${b.address}`, `cc:${b.address}`]).join(' ')}}`;
+const VIEW_Q: Record<View, string> = { inbox: '-in:spam -in:trash', starred: 'is:starred', sent: 'in:sent', all: '-in:spam -in:trash', trash: 'in:trash' };
 
 async function overrides(env: Env, userId: string, ids: string[]) {
   if (!ids.length) return new Map<string, { added: string[]; removed: string[] }>();
@@ -172,7 +175,7 @@ export type Defer = (p: Promise<unknown>) => void;
 export async function listThreads(env: Env, userId: string, o: { view: View; mailbox?: string | null; tag?: string | null; q?: string | null; contact?: string | null; page?: string | null }, defer: Defer = p => { p.catch(() => null); }) {
   const t = await token(env, userId);
   const [boxes, known, { rules }] = await Promise.all([mailboxes(env, userId, t), knownContacts(env), prefs(env, userId)]);
-  const parts = [VIEW_Q[o.view] || VIEW_Q.inbox, mailboxQuery(o.mailbox, boxes)];
+  const parts = [VIEW_Q[o.view] || VIEW_Q.inbox, o.view === 'inbox' || !VIEW_Q[o.view] ? receivedQ(boxes) : '', mailboxQuery(o.mailbox, boxes)];
   let manual: string[] = [];
   if (o.tag) {
     const tq = tagQuery(o.tag, known, rules, boxes);
@@ -235,17 +238,18 @@ export async function newMail(env: Env, userId: string, fresh = false) {
   const { historyId } = await gget(t, '/profile');
   const load = async () => {
     const boxes = await mailboxes(env, userId, t);
-    const list = await gget(t, '/threads?' + new URLSearchParams({ q: 'is:unread -in:spam -in:trash -from:me newer_than:3d -category:promotions -category:social -category:forums', maxResults: '10' }));
+    const list = await gget(t, '/threads?' + new URLSearchParams({ q: `is:unread -in:spam -in:trash newer_than:3d -category:promotions -category:social -category:forums ${receivedQ(boxes)}`, maxResults: '10' }));
     const meta = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject';
     const got = await pool((list.threads || []).map((x: any) => x.id as string), 5, id => gget(t, `/threads/${id}?${meta}`).catch(() => null));
     const self = boxes.map(b => b.address);
     const items = got.filter(Boolean).map((th: any) => {
       const msgs: any[] = th.messages || [];
-      const last = [...msgs].reverse().find(m => (m.labelIds || []).includes('UNREAD') && !parseAddrs(header(m, 'From')).some(a => self.includes(a.email))) || msgs[msgs.length - 1] || {};
+      const last = [...msgs].reverse().find(m => (m.labelIds || []).includes('UNREAD') && !parseAddrs(header(m, 'From')).some(a => self.includes(a.email)));
+      if (!last) return null;   // only your own messages are unread: nothing new from anyone
       const from = parseAddrs(header(last, 'From'))[0];
       const subject = header(msgs[0] || {}, 'Subject') || '(no subject)';
       return { id: th.id as string, from: from ? from.name || from.email : 'Someone', subject, at: new Date(+last.internalDate || Date.now()).toISOString(), msg: String(last.id || '') };
-    });
+    }).filter(Boolean) as { id: string; from: string; subject: string; at: string; msg: string }[];
     return { historyId: String(historyId), items };
   };
   const key = 'gmail:newmail:' + userId;

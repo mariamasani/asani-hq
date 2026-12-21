@@ -10,7 +10,14 @@ export type TagRule = { tag: string; colour?: string; addresses: string[]; domai
 // someone the records already know: a supplier, an influencer or a press contact
 export type KnownContact = { email: string; name: string; tag: string; collection: string; id: string };
 
-export const TAG_COLOURS = ['#C9A6B4', '#B8C7B0', '#E6C9A8', '#A9BCD0', '#D8B4A0', '#C4B5D6', '#E3D49A', '#A8C8C4'];
+// soft, girly pastels; the first is Aṣani's own petal pink
+export const BRAND_PINK = '#F3C6D0';
+export const TAG_COLOURS = [BRAND_PINK, '#E9A8C4', '#D7BDF0', '#FBC9B4', '#F6B3D2', '#C8B6F2', '#FADADD', '#EFB7C8', '#F9D5E5', '#E6C3F0'];
+// the tags you'll see most each have their own colour, so none of them share one
+const PRESET_COLOURS: Record<string, string> = {
+  customer: BRAND_PINK, manufacturer: '#D7BDF0', supplier: '#FBC9B4', packaging: '#F6B3D2', pr: '#E9A8C4',
+  influencer: '#C8B6F2', agency: '#F9D5E5', designer: '#EFB7C8',
+};
 // tags that come from records, with the record kind they come from
 export const RECORD_TAGS: Record<string, string> = {
   manufacturer: 'Manufacturer', 'packaging supplier': 'Packaging', 'raw material supplier': 'Supplier', other: 'Supplier',
@@ -176,7 +183,7 @@ export function allTags(known: KnownContact[], rules: TagRule[], used: string[] 
   const out: { tag: string; colour: string; source: 'records' | 'rule' | 'manual' }[] = [];
   const add = (tag: string, source: typeof out[number]['source'], colour?: string) => {
     if (out.some(t => t.tag.toLowerCase() === tag.toLowerCase())) return;
-    out.push({ tag, source, colour: colour || TAG_COLOURS[hashOf(tag) % TAG_COLOURS.length] });
+    out.push({ tag, source, colour: colour || PRESET_COLOURS[tag.toLowerCase()] || TAG_COLOURS[hashOf(tag) % TAG_COLOURS.length] });
   };
   for (const k of known) add(k.tag, 'records');
   for (const r of rules) add(r.tag, 'rule', r.colour);

@@ -2621,7 +2621,7 @@ table.t th { color: var(--ink-3); }
 .ib-row.unread .ib-from, .ib-row.unread .ib-subject { font-weight: 650; color: var(--ink); }
 .ib-row.unread { box-shadow: inset 2px 0 0 var(--accent-pink); }
 .ib-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.ib-tag { --tag: #D9CFD4; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 550; color: color-mix(in srgb, var(--tag) 30%, var(--ink)); background: color-mix(in srgb, var(--tag) 32%, #fff); border: 1px solid color-mix(in srgb, var(--tag) 70%, #fff); border-radius: 99px; padding: 1px 9px; line-height: 1.45; margin: 0 4px 0 0; }
+.ib-tag { --tag: #F3C6D0; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--tag) 22%, var(--ink)); background: color-mix(in srgb, var(--tag) 78%, #fff); border: 1px solid var(--tag); border-radius: 99px; padding: 1px 9px; line-height: 1.45; margin: 0 4px 0 0; }
 .ib-tag i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
 .ib-star { flex: none; border: 0; background: none; cursor: pointer; color: color-mix(in srgb, var(--ink) 28%, #fff); padding: 12px 4px; display: inline-flex; }
 .ib-star svg { width: 15px; height: 15px; }

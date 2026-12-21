@@ -2261,6 +2261,16 @@ describe('Inbox', () => {
     expect(await page.textContent('.ib-list')).not.toContain('Loading emails');
   });
 
+  it('a long conversation opens on its newest email, at the top, with the earlier ones folded underneath', async () => {
+    await visit('/inbox?t=th3', '.ib-msg');
+    const heads = await page.$$eval('.ib-msg', m => m.map(x => ({ who: x.querySelector('.ib-msg-who b')!.textContent, open: x.classList.contains('open') })));
+    expect(heads).toEqual([{ who: 'Mariam', open: true }, { who: 'Lee Park', open: false }]);
+    await expect.poll(() => page.frameLocator('.ib-msg.open .ib-frame').locator('body').textContent()).toContain('These are lovely.');
+    // an earlier one opens when clicked
+    await page.click('.ib-msg:nth-child(2) .ib-msg-head');
+    await page.waitForFunction(() => document.querySelectorAll('.ib-msg.open').length === 2);
+  });
+
   it('a tag added by hand can become a rule for everyone at that company', async () => {
     await visit('/inbox?t=th3', '.ib-read-head h2');
     expect(await page.$$eval('.ib-read-tags .ib-tag', t => t.length)).toBe(0);
@@ -2301,6 +2311,10 @@ describe('Inbox', () => {
     const pill = await page.$eval('.ib-row[data-thread="th1"] .ib-tag', e => ({ bg: getComputedStyle(e).backgroundColor, tag: e.getAttribute('style') }));
     expect(pill.tag).toContain('--tag');
     expect(pill.bg).not.toBe('rgba(0, 0, 0, 0)');
+    // soft pastels, with Customer in Aṣani's petal pink, and no two of the usual tags alike
+    expect(await page.getAttribute('.ib-row[data-thread="th2"] .ib-tag', 'style')).toContain('#F3C6D0');
+    const colours = await page.$$eval('.ib-tag-list .ib-tag-item i', d => d.map(x => (x as HTMLElement).style.background));
+    expect(new Set(colours).size).toBe(colours.length);
     const names = () => page.$$eval('.ib-tag-list .ib-tag-item', t => t.map(x => x.getAttribute('data-tag')));
     const first = await names();
     expect(first.length).toBeGreaterThan(2);

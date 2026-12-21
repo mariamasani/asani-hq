@@ -4,7 +4,7 @@ import { api, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { Composer, type ComposeMode, type Sender } from '../compose';
 import { Drawer, Empty, I, Loading, NotConnected, PageHead } from '../ui';
-import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, replyRecipients, domainOf, hasRemoteImages, safeEmailHtml, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
+import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, BRAND_PINK, replyRecipients, domainOf, hasRemoteImages, safeEmailHtml, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
 
 // The Inbox: your own Gmail, live. Mailboxes (your main address and aliases like hello@) are told apart
 // by who an email was sent to; threads are tagged from the records you keep and your own rules.
@@ -151,7 +151,7 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   const [settings, setSettings] = useState(false);
   const [writing, setWriting] = useState<{ to?: string[] } | null>(null);
   const self = [...new Set([...status.mailboxes.map(m => m.address), ...status.senders.map(x => x.address)])];
-  const colour = (t: string) => status.tags.find(x => x.tag.toLowerCase() === t.toLowerCase())?.colour || '#D9CFD4';
+  const colour = (t: string) => status.tags.find(x => x.tag.toLowerCase() === t.toLowerCase())?.colour || BRAND_PINK;
   const loadMore = async () => {
     if (!next) return;
     try { const r = await api('/inbox/threads?' + query + '&page=' + encodeURIComponent(next)); setMore(m => [...m, ...r.threads]); setNext(r.next); } catch (e: any) { toast(e.message); }
@@ -360,10 +360,11 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
       <Composer key={reply + id} mode={reply} thread={th} senders={status.senders} self={self} onClose={() => setReply(null)}
         onSent={() => { setReply(null); t.reload(); onSent(); }} />
     </div>}
-    <div className="ib-msgs">{msgs.map((m, i) => {
-      const isOpen = i === msgs.length - 1 || expanded.has(m.id);
+    {/* newest first: the latest email is open at the top, earlier ones folded underneath */}
+    <div className="ib-msgs">{[...msgs].reverse().map((m, i) => {
+      const isOpen = i === 0 || expanded.has(m.id);
       return <article key={m.id} className={'ib-msg' + (isOpen ? ' open' : '')}>
-        <button className="ib-msg-head" onClick={() => i < msgs.length - 1 && setExpanded(s => { const n = new Set(s); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })} aria-expanded={isOpen}>
+        <button className="ib-msg-head" onClick={() => i > 0 && setExpanded(s => { const n = new Set(s); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })} aria-expanded={isOpen}>
           <span className="ib-avatar">{who(m.from).slice(0, 1).toUpperCase()}</span>
           <span className="ib-msg-who"><b>{who(m.from)}</b> <span className="muted">{m.from?.email}</span>
             {isOpen ? <small>to {[...m.to, ...m.cc].map(a => self.includes(a.email) ? 'you' + (status.mailboxes.length > 1 ? ` (${a.email})` : '') : who(a)).join(', ')}</small> : <small>{m.snippet}</small>}</span>
@@ -437,7 +438,7 @@ function TagPicker({ options, pick }: { options: Tag[]; pick: (tag: string) => v
       <ul role="listbox" aria-label="Tags">
         {choices.map((c, i) => <li key={(c.make ? '+' : '') + c.tag} role="option" aria-selected={i === active}
           className={i === active ? 'on' : ''} onMouseEnter={() => setActive(i)} onMouseDown={e => { e.preventDefault(); choose(c.tag); }}>
-          {c.make ? <span className="ib-tag-make">{I.plus}Make “{c.tag}”</span> : <span className="ib-tag" style={tagStyle(c.colour || '#D9CFD4')}>{c.tag}</span>}
+          {c.make ? <span className="ib-tag-make">{I.plus}Make “{c.tag}”</span> : <span className="ib-tag" style={tagStyle(c.colour || BRAND_PINK)}>{c.tag}</span>}
         </li>)}
         {!choices.length && <li className="ib-tag-none tiny muted">{options.length ? 'No tag matches' : 'Type a name to make your first tag'}</li>}
       </ul>
