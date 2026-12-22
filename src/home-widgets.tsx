@@ -20,7 +20,7 @@ export const WIDGETS: { key: WidgetKey; title: string; needs?: 'inbox' | 'commer
   { key: 'stock', title: 'Stock watch', needs: 'commerce' },
   { key: 'target', title: 'Monthly target', needs: 'commerce' },
   { key: 'launches', title: 'Launches and campaigns', desktopOnly: true },
-  { key: 'quote', title: 'Daily inspiration' },
+  { key: 'quote', title: 'Daily inspiration', wide: true },
 ];
 const DEFAULT_ORDER: Record<Device, WidgetKey[]> = {
   phone: ['inbox', 'agenda', 'stock', 'target', 'quote', 'tasks', 'launches'],

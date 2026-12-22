@@ -203,6 +203,8 @@ describe('Commerce with Shopify connected', () => {
     expect(at('inbox').w).toBeGreaterThan(at('agenda').w * 1.8);                      // Priority inbox spans two columns
     expect(at('agenda').y).toBe(at('inbox').y);                                         // the agenda beside it
     expect(at('tasks').y).toBeGreaterThan(at('inbox').y); expect(new Set(cards.slice(2, 5).map(c => c.y)).size).toBe(1); // then three across
+    expect(at('quote').w).toBeGreaterThan(at('stock').w * 1.8);                       // Daily inspiration spans two, to the right of launches
+    expect(at('quote').y).toBe(at('launches').y); expect(at('quote').x).toBeGreaterThan(at('launches').x);
     // colours as on a phone: pale pink inbox, baby blue inspiration
     const bg = (w: string) => page.$eval(`.hw-list [data-widget=${w}]`, e => getComputedStyle(e).backgroundColor);
     expect(new Set([await bg('inbox'), await bg('quote'), await bg('stock')]).size).toBe(3);
