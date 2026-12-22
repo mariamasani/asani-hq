@@ -533,6 +533,27 @@ describe('Inbox', () => {
     }
   }, 40000);
 
+  it('Home on a phone: the Priority inbox shows unread important mail, with sender, subject and priority, and opens it', async () => {
+    state.threads.push({ id: 'th12', labels: ['INBOX', 'UNREAD', 'IMPORTANT'], messages: [{ id: 'ms12', from: 'Anne Hub <anne@hub.test>', to: 'me@asani.test', subject: 'Body oil formulation v2', date: new Date(Date.now() - 1800000).toISOString(), text: 'Revised formula attached.' }] });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    const p = await ctx.newPage();
+    try {
+      await p.goto(base + '/'); await p.waitForSelector('[data-widget=inbox] .hw-mail');
+      const row = p.locator('[data-widget=inbox] button[data-thread=th12]');
+      expect(await row.locator('.hw-mail-top b').textContent()).toBe('Anne Hub');
+      expect(await row.locator('.hw-mail-subj').textContent()).toBe('Body oil formulation v2');
+      expect(await row.locator('.hw-prio').textContent()).toBe('Important');
+      // only unread mail that matters: the plain unread enquiry (th2) isn't here
+      expect(await p.locator('[data-widget=inbox] button[data-thread=th2]').count()).toBe(0);
+      await p.screenshot({ path: `${shots}/home-phone-inbox.png` });
+      await row.tap();
+      await p.waitForURL(u => new URL(u).pathname === '/inbox' && new URL(u).searchParams.get('t') === 'th12');
+      await p.waitForSelector('.ib-read-head h2:has-text("Body oil formulation v2")');
+      await expect.poll(() => state.threads.find(t => t.id === 'th12')!.labels.includes('UNREAD')).toBe(false);
+    } finally { await ctx.close(); state.threads = state.threads.filter(t => t.id !== 'th12'); }
+  }, 40000);
+
   it('on a phone: an email never scrolls on its own, each email has its own reply arrow, and iPhone autofill stays out', async () => {
     const wide = '<p>Hi Mariam, the formula is attached.</p><table width="900" style="width:900px"><tr><td>Jojoba oil</td><td>40%</td><td>Simmondsia Chinensis Seed Oil</td></tr></table>'
       + Array.from({ length: 30 }, (_, i) => `<p>Line ${i + 1} of the notes.</p>`).join('') + '<p>Last line.</p>';
@@ -577,7 +598,12 @@ describe('Inbox', () => {
       // the bell's list closes on a tap on the email too
       await p.tap('button[aria-label="Notifications"]');
       await p.waitForSelector('.pop');
-      await p.touchscreen.tap(box.x + 20, box.y + 15);
+      // a spot on the email that the bell's list doesn't cover (it's longer when there's more to say)
+      const pop = (await p.locator('.pop').boundingBox())!;
+      const spot = { x: box.x + 20, y: Math.min(box.y + box.height - 10, 830, Math.max(box.y + 15, pop.y + pop.height + 20)) };
+      expect(spot.y).toBeGreaterThan(pop.y + pop.height);
+      expect(await p.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className, [spot.x, spot.y])).toMatch(/ib-frame/);
+      await p.touchscreen.tap(spot.x, spot.y);
       await p.waitForSelector('.pop', { state: 'detached' });
       // and so does tapping the arrow again
       await p.tap('.ib-msg:first-child .ib-msg-reply button'); await p.waitForSelector('.ib-msg-menu');

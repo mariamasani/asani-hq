@@ -351,6 +351,34 @@ describe('the Inbox API with Gmail connected', () => {
     } finally { state.threads = keep; }
   });
 
+  it('Priority inbox on Home: unread mail from favourites, then starred, then Gmail’s Important, never read or ordinary mail', async () => {
+    // favourites are first made from your starred conversations once; done here before the new mail arrives (Lee is one)
+    expect((await json('/inbox/contacts')).body.find((c: any) => c.email === 'lee@studio.test').favourite).toBe(true);
+    const keep = state.threads;
+    state.threads = [...keep,
+      { id: 'pImp', labels: ['INBOX', 'UNREAD', 'IMPORTANT'], messages: [{ id: 'pi1', from: 'Bank <alerts@bank.test>', to: 'me@asani.test', subject: 'Payment received', date: ago(1), text: 'You were paid.' }] },
+      { id: 'pStar', labels: ['INBOX', 'UNREAD', 'STARRED'], messages: [{ id: 'ps1', from: 'Rae <rae@shop.test>', to: 'hello@asani.test', deliveredTo: 'me@asani.test', subject: 'Wholesale order', date: ago(3), text: 'Twelve units please.' }] },
+      { id: 'pTop', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'pt1', from: 'Lee <lee@studio.test>', to: 'me@asani.test', subject: 'Final proofs', date: ago(6), text: 'Ready to print.' }] },
+      { id: 'pRead', labels: ['INBOX', 'IMPORTANT'], messages: [{ id: 'pr1', from: 'Bank <alerts@bank.test>', to: 'me@asani.test', subject: 'Statement', date: ago(0.5), text: 'Read already.' }] },
+      { id: 'pMine', labels: ['SENT', 'UNREAD', 'IMPORTANT'], messages: [{ id: 'pm1', from: 'me@asani.test', to: 'ana@lumilabs.test', subject: 'Note to self', date: ago(0.2), text: 'Mine.' }] }];
+    try {
+      const r = await json('/inbox/priority');
+      expect(r.status).toBe(200);
+      expect(r.body.connected).toBe(true);
+      // t1 (unread, but from nobody special) is left out; so are read mail and mail you sent
+      expect(r.body.items.map((i: any) => [i.id, i.priority, i.from.name, i.subject])).toEqual([
+        ['pTop', 'top', 'Lee', 'Final proofs'], ['pStar', 'starred', 'Rae', 'Wholesale order'], ['pImp', 'important', 'Bank', 'Payment received']]);
+      expect(r.body.items[1].mailbox).toBe('hello@asani.test');
+      // within a level, newest first
+      state.threads.push({ id: 'pStar2', labels: ['INBOX', 'UNREAD', 'STARRED'], messages: [{ id: 'ps2', from: 'Kit <kit@box.test>', to: 'me@asani.test', subject: 'Packaging quote', date: ago(2), text: 'Quote attached.' }] });
+      expect((await json('/inbox/priority')).body.items.map((i: any) => i.id + ':' + i.priority)).toEqual(['pTop:top', 'pStar2:starred', 'pStar:starred', 'pImp:important']);
+      // only reading: nothing is marked read by looking
+      expect(g.calls.some(c => c.method === 'POST')).toBe(false);
+      // someone without Gmail connected is told so
+      expect((await json('/inbox/priority', 'GET', undefined, other.cookie)).body).toMatchObject({ connected: false, items: [] });
+    } finally { state.threads = keep; }
+  });
+
   it('new mail becomes a notification in the bell, and goes once it’s read', async () => {
     const before = state.threads.map(t => ({ ...t, labels: [...t.labels] }));
     state.threads.push({ id: 'fresh', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'fr1', from: 'Nadia Khan <nadia@shop.test>', to: 'hello@asani.test', subject: 'Restock date?', date: ago(0.1), text: 'When?' }] });

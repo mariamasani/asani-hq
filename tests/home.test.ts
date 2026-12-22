@@ -23,6 +23,21 @@ describe('quote of the day', () => {
   });
 });
 
+describe('Home widgets on a phone', () => {
+  it('the monthly target’s pace is worked out from the days gone in the month', async () => {
+    const { targetProgress } = await import('../src/home-widgets');
+    const mid = new Date(2026, 3, 15, 12);   // 15 April: half of a 30-day month gone
+    expect(targetProgress(5000, 10000, mid)).toMatchObject({ pct: 50, toGo: 5000, daysLeft: 15, ahead: true, gap: 0, done: false });
+    expect(targetProgress(4000, 10000, mid)).toMatchObject({ ahead: false, gap: 1000 });
+    expect(targetProgress(12000, 10000, mid)).toMatchObject({ pct: 100, toGo: 0, done: true });
+  });
+  it('your saved layout is kept, a widget added later appears at the end, and unknown ones are ignored', async () => {
+    const { layoutFrom, WIDGETS } = await import('../src/home-widgets');
+    expect(layoutFrom(undefined)).toEqual({ order: WIDGETS.map(w => w.key), hidden: [] });
+    expect(layoutFrom({ order: ['quote', 'bogus', 'target'], hidden: ['stock', 'nope'] })).toEqual({ order: ['quote', 'target', 'inbox', 'agenda', 'stock'], hidden: ['stock'] });
+  });
+});
+
 describe('globe day and night', () => {
   it('is pearl and blush by day and midnight blue at night, by the local hour', async () => {
     const { globeMode } = await import('../src/globe');
@@ -96,6 +111,22 @@ describe('Home with Shopify', () => {
     for (const k of ['today', 'yesterday', 'week', 'month']) expect(d.sales).toHaveProperty(k);
     expect(d.projectDates.map((x: any) => x.title)).toEqual(['Logo signed off · Rebrand', 'Rebrand deadline']);
     expect(d.productLaunches).toEqual([expect.objectContaining({ name: 'Night balm', date: day(30) })]);
+  });
+
+  it('the monthly revenue target: set by someone who may, kept, audited, and checked', async () => {
+    const put = (body: any, cookie = admin.cookie) => call(env, '/home/target', { method: 'PUT', cookie, ...j(body) });
+    let d = await (await call(env, '/overview', { cookie: admin.cookie })).json() as any;
+    expect(d).toMatchObject({ target: null, canSetTarget: true });
+    expect((await put({ amount: 12500.456 })).status).toBe(200);
+    d = await (await call(env, '/overview', { cookie: admin.cookie })).json() as any;
+    expect(d.target).toEqual({ amount: 12500.46 });
+    for (const bad of [0, -5, 'lots']) expect((await put({ amount: bad })).status).toBe(400);
+    // a role without sales can't see it or change it
+    expect((await put({ amount: 1 }, viewer.cookie)).status).toBe(403);
+    expect((await (await call(env, '/overview', { cookie: viewer.cookie })).json() as any)).toMatchObject({ target: null, canSetTarget: false });
+    const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_id = 'revenue_target' ORDER BY rowid").all<any>();
+    expect(log.results.map(r => r.summary)).toEqual(['Set the monthly revenue target to 12500.46']);
+    expect((await (await put({ amount: null })).json() as any).target).toBeNull();
   });
 });
 

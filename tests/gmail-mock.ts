@@ -42,7 +42,7 @@ function matches(t: MockThread, tok: string, me = '', self: string[] = []): bool
   switch (op) {
     // labels belong to each message (a message can be in the Bin on its own); a thread without its own per-message labels shares the thread's
     case 'in': return has(val === 'inbox' ? 'INBOX' : val === 'sent' ? 'SENT' : val.toUpperCase());
-    case 'is': return val === 'starred' ? has('STARRED') : val === 'unread' ? has('UNREAD') : false;
+    case 'is': return val === 'starred' ? has('STARRED') : val === 'unread' ? has('UNREAD') : val === 'important' ? has('IMPORTANT') : false;
     case 'from': return any(m => m.from);
     case 'to': return any(m => m.to);
     case 'cc': return any(m => m.cc);

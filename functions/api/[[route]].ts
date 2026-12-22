@@ -1423,6 +1423,13 @@ app.get('/inbox/threads', async c => {
   catch (e) { return inboxError(c, e); }
 });
 // the regular check for new mail: Gmail's change counter, so the page reloads only when something changed
+// Home's Priority inbox: unread mail from your favourites, starred or marked Important by Gmail
+app.get('/inbox/priority', async c => {
+  const u = c.get('user');
+  const st = await gmail_.gmailState(c.env, u.id);
+  if (!st.connected) return c.json({ connected: false, available: st.available, items: [] });
+  try { return c.json({ connected: true, ...await gmail_.priorityMail(c.env, u.id) }); } catch (e) { return inboxError(c, e); }
+});
 app.get('/inbox/changes', async c => {
   try { return c.json(await gmail_.changes(c.env, c.get('user').id)); } catch (e) { return inboxError(c, e); }
 });
@@ -1707,6 +1714,18 @@ app.get('/home/globe', async c => {
   if (!may(c, 'commerce')) return forbid(c);
   try { return c.json(await orderLocations(c.env)); } catch (e) { return fail(c, e); }
 });
+// the monthly revenue target shown on Home: one figure, the same each month until changed
+app.put('/home/target', async c => {
+  if (!may(c, 'commerce', 'edit')) return forbid(c, 'Your role can’t set the revenue target.');
+  const { amount } = await c.req.json<any>().catch(() => ({}));
+  const n = amount === null || amount === '' ? null : Math.round(Number(amount) * 100) / 100;
+  if (n !== null && !(Number.isFinite(n) && n > 0 && n < 1e10)) return c.json({ error: 'Enter a target above zero.' }, 400);
+  const before = await getSetting<{ amount: number } | null>(c.env, 'revenue_target', null);
+  await setSetting(c.env, 'revenue_target', n === null ? null : { amount: n });
+  const u = c.get('user');
+  await audit(c.env, u.id, 'update', 'setting', 'revenue_target', n === null ? 'Removed the monthly revenue target' : `Set the monthly revenue target to ${n}`, { target: { from: before?.amount ?? null, to: n } }, ip(c));
+  return c.json({ target: n === null ? null : { amount: n } });
+});
 app.get('/overview', async c => {
   const u = c.get('user');
   const safe = async (p: () => Promise<any>) => { try { return await p(); } catch (e: any) { return { connected: true, error: e.message }; } };
@@ -1721,6 +1740,9 @@ app.get('/overview', async c => {
   const mine = tasks.filter((t: any) => t.status !== 'completed' && (!t.assignee || t.assignee === u.id));
   return c.json({
     sales: { today: strip(today), yesterday: strip(yesterday), week: strip(week), month: strip(month) },
+    // the monthly revenue target (set on Home), for those who can see sales
+    target: may(c, 'commerce') ? await getSetting<{ amount: number } | null>(c.env, 'revenue_target', null) : null,
+    canSetTarget: may(c, 'commerce', 'edit'),
     stock: stock && (stock.connected === false || stock.error ? stock : { connected: true, needsAction: stock.needsAction, products: stock.products.slice(0, 8) }),
     tasks: {
       today: mine.filter((t: any) => t.due && t.due.slice(0, 10) === todayKey).sort((a: any, b: any) => a.due.localeCompare(b.due)),

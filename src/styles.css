@@ -2901,3 +2901,93 @@ table.t th { color: var(--ink-3); }
 .ib-msg-menu button:hover, .ib-msg-menu button:focus-visible { background: var(--sunken); }
 .ib-msg .ib-replies { margin: 0 0 16px 40px; }
 @media (max-width: 700px) { .ib-msg .ib-replies { margin-left: 0; } }
+
+/* ── Home: the globe's wrapper and the order figures (desktop draws them over the globe, as before) ── */
+.hg-globe { position: absolute; inset: 0; }
+.hg-info { display: contents; }
+
+/* ── Home on a phone: a small globe beside today's orders, revenue in one row, then the widgets ── */
+.home-phone .home-band { grid-template-columns: 1fr; border-radius: 18px; }
+.hero-globe.compact { background: #FFFDFC; }
+.hero-globe.compact.night { background: #4A2C4E; }
+.hero-globe.compact { aspect-ratio: auto; display: grid; grid-template-columns: 144px minmax(0, 1fr); align-items: center; gap: 16px; padding: 14px 16px; border-right: 0; border-bottom: 1px solid var(--line); }
+.hero-globe.compact .hg-globe { position: relative; inset: auto; width: 144px; height: 144px; margin: -8px 0 -8px -10px; }
+.hero-globe.compact .hg-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.hero-globe.compact .hg-top, .hero-globe.compact .hg-figs, .hero-globe.compact .hg-foot { position: static; }
+.hero-globe.compact .hg-top { flex-direction: column; align-items: flex-start; gap: 2px; }
+.hero-globe.compact .hg-figs { flex-direction: column; gap: 8px; }
+.hero-globe.compact .hg-value { font-size: 24px; }
+.home-perf.compact { padding: 14px 16px 16px; gap: 10px; }
+.home-perf.compact .hp-figs { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+.home-perf.compact .hp-fig { padding: 0 10px; border-left: 1px solid var(--line); gap: 2px; }
+.home-perf.compact .hp-fig:first-child { padding-left: 0; border-left: 0; }
+.home-perf.compact .hp-label { font-size: 11px; }
+.home-perf.compact .hp-value { font-size: 19px; font-weight: 400; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-perf.compact .hp-sub { font-size: 11px; display: flex; flex-direction: column; gap: 1px; }
+.home-perf.compact .hp-sub .chg { font-size: 11px; }
+.home-perf.compact .chg-vs, .home-perf.compact .chg.none { display: none; }
+
+/* the widget area */
+.hw-list { display: flex; flex-direction: column; gap: 12px; }
+.hw-card { padding: 14px 16px 12px; border-radius: 18px; min-width: 0; }
+.hw-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.hw-head h3 { margin: 0; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; font-weight: 600; color: var(--accent-pink); }
+.hw-empty { margin: 4px 0 2px; }
+.hw-mail, .hw-agenda, .hw-stock { list-style: none; margin: 0; padding: 0; }
+.hw-mail li + li, .hw-agenda li + li, .hw-stock li + li { border-top: 1px solid var(--line-2); }
+.hw-mail button, .hw-agenda button, .hw-stock a { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 0; cursor: pointer; color: var(--ink); font-size: 13.5px; -webkit-tap-highlight-color: transparent; }
+.hw-mail button:focus-visible, .hw-agenda button:focus-visible, .hw-stock a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+.hw-av { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; color: var(--accent-pink); background: var(--blush-50); }
+.hw-mail-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.hw-mail-top { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.hw-mail-top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hw-mail-top time { flex: none; margin-left: auto; font-size: 11.5px; color: var(--ink-3); }
+.hw-mail-subj { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hw-prio { flex: none; font-size: 10.5px; font-weight: 600; padding: 3px 8px; border-radius: 99px; white-space: nowrap; }
+.hw-prio.top { background: var(--blush-50); color: var(--accent-pink); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-pink) 22%, transparent); }
+.hw-prio.starred { background: var(--butter-100); color: var(--butter-deep); }
+.hw-prio.important { background: var(--sunken); color: var(--ink-2); }
+.hw-more { padding: 8px 0 2px; font-size: 12.5px; }
+.hw-more a { color: var(--accent-pink); text-decoration: none; font-weight: 600; }
+.hw-time { flex: none; width: 58px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.hw-time.late { color: var(--bad); font-weight: 600; }
+.hw-a-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hw-kind { flex: none; font-size: 10.5px; letter-spacing: .04em; color: var(--ink-3); }
+.hw-lede { margin: 0 0 2px; font-size: 13px; color: var(--ink-2); }
+.hw-lede b { color: var(--ink); font-weight: 600; }
+.hw-pill { flex: none; font-size: 10.5px; font-weight: 600; padding: 3px 8px; border-radius: 99px; }
+.hw-pill.low { background: var(--butter-100); color: var(--butter-deep); }
+.hw-pill.out { background: color-mix(in srgb, var(--bad) 10%, #fff); color: var(--bad); }
+.hw-left { flex: none; width: 52px; text-align: right; font-size: 12px; color: var(--ink-2); }
+.hw-target-figs { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 10px; }
+.hw-target-now { font-size: 26px; font-weight: 300; letter-spacing: -.02em; color: var(--ink); }
+.hw-target-of { font-size: 13px; color: var(--ink-3); }
+.hw-target-pct { margin-left: auto; font-size: 14px; font-weight: 600; color: var(--accent-pink); }
+.hw-bar { height: 8px; border-radius: 99px; background: var(--blush-50); overflow: hidden; }
+.hw-bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent-pink); transition: width .6s var(--ease); }
+.hw-target-sub { margin: 8px 0 2px; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
+.hw-target-sub .up { color: var(--sage-deep); font-weight: 600; } .hw-target-sub .down { color: var(--bad); font-weight: 600; }
+.hw-target-edit { margin-left: auto; }
+.hw-target-form label { display: flex; flex-direction: column; gap: 6px; color: var(--ink-2); }
+.hw-target-acts { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+.hw-quote { margin: 2px 0 0; }
+.hw-quote blockquote { margin: 0; font-size: 16px; line-height: 1.45; font-weight: 300; color: var(--ink); letter-spacing: -.005em; }
+.hw-quote figcaption { margin-top: 8px; font-size: 12px; color: var(--ink-3); display: flex; justify-content: space-between; align-items: baseline; }
+/* Customise: show, hide and reorder */
+.hw-edit { list-style: none; margin: 0; padding: 4px 14px; border-radius: 18px; }
+.hw-edit li { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.hw-edit li + li { border-top: 1px solid var(--line-2); }
+.hw-switch { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; }
+.hw-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.hw-track { flex: none; width: 36px; height: 22px; border-radius: 99px; background: var(--line); position: relative; transition: background .2s; }
+.hw-track::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .2s; }
+.hw-switch input:checked + .hw-track { background: var(--accent-pink); }
+.hw-switch input:checked + .hw-track::after { transform: translateX(14px); }
+.hw-switch input:focus-visible + .hw-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hw-move { display: flex; gap: 2px; }
+.hw-move .icon-btn { width: 32px; height: 32px; font-size: 15px; color: var(--ink-2); }
+.hw-move .icon-btn:disabled { opacity: .3; }
+/* desktop: the Priority inbox in two columns of rows */
+.home-inbox { padding: 6px 22px 10px; }
+@media (min-width: 901px) { .home-inbox .hw-mail { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; } .home-inbox .hw-mail li + li { border-top: 0; } .home-inbox .hw-mail li { border-bottom: 1px solid var(--line-2); } .home-inbox .hw-more { grid-column: 1 / -1; border: 0 !important; } }
+.hw-move .icon-btn, .hw-switch { -webkit-tap-highlight-color: transparent; }

@@ -25,7 +25,8 @@ const THEME = {
 
 };
 
-export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; label: string; mode: GlobeMode; onHover?: (p: GlobePlace | null, x: number, y: number) => void }) {
+// fit: the globe fills a small square (Home on a phone), centred, on the card's own background
+export function Globe({ places, label, mode, onHover, fit }: { places: GlobePlace[]; label: string; mode: GlobeMode; onHover?: (p: GlobePlace | null, x: number, y: number) => void; fit?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const data = useRef(places); data.current = places;
   const theme = useRef(mode); theme.current = mode;
@@ -33,6 +34,7 @@ export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; 
   const hovering = useRef(false);
   const hoverCb = useRef(onHover); hoverCb.current = onHover;
   const redraw = useRef<(() => void) | null>(null);
+  const fitted = useRef(!!fit); fitted.current = !!fit;
 
   useEffect(() => {
     const cv = ref.current; if (!cv) return;
@@ -49,13 +51,14 @@ export function Globe({ places, label, mode, onHover }: { places: GlobePlace[]; 
       if (!still && !hovering.current) rot += SPIN * dt / 1000;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       // the card's own background, so day and night each have their own sky
-      const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, T.bg[0]); bg.addColorStop(1, T.bg[1]);
-      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-      if (theme.current === 'night') for (const s of stars) {
+      const small = fitted.current;
+      if (small) ctx.clearRect(0, 0, w, h);
+      else { const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, T.bg[0]); bg.addColorStop(1, T.bg[1]); ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h); }
+      if (theme.current === 'night' && !small) for (const s of stars) {
         const a = 0.25 + 0.35 * (still ? 0.5 : 0.5 + 0.5 * Math.sin(t / 1400 + s.tw));
         ctx.fillStyle = `rgba(255, 236, 244, ${a})`; ctx.fillRect(s.x * w, s.y * h * 0.75, s.size, s.size);
       }
-      const R = Math.min(w, h) * 0.3, cx = w / 2, cy = h * 0.4;
+      const R = Math.min(w, h) * (small ? 0.37 : 0.3), cx = w / 2, cy = small ? h / 2 : h * 0.4;
 
       const halo = ctx.createRadialGradient(cx, cy, R * 0.95, cx, cy, R * 1.35);
       halo.addColorStop(0, T.halo); halo.addColorStop(1, T.haloOut);

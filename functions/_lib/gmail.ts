@@ -255,6 +255,41 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   return { threads: shown, next, mailboxes: boxes, failed };
 }
 
+// ── Priority inbox (Home) ────────────────────────────────────────────────
+// Unread emails that matter most, from Gmail itself: from your favourite people first (top priority), then ones
+// you've starred, then ones Gmail marks Important. Only mail you received; never anything you sent.
+export type PriorityLevel = 'top' | 'starred' | 'important';
+export type PriorityMail = { id: string; from: Addr; subject: string; snippet: string; date: string; priority: PriorityLevel; mailbox: string | null };
+const RANK: Record<PriorityLevel, number> = { top: 0, starred: 1, important: 2 };
+export async function priorityMail(env: Env, userId: string, limit = 6): Promise<{ items: PriorityMail[]; more: boolean }> {
+  const t = await token(env, userId);
+  const boxes = await mailboxes(env, userId, t);
+  const [known, p] = await Promise.all([knownContacts(env), prefs(env, userId)]);
+  const favs = await favourites(env, userId, t, boxes).catch(() => [] as string[]);
+  const self = boxes.map(b => b.address);
+  const q = `is:unread {is:important is:starred ${favs.slice(0, 40).map(e => 'from:' + e).join(' ')}} ${receivedQ(boxes)}`;
+  const list = await gget(t, '/threads?' + new URLSearchParams({ q, maxResults: '15' }));
+  const meta = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Delivered-To';
+  const got = await pool((list.threads || []).map((x: any) => x.id as string), 5, id => gget(t, `/threads/${id}?${meta}`).catch(() => null));
+  const favSet = new Set(favs);
+  const items: PriorityMail[] = [];
+  for (const th of got) {
+    if (!th) continue;
+    const unread = (th.messages || []).filter((m: any) => (m.labelIds || []).includes('UNREAD'));
+    const last = unread[unread.length - 1];
+    const from = last && parseAddrs(header(last, 'From'))[0];
+    if (!from || self.includes(from.email)) continue;
+    const labels = new Set((th.messages || []).flatMap((m: any) => m.labelIds || []));
+    const priority: PriorityLevel | null = unread.some((m: any) => parseAddrs(header(m, 'From')).some(a => favSet.has(a.email))) ? 'top'
+      : labels.has('STARRED') ? 'starred' : labels.has('IMPORTANT') ? 'important' : null;
+    if (!priority) continue;
+    const s = summarise(th, boxes, known, p.rules);
+    items.push({ id: th.id, from, subject: s.subject, snippet: decodeEntities(last.snippet || ''), date: new Date(+last.internalDate || Date.now()).toISOString(), priority, mailbox: s.mailbox });
+  }
+  items.sort((a, b) => RANK[a.priority] - RANK[b.priority] || b.date.localeCompare(a.date));
+  return { items: items.slice(0, limit), more: items.length > limit || !!list.nextPageToken };
+}
+
 async function pool<T, R>(items: T[], size: number, fn: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let i = 0;
