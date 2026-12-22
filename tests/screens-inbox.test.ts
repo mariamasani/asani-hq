@@ -506,8 +506,8 @@ describe('Inbox', () => {
       state.threads.push({ id: 'th8', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'ms8', from: 'Grace Obi <grace@shop.test>', to: 'hello@asani.test', subject: 'Is the balm vegan?', date: new Date().toISOString(), text: 'Thanks!' }] });
       await p.waitForSelector('.toast:has-text("Is the balm vegan?")', { timeout: 8000 });
       expect(await p.textContent('.toast')).toBe('💌 New email from Grace Obi: “Is the balm vegan?”');
-      await expect.poll(() => p.evaluate(() => (window as any).__alerts.map((a: any) => a.body))).toEqual(['Grace Obi: “Is the balm vegan?”']);
-      expect(await p.evaluate(() => (window as any).__alerts[0].t)).toBe('💌 New email · Aṣani HQ');
+      await expect.poll(() => p.evaluate(() => (window as any).__alerts.map((a: any) => a.body))).toEqual(['Thanks!']);
+      expect(await p.evaluate(() => (window as any).__alerts[0].t)).toBe('💌 Grace Obi · Is the balm vegan?');
       await p.waitForSelector('.dot-count');
       await p.waitForSelector('.note:has-text("Is the balm vegan?")');
       expect(await p.textContent('.note:has-text("Is the balm vegan?") .note-emoji')).toBe('💌');

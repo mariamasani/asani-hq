@@ -217,6 +217,9 @@ app.post('/gmail/push', async c => {
   try { c.executionCtx.waitUntil(work); } catch { await work; }
   return c.body(null, 204);
 });
+// like Gmail's own: the sender and subject in the bold title line, the first lines of the email underneath
+const mailAlert = (m: { id: string; from: string; subject: string; preview?: string }) => ({
+  title: `💌 ${m.from} · ${m.subject.slice(0, 120)}`, body: m.preview || 'New email', link: '/inbox?t=' + encodeURIComponent(m.id) });
 // new emails (from the last half hour, not yet alerted) go to the person's devices as 💌 alerts
 async function alertNewMail(env: Env, userId: string, site: string) {
   const u = await env.DB.prepare("SELECT settings FROM users WHERE id = ? AND status != 'disabled'").bind(userId).first<{ settings: string | null }>();
@@ -226,7 +229,7 @@ async function alertNewMail(env: Env, userId: string, site: string) {
   const since = Date.now() - 30 * 60000;
   const fresh = (await gmail_.newMail(env, userId, true)).filter(m => Date.parse(m.at) >= since).slice(0, 5);
   for (const m of fresh) await push.sendOnce(env, userId, 'm' + m.id + ':' + m.msg,
-    { title: '💌 New email', body: `${m.from}: “${m.subject.slice(0, 120)}”`, link: '/inbox?t=' + encodeURIComponent(m.id) }, site);
+    mailAlert(m), site);
 }
 
 // ═════════════════════════ everything below needs a session ═════════════════════════
@@ -1586,7 +1589,7 @@ async function mailNotes(c: Context<{ Bindings: Env; Variables: Vars }>, fresh =
   if (!may(c, 'inbox')) return [];
   try {
     if (!(await gmail_.gmailState(c.env, u.id)).connected) return [];
-    return (await gmail_.newMail(c.env, u.id, fresh)).map(m => ({ key: 'm' + m.id + ':' + m.msg, kind: 'mail', title: `New email from ${m.from}: “${m.subject.slice(0, 80)}”`, link: '/inbox?t=' + encodeURIComponent(m.id), at: m.at, read: false }));
+    return (await gmail_.newMail(c.env, u.id, fresh)).map(m => ({ key: 'm' + m.id + ':' + m.msg, kind: 'mail', title: `New email from ${m.from}: “${m.subject.slice(0, 80)}”`, alert: mailAlert(m), link: '/inbox?t=' + encodeURIComponent(m.id), at: m.at, read: false }));
   } catch { return []; }
 }
 // the bell's quick check for new mail, every minute: just the mail alerts, with what you've read or cleared

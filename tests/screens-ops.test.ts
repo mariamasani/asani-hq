@@ -445,12 +445,16 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     await expect.poll(() => new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getHours()).toBe(15);
     expect(new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getMinutes()).toBe(30);
     expect(+new Date(state.events.find(e => e.id === 'mine1')!.end.dateTime) - +new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime)).toBe(3600000);  // still an hour
-    // the unscheduled task, dropped on today at 11:00
+    // the unscheduled task, dropped on today at a free hour: 11:00, or 06:00 when the "soon" packaging call sits there
+    const callHour = new Date(state.events.find(e => e.id === 'call1')!.start.dateTime).getHours();
+    const free = Math.abs(callHour - 11) <= 1 ? 6 : 11;
     const today = page.locator('.tg .colm').nth(await page.$$eval('.tg .h', (hs, d) => hs.findIndex(h => h.textContent!.endsWith(' ' + d)) - 1, String(new Date().getDate())));
-    await page.locator('.pl-drag-list li').first().dragTo(today.locator('.slot').nth(11), { targetPosition: { x: 20, y: 2 } });
+    // (scrolled to the middle first: at some hours the slot sits under the sticky day headers)
+    await today.locator('.slot').nth(free).evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await page.locator('.pl-drag-list li').first().dragTo(today.locator('.slot').nth(free), { targetPosition: { x: 20, y: 2 } });
     await page.waitForSelector(`.tg .block[data-id="tasks:${rec.unscheduled.id}"]`);
     const t = ((await (await call(env, `/records/tasks/${rec.unscheduled.id}`, { cookie: adminCookie })).json()) as any);
-    expect(new Date(t.due).getHours()).toBe(11);
+    expect(new Date(t.due).getHours()).toBe(free);
     expect(await page.locator('.pl-drag-list li').count()).toBe(0);
     // month view: a milestone dragged to another day moves on its project
     await page.click('.pl-toolbar .seg button:has-text("Month")');
@@ -533,7 +537,8 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     expect(emptyCol.height).toBeLessThan(120);                     // no tall empty columns
     await page.locator(`.tk-card[data-id="${rec.today.id}"]`).dragTo(page.locator('.tk-col[data-status="awaiting approval"]'));
     await page.waitForSelector(`.tk-col[data-status="awaiting approval"] .tk-card[data-id="${rec.today.id}"]`);
-    expect(((await (await call(env, `/records/tasks/${rec.today.id}`, { cookie: adminCookie })).json()) as any).status).toBe('awaiting approval');
+    // (the card moves at once; the save follows a moment later)
+    await expect.poll(async () => ((await (await call(env, `/records/tasks/${rec.today.id}`, { cookie: adminCookie })).json()) as any).status).toBe('awaiting approval');
     await page.screenshot({ path: `${shots}/planner-board.png` });
     await page.click('.tk-filters .seg button:has-text("List")');
     expect(errors).toEqual([]);

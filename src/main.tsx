@@ -78,7 +78,8 @@ function Bell() {
       if (fresh.length) {
         toast(`${noteEmoji('mail')} ${fresh.length === 1 ? fresh[0].title : `${fresh.length} new emails`}`);
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') for (const n of fresh.slice(0, 3)) {
-          try { const d = new Notification(`${noteEmoji('mail')} New email · Aṣani HQ`, { body: n.title.replace(/^New email from /, ''), tag: n.key, icon: '/favicon.png' }); d.onclick = () => { window.focus(); nav(n.link); d.close(); }; } catch { /* not allowed here */ }
+          // the same as the alerts that arrive with the app closed: sender and subject, then the first lines
+          try { const d = new Notification(n.alert?.title || `${noteEmoji('mail')} ${n.title}`, { body: n.alert?.body || '', tag: n.key, icon: '/apple-touch-icon.png' }); d.onclick = () => { window.focus(); nav(n.link); d.close(); }; } catch { /* not allowed here */ }
         }
       }
     }

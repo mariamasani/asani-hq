@@ -64,7 +64,7 @@ describe('instant alerts (Web Push)', () => {
       .bind(admin.id, Math.floor(Date.now() / 1000) + 3600, 'openid email https://www.googleapis.com/auth/gmail.modify').run();
     Object.assign(state, {
       sendAs: [{ sendAsEmail: 'me@asani.test', isPrimary: true }, { sendAsEmail: 'hello@asani.test' }],
-      threads: [{ id: 'p1', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'pm1', from: '"Grace Obi" <grace@shop.test>', to: 'me@asani.test', subject: 'Is the balm vegan?', date: ago(1), text: 'Hi!' }] }],
+      threads: [{ id: 'p1', labels: ['INBOX', 'UNREAD'], messages: [{ id: 'pm1', from: '"Grace Obi" <grace@shop.test>', to: 'me@asani.test', subject: 'Is the balm vegan?', date: ago(1), text: 'Hi! I&#39;m looking for a gift &amp; wondered whether the Cloud Balm is vegan.' }] }],
     });
     g = mockGmail(state);
     realFetch = globalThis.fetch;
@@ -159,7 +159,9 @@ describe('instant alerts (Web Push)', () => {
     expect((await gmailPush(token, pubsub('ME@asani.test'))).status).toBe(204);
     expect(pushed.length).toBe(1);
     expect(pushed[0].url).toBe(phone.endpoint);
-    expect(await phone.open(pushed[0].body)).toMatchObject({ title: '💌 New email', body: 'Grace Obi: “Is the balm vegan?”', link: '/inbox?t=p1' });
+    // like Gmail's: who and what in the bold title line, then the first lines of the email (with &#39; and &amp; read as text)
+    expect(await phone.open(pushed[0].body)).toMatchObject({ title: '💌 Grace Obi · Is the balm vegan?',
+      body: 'Hi! I\'m looking for a gift & wondered whether the Cloud Balm is vegan.', link: '/inbox?t=p1' });
     // Gmail reports the same change again (it does): no second alert
     await gmailPush(token, pubsub('me@asani.test'));
     expect(pushed.length).toBe(1);

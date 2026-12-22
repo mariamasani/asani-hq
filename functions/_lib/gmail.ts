@@ -282,8 +282,10 @@ export async function newMail(env: Env, userId: string, fresh = false) {
       if (!last) return null;   // only your own messages are unread: nothing new from anyone
       const from = parseAddrs(header(last, 'From'))[0];
       const subject = header(msgs[0] || {}, 'Subject') || '(no subject)';
-      return { id: th.id as string, from: from ? from.name || from.email : 'Someone', subject, at: new Date(+last.internalDate || Date.now()).toISOString(), msg: String(last.id || '') };
-    }).filter(Boolean).slice(0, 10) as { id: string; from: string; subject: string; at: string; msg: string }[];
+      // the first couple of lines, as Gmail's own preview (plain text, already without the quoted earlier emails' markup)
+      const preview = decodeEntities(String(last.snippet || '')).replace(/\s+/g, ' ').trim().slice(0, 180);
+      return { id: th.id as string, from: from ? from.name || from.email : 'Someone', subject, preview, at: new Date(+last.internalDate || Date.now()).toISOString(), msg: String(last.id || '') };
+    }).filter(Boolean).slice(0, 10) as { id: string; from: string; subject: string; preview: string; at: string; msg: string }[];
     return { historyId: String(historyId), items };
   };
   const key = 'gmail:newmail:' + userId;
