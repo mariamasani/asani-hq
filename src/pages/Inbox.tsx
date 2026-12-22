@@ -486,6 +486,8 @@ function ReplyMenu({ pick }: { pick: (m: ComposeMode) => void }) {
   const go = (m: ComposeMode) => { setOpen(false); pick(m); };
   return <div className="ib-msg-reply" ref={box}>
     <button type="button" className="icon-btn" aria-label="Reply to this email" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)}>{I.reply}</button>
+    {/* a tap anywhere closes it, the email itself included (it's in a frame, so the page wouldn't hear the tap) */}
+    {open && <div className="ib-msg-shade" aria-hidden="true" onPointerDown={e => { e.preventDefault(); setOpen(false); }} />}
     {open && <div className="ib-msg-menu pop" role="menu">
       <button role="menuitem" onClick={() => go('reply')}>{I.reply}Reply</button>
       <button role="menuitem" onClick={() => go('all')}>{I.replyAll}Reply all</button>
@@ -526,6 +528,8 @@ function MessageBody({ m }: { m: Message }) {
     let raf = 0; const again = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(fit); };
     if (w.ResizeObserver) new w.ResizeObserver(again).observe(b);
     b.addEventListener('load', again, true);
+    // a tap on the email tells the page too, so any open menu (the bell, your profile, a tag picker) closes
+    b.ownerDocument.addEventListener('pointerdown', () => frame.current?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })), true);
   };
   useEffect(() => { const on = () => fit(); window.addEventListener('resize', on); return () => window.removeEventListener('resize', on); }, []);
   return <div className="ib-msg-body">

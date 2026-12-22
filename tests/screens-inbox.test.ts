@@ -565,7 +565,23 @@ describe('Inbox', () => {
       await p.tap('.ib-msg:first-child .ib-msg-reply button');
       expect(await p.$$eval('.ib-msg:first-child .ib-msg-menu [role=menuitem]', b => b.map(x => x.textContent))).toEqual(['Reply', 'Reply all', 'Forward']);
       await p.screenshot({ path: `${shots}/inbox-phone-reply-menu.png` });
-      await p.tap('.ib-read-head h2');
+      const h2 = (await p.locator('.ib-read-head h2').boundingBox())!;
+      await p.touchscreen.tap(h2.x + 10, h2.y + 10);
+      await p.waitForSelector('.ib-msg-menu', { state: 'detached' });
+      // tapping on the email itself closes it too (the email is in a frame of its own)
+      await p.tap('.ib-msg:first-child .ib-msg-reply button');
+      const box = (await p.locator('.ib-msg:first-child .ib-frame').boundingBox())!;
+      expect(await p.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className, [box.x + 20, box.y + 15])).toMatch(/ib-frame|ib-msg-shade/);
+      await p.touchscreen.tap(box.x + 20, box.y + 15);
+      await p.waitForSelector('.ib-msg-menu', { state: 'detached' });
+      // the bell's list closes on a tap on the email too
+      await p.tap('button[aria-label="Notifications"]');
+      await p.waitForSelector('.pop');
+      await p.touchscreen.tap(box.x + 20, box.y + 15);
+      await p.waitForSelector('.pop', { state: 'detached' });
+      // and so does tapping the arrow again
+      await p.tap('.ib-msg:first-child .ib-msg-reply button'); await p.waitForSelector('.ib-msg-menu');
+      await p.tap('.ib-msg:first-child .ib-msg-reply button');
       await p.waitForSelector('.ib-msg-menu', { state: 'detached' });
       await p.tap('.ib-msg:first-child .ib-msg-reply button');
       await p.tap('.ib-msg-menu [role=menuitem]:has-text("Reply all")');
