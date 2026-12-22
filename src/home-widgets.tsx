@@ -103,33 +103,45 @@ export function PriorityInbox() {
   </ul>;
 }
 
-// ── Today's agenda: overdue and today's tasks, what's in the calendar still to come, and deadlines this week ──
-type ARow = { key: string; time: string; title: string; kind: string; late?: boolean; sort: string; go: () => void };
+// ── Today's agenda: this week as a strip (today highlighted, a dot on busy days), then everything on the chosen day ──
+type ARow = { key: string; time: string; title: string; kind: string; late?: boolean; past?: boolean; sort: string; go: () => void };
 function Agenda({ d }: { d: any }) {
   const { open, openItem, version } = useActions();
   const nav = useNavigate();
   const today = useMemo(() => new Date(), []);
-  const cal = useCalendar('day', today);
+  const cal = useCalendar('week', today);
   useEffect(() => { cal.reload(); }, [version]);
+  const todayKey = dayKey(today);
+  const [pick, setPick] = useState(todayKey);
+  const week = useMemo(() => { const s = new Date(today.getFullYear(), today.getMonth(), today.getDate()); s.setDate(s.getDate() - ((s.getDay() + 6) % 7)); return Array.from({ length: 7 }, (_, i) => new Date(s.getFullYear(), s.getMonth(), s.getDate() + i)); }, [today]);
   if (!d || !cal.data) return <Wait />;
-  const key = dayKey(today), week = dayKey(new Date(Date.now() + 7 * 86400000)), now = Date.now();
-  const short = (k: string) => new Date(k + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' });
-  const rows: ARow[] = [
-    ...d.tasks.overdue.map((t: any) => ({ key: 'o' + t.id, time: 'Overdue', title: t.title, kind: 'Task', late: true, sort: '0' + t.due, go: () => open('tasks', t.id) })),
-    // still to come today: finished meetings drop off
-    ...cal.data.items.filter((i: CalItem) => itemDay(i.start) === key && i.collection !== 'tasks' && (i.allDay || i.start.length <= 10 || +new Date(i.end || i.start) > now))
-      .map((i: CalItem) => ({ key: 'c' + i.collection + i.id, time: itemTime(i), title: i.title, kind: i.collection === 'google' || i.collection === 'events' ? 'Meeting' : i.collection === 'posts' ? 'Post' : i.collection === 'campaigns' ? 'Campaign' : 'Event', sort: '1' + (i.allDay || i.start.length <= 10 ? '00' : i.start), go: () => openItem(i) })),
-    ...d.tasks.today.map((t: any) => ({ key: 't' + t.id, time: t.due.length > 10 ? new Date(t.due).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'Today', title: t.title, kind: 'Task', sort: '2' + t.due, go: () => open('tasks', t.id) })),
-    ...d.tasks.upcoming.filter((t: any) => t.due.slice(0, 10) <= week).map((t: any) => ({ key: 'u' + t.id, time: short(t.due.slice(0, 10)), title: t.title, kind: 'Deadline', sort: '3' + t.due, go: () => open('tasks', t.id) })),
-    ...(d.projectDates || []).filter((x: any) => x.date <= week).map((x: any, i: number) => ({ key: 'p' + i + x.id, time: short(x.date), title: x.title, kind: 'Deadline', sort: '3' + x.date, go: () => nav('/planner/projects') })),
-    ...(d.productLaunches || []).filter((x: any) => x.date <= week).map((x: any) => ({ key: 'l' + x.id, time: short(x.date), title: x.name, kind: 'Launch', sort: '3' + x.date, go: () => nav(`/products/products/${x.id}`) })),
+  const now = Date.now();
+  const tasks = [...d.tasks.today, ...d.tasks.upcoming];
+  const hhmm = (iso: string) => iso.length > 10 ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'All day';
+  const kindOf = (c: string) => c === 'google' || c === 'events' ? 'Meeting' : c === 'posts' ? 'Post' : c === 'campaigns' ? 'Campaign' : 'Event';
+  const rowsFor = (k: string): ARow[] => [
+    ...(k === todayKey ? d.tasks.overdue.map((t: any) => ({ key: 'o' + t.id, time: 'Overdue', title: t.title, kind: 'Task', late: true, sort: '0' + t.due, go: () => open('tasks', t.id) })) : []),
+    ...cal.data!.items.filter((i: CalItem) => itemDay(i.start) === k && i.collection !== 'tasks')
+      .map((i: CalItem) => { const allDay = i.allDay || i.start.length <= 10;
+        return { key: 'c' + i.collection + i.id, time: itemTime(i), title: i.title, kind: kindOf(i.collection), past: k === todayKey && !allDay && +new Date(i.end || i.start) < now, sort: '1' + (allDay ? '00' : i.start), go: () => openItem(i) }; }),
+    ...tasks.filter((t: any) => t.due && itemDay(t.due) === k).map((t: any) => ({ key: 't' + t.id, time: t.due.length > 10 ? hhmm(t.due) : 'Due', title: t.title, kind: 'Task', sort: '1' + (t.due.length > 10 ? t.due : '00'), go: () => open('tasks', t.id) })),
+    ...(d.projectDates || []).filter((x: any) => x.date === k).map((x: any, i: number) => ({ key: 'p' + i + x.id, time: 'Due', title: x.title, kind: 'Deadline', sort: '1' + '00', go: () => nav('/planner/projects') })),
+    ...(d.productLaunches || []).filter((x: any) => x.date === k).map((x: any) => ({ key: 'l' + x.id, time: 'All day', title: x.name, kind: 'Launch', sort: '1' + '00', go: () => nav(`/products/products/${x.id}`) })),
   ].sort((a, b) => a.sort.localeCompare(b.sort));
-  const shown = rows.slice(0, 7);
-  if (!rows.length) return <p className="small muted hw-empty">Nothing on today, and no deadlines this week.</p>;
-  return <ul className="hw-agenda">{shown.map(r => <li key={r.key}><button onClick={r.go}>
-    <span className={'hw-time' + (r.late ? ' late' : '')}>{r.time}</span><span className="hw-a-title">{r.title}</span><span className="hw-kind">{r.kind}</span></button></li>)}
-    {rows.length > shown.length && <li className="hw-more"><Link to="/planner/calendar">{rows.length - shown.length} more in the Planner</Link></li>}
-  </ul>;
+  const rows = rowsFor(pick), shown = rows.slice(0, 7);
+  const label = pick === todayKey ? 'Today' : new Date(pick + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  return <div className="hw-agenda-wrap">
+    <div className="hw-week" role="group" aria-label="This week">{week.map(day => { const k = dayKey(day), busy = rowsFor(k).length > 0;
+      return <button key={k} className={'hw-day' + (k === todayKey ? ' today' : '') + (k === pick ? ' on' : '')} onClick={() => setPick(k)} aria-pressed={k === pick}
+        aria-current={k === todayKey ? 'date' : undefined} aria-label={day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) + (busy ? ', something on' : '')}>
+        <span className="hw-dow">{day.toLocaleDateString('en-GB', { weekday: 'narrow' })}</span><span className="hw-dnum num">{day.getDate()}</span><i className={busy ? 'on' : ''} /></button>; })}</div>
+    <div className="hw-day-label">{label}</div>
+    {!rows.length ? <p className="small muted hw-empty">{pick === todayKey ? 'Nothing on today.' : 'Nothing on this day.'}</p>
+      : <ul className="hw-agenda">{shown.map(r => <li key={r.key} className={r.past ? 'past' : ''}><button onClick={r.go}>
+        <span className={'hw-time' + (r.late ? ' late' : '')}>{r.time}</span><span className="hw-a-title">{r.title}</span><span className="hw-kind">{r.kind}</span></button></li>)}
+        {rows.length > shown.length && <li className="hw-more"><Link to={`/planner/calendar?date=${pick}`}>{rows.length - shown.length} more in the Planner</Link></li>}
+      </ul>}
+  </div>;
 }
 
 // ── Stock watch: products at or below their reorder point, from Shopify ──
@@ -151,7 +163,7 @@ function StockWatch({ d }: { d: any }) {
 export function targetProgress(revenue: number, target: number, now = new Date()) {
   const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate(), day = now.getDate();
   const expected = target * day / days;
-  return { pct: Math.min(100, revenue / target * 100), toGo: Math.max(0, target - revenue), daysLeft: days - day, ahead: revenue >= expected, gap: Math.abs(revenue - expected), done: revenue >= target };
+  return { pct: Math.min(100, revenue / target * 100), pacePct: Math.min(100, expected / target * 100), toGo: Math.max(0, target - revenue), daysLeft: days - day, ahead: revenue >= expected, gap: Math.abs(revenue - expected), done: revenue >= target };
 }
 function MonthlyTarget({ d, reload }: { d: any; reload: () => void }) {
   const { toast } = useSession();
@@ -177,11 +189,18 @@ function MonthlyTarget({ d, reload }: { d: any; reload: () => void }) {
   return <div className="hw-target">
     <div className="hw-target-figs"><span className="hw-target-now num">{money(revenue)}</span><span className="hw-target-of">of {money(target)}</span>
       <span className="hw-target-pct num">{Math.floor(revenue / target * 100)}%</span></div>
-    <div className="hw-bar" role="progressbar" aria-label="Progress to the monthly target" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p.pct)}><i style={{ width: p.pct + '%' }} /></div>
+    <Fill pct={p.pct} pace={p.pacePct} />
     <p className="hw-target-sub small">{p.done ? 'Target reached. ' : `${money(p.toGo)} to go · ${p.daysLeft} day${p.daysLeft === 1 ? '' : 's'} left. `}
       {!p.done && <span className={p.ahead ? 'up' : 'down'}>{p.ahead ? `Ahead of pace by ${money(p.gap)}` : `Behind pace by ${money(p.gap)}`}</span>}
       {d.canSetTarget && <button className="btn link sm hw-target-edit" onClick={() => { setVal(String(target)); setEdit(true); }}>Change</button>}</p>
   </div>;
+}
+// the bar fills up from empty to how far you are; the small mark is where you'd be at an even pace today
+function Fill({ pct, pace }: { pct: number; pace: number }) {
+  const [w, setW] = useState(0);
+  useEffect(() => { const r = requestAnimationFrame(() => setW(pct)); return () => cancelAnimationFrame(r); }, [pct]);
+  return <div className="hw-bar" role="progressbar" aria-label="Progress to the monthly target" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+    <i style={{ width: Math.max(w, w > 0 ? 3 : 0) + '%' }} /><b className="hw-pace" style={{ left: pace + '%' }} title="Where an even pace would be today" /></div>;
 }
 
 // ── Daily inspiration: the quote of the day; "Another" to read the next one ──

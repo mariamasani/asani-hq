@@ -292,6 +292,28 @@ describe('Commerce with Shopify connected', () => {
       await p.waitForSelector('[data-widget=inbox] .hw-empty:has-text("Connect Gmail")');
       expect(await p.textContent('[data-widget=agenda]')).toContain('Send samples to Lumi');
       expect(await p.textContent('[data-widget=agenda] li:has-text("Send samples to Lumi") .hw-kind')).toBe('Task');
+      // a week strip, Monday to Sunday, today highlighted (and marked busy), a line, then today
+      const days = await p.$$eval('[data-widget=agenda] .hw-day', b => b.map(x => ({ n: x.querySelector('.hw-dnum')!.textContent, today: x.getAttribute('aria-current') === 'date', bg: getComputedStyle(x.querySelector('.hw-dnum')!).backgroundColor, busy: x.querySelector('i')!.classList.contains('on') })));
+      expect(days).toHaveLength(7);
+      const t0 = new Date(), mon = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() - ((t0.getDay() + 6) % 7));
+      expect(days.map(x => x.n)).toEqual(Array.from({ length: 7 }, (_, i) => String(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i).getDate())));
+      const ti = (t0.getDay() + 6) % 7;
+      expect(days.filter(x => x.today)).toHaveLength(1); expect(days[ti].today).toBe(true); expect(days[ti].busy).toBe(true);
+      expect(days[ti].bg).not.toBe(days[(ti + 1) % 7].bg);
+      expect(await p.textContent('[data-widget=agenda] .hw-day-label')).toBe('Today');
+      expect(await p.$eval('[data-widget=agenda] .hw-day-label', e => getComputedStyle(e).borderTopStyle)).toBe('solid');
+      // another day shows that day; back to today
+      await p.tap(`[data-widget=agenda] .hw-day >> nth=${(ti + 1) % 7}`);
+      expect(await p.textContent('[data-widget=agenda] .hw-day-label')).not.toBe('Today');
+      expect(await p.textContent('[data-widget=agenda]')).not.toContain('Send samples to Lumi');
+      await p.tap(`[data-widget=agenda] .hw-day >> nth=${ti}`);
+      await p.waitForSelector('[data-widget=agenda] li:has-text("Send samples to Lumi")');
+      // Priority inbox in pale pink, Daily inspiration in baby blue (phone only)
+      const bg = (w: string) => p.$eval(`.hw-list [data-widget=${w}]`, e => getComputedStyle(e).backgroundColor);
+      const [pink, blue, plain] = [await bg('inbox'), await bg('quote'), await bg('stock')];
+      const rgb = (c: string) => c.match(/[\d.]+/g)!.map(Number);
+      expect(rgb(pink)[0]).toBeGreaterThan(rgb(pink)[2]); expect(rgb(blue)[2]).toBeGreaterThan(rgb(blue)[0]);
+      expect(new Set([pink, blue, plain]).size).toBe(3);
       // Stock watch: the products that need reordering, from Shopify
       await p.waitForSelector('[data-widget=stock] .hw-stock');
       expect(await p.$$eval('[data-widget=stock] .hw-stock li', l => l.map(x => [x.querySelector('.hw-a-title')!.textContent, x.querySelector('.hw-pill')!.textContent]))).toEqual([['Whipped body butter', 'Out of stock']]);
@@ -303,6 +325,10 @@ describe('Commerce with Shopify connected', () => {
       const month = (await (await call(env, '/overview', { cookie: adminCookie })).json() as any).sales.month.current.totalSales;
       expect(await p.textContent('[data-widget=target] .hw-target-of')).toBe('of £5,000');
       expect(Number(await p.getAttribute('[data-widget=target] .hw-bar', 'aria-valuenow'))).toBe(Math.round(Math.min(100, month / 50)));
+      // the bar fills up to how far along you are, with a mark for an even pace today
+      await expect.poll(() => p.$eval('[data-widget=target] .hw-bar', b => Math.round((b.querySelector('i') as HTMLElement).getBoundingClientRect().width / b.getBoundingClientRect().width * 100))).toBe(Math.max(3, Math.round(Math.min(100, month / 50))));
+      const t1 = new Date(), dim = new Date(t1.getFullYear(), t1.getMonth() + 1, 0).getDate();
+      expect(parseFloat(await p.$eval('[data-widget=target] .hw-pace', e => (e as HTMLElement).style.left))).toBeCloseTo(t1.getDate() / dim * 100, 1);
       expect(await p.textContent('[data-widget=target] .hw-target-sub')).toMatch(/to go · \d+ days? left\. (Ahead of|Behind) pace by £/);
       // Daily inspiration: today's quote, and another on request
       expect(await p.textContent('[data-widget=quote] blockquote')).toBe(`“${quoteOfTheDay().text}”`);

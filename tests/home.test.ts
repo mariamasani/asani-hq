@@ -27,7 +27,7 @@ describe('Home widgets on a phone', () => {
   it('the monthly target’s pace is worked out from the days gone in the month', async () => {
     const { targetProgress } = await import('../src/home-widgets');
     const mid = new Date(2026, 3, 15, 12);   // 15 April: half of a 30-day month gone
-    expect(targetProgress(5000, 10000, mid)).toMatchObject({ pct: 50, toGo: 5000, daysLeft: 15, ahead: true, gap: 0, done: false });
+    expect(targetProgress(5000, 10000, mid)).toMatchObject({ pct: 50, pacePct: 50, toGo: 5000, daysLeft: 15, ahead: true, gap: 0, done: false });
     expect(targetProgress(4000, 10000, mid)).toMatchObject({ ahead: false, gap: 1000 });
     expect(targetProgress(12000, 10000, mid)).toMatchObject({ pct: 100, toGo: 0, done: true });
   });

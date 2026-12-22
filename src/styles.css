@@ -2963,8 +2963,9 @@ table.t th { color: var(--ink-3); }
 .hw-target-now { font-size: 26px; font-weight: 300; letter-spacing: -.02em; color: var(--ink); }
 .hw-target-of { font-size: 13px; color: var(--ink-3); }
 .hw-target-pct { margin-left: auto; font-size: 14px; font-weight: 600; color: var(--accent-pink); }
-.hw-bar { height: 8px; border-radius: 99px; background: var(--blush-50); overflow: hidden; }
-.hw-bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent-pink); transition: width .6s var(--ease); }
+.hw-bar { position: relative; height: 14px; border-radius: 99px; background: var(--blush-50); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-pink) 14%, transparent); }
+.hw-pace { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 2px; background: var(--ink-3); }
+.hw-bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent-pink); transition: width 1s var(--ease); }
 .hw-target-sub { margin: 8px 0 2px; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
 .hw-target-sub .up { color: var(--sage-deep); font-weight: 600; } .hw-target-sub .down { color: var(--bad); font-weight: 600; }
 .hw-target-edit { margin-left: auto; }
@@ -2991,3 +2992,23 @@ table.t th { color: var(--ink-3); }
 .home-inbox { padding: 6px 22px 10px; }
 @media (min-width: 901px) { .home-inbox .hw-mail { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px; } .home-inbox .hw-mail li + li { border-top: 0; } .home-inbox .hw-mail li { border-bottom: 1px solid var(--line-2); } .home-inbox .hw-more { grid-column: 1 / -1; border: 0 !important; } }
 .hw-move .icon-btn, .hw-switch { -webkit-tap-highlight-color: transparent; }
+
+/* phone widgets: Priority inbox in pale pink, Daily inspiration in baby blue */
+.hw-list .hw-card[data-widget=inbox] { background: color-mix(in srgb, var(--blush-50) 75%, #fff); border-color: color-mix(in srgb, var(--accent-pink) 14%, transparent); }
+.hw-list .hw-card[data-widget=inbox] .hw-av, .hw-list .hw-card[data-widget=inbox] .hw-prio.top { background: #fff; }
+.hw-list .hw-card[data-widget=inbox] .hw-mail li + li { border-top-color: color-mix(in srgb, var(--accent-pink) 12%, transparent); }
+.hw-list .hw-card[data-widget=quote] { background: var(--powder-100); border-color: color-mix(in srgb, var(--powder) 30%, transparent); }
+.hw-list .hw-card[data-widget=quote] .hw-head h3 { color: color-mix(in srgb, var(--powder) 35%, var(--ink)); }
+.hw-list .hw-card[data-widget=quote] figcaption .btn.link { color: color-mix(in srgb, var(--powder) 35%, var(--ink)); }
+/* Today's agenda: the week strip, a line, then the day */
+.hw-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 4px 0 0; }
+.hw-day { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0 5px; border-radius: 12px; -webkit-tap-highlight-color: transparent; }
+.hw-dow { font-size: 10.5px; color: var(--ink-3); font-weight: 600; }
+.hw-dnum { font-size: 15px; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--ink); }
+.hw-day i { width: 4px; height: 4px; border-radius: 50%; background: transparent; }
+.hw-day i.on { background: var(--accent-pink); }
+.hw-day.today .hw-dnum { background: var(--accent-pink); color: #fff; font-weight: 600; }
+.hw-day.on:not(.today) .hw-dnum { box-shadow: inset 0 0 0 1.5px var(--accent-pink); color: var(--accent-pink); font-weight: 600; }
+.hw-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hw-day-label { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.hw-agenda li.past { opacity: .5; }
