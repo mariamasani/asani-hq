@@ -282,13 +282,15 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
   const firstTick = useRef(tick);
   useEffect(() => { if (tick !== firstTick.current) t.reload(); }, [tick]);
   const [reply, setReply] = useState<ComposeMode | null>(null);
+  // which email the reply answers: one picked from its own reply arrow, or (null) the newest
+  const [target, setTarget] = useState<string | null>(null);
   const replyBox = useRef<HTMLDivElement>(null);
   // a reply you'd started on this thread opens again where you left it
   useEffect(() => {
     const kept = (['reply', 'all', 'forward'] as const).find(m => { try { return !!localStorage.getItem(`asani:draft:${m}:${id}`); } catch { return false; } });
-    setReply(kept || null);
+    setReply(kept || null); setTarget(null);
   }, [id]);
-  const startReply = (m: ComposeMode) => { setReply(r => r === m ? r : m); setTimeout(() => replyBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50); };
+  const startReply = (m: ComposeMode, msg: string | null = null) => { setReply(m); setTarget(msg); setTimeout(() => replyBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50); };
   const { toast } = useSession();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState(''); const [suggest, setSuggest] = useState<string | null>(null);
@@ -342,6 +344,10 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
     try { await api(`/inbox/threads/${id}/star`, { body: { starred: on } }); } catch (e: any) { t.setData(d => d && { ...d, starred: !on }); onChange({ starred: !on }); toast(e.message); }
   };
   const gmail = `https://mail.google.com/mail/u/0/#all/${th.id}`;
+  const composer = reply && <div className="ib-replies" ref={replyBox}>
+    <Composer key={reply + id + (target || '')} mode={reply} thread={th} message={target} senders={status.senders} self={self} onClose={() => { setReply(null); setTarget(null); }}
+      onSent={() => { setReply(null); setTarget(null); t.reload(); onSent(); }} />
+  </div>;
   return <section className="ib-read" aria-label="Email">
     <button className="link-btn small ib-back" onClick={close}>{I.left} Back</button>
     <header className="ib-read-head">
@@ -372,10 +378,7 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
         <button className="btn sm" onClick={learn}>Always</button><button className="link-btn tiny" onClick={() => setSuggest(null)}>Just this one</button></div>}
       {!!th.records.length && <div className="ib-records tiny">{th.records.map(r => <RecordLink key={r.id} r={r}>{r.name} · {r.tag}</RecordLink>)}</div>}
     </header>
-    {status.canSend && reply && <div className="ib-replies" ref={replyBox}>
-      <Composer key={reply + id} mode={reply} thread={th} senders={status.senders} self={self} onClose={() => setReply(null)}
-        onSent={() => { setReply(null); t.reload(); onSent(); }} />
-    </div>}
+    {status.canSend && reply && !target && composer}
     {/* as in Gmail: earlier emails folded at the top (the middle of a long conversation behind a count), the newest open */}
     <div className="ib-msgs">{msgs.map((m, i) => {
       const last = i === msgs.length - 1;
@@ -383,13 +386,17 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
         ? <button key="more" className="ib-msgs-more" onClick={() => setShowAll(true)} aria-label={`Show ${msgs.length - 3} earlier emails`}><span>{msgs.length - 3}</span></button> : null;
       const isOpen = last || expanded.has(m.id);
       return <article key={m.id} className={'ib-msg' + (isOpen ? ' open' : '')}>
+        <div className="ib-msg-top">
         <button className="ib-msg-head" onClick={() => !last && setExpanded(s => { const n = new Set(s); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })} aria-expanded={isOpen}>
           <span className="ib-avatar">{who(m.from).slice(0, 1).toUpperCase()}</span>
           <span className="ib-msg-who"><b>{who(m.from)}</b> <span className="muted">{m.from?.email}</span>
             {isOpen ? <small>to {[...m.to, ...m.cc].map(a => self.includes(a.email) ? 'you' + (status.mailboxes.length > 1 ? ` (${a.email})` : '') : who(a)).join(', ')}</small> : <small>{m.snippet}</small>}</span>
           <time className="ib-date" dateTime={m.date}>{new Date(m.date).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>
         </button>
+        {isOpen && status.canSend && !th.trashed && <ReplyMenu pick={mode => startReply(mode, m.id)} />}
+        </div>
         {isOpen && <MessageBody m={m} />}
+        {status.canSend && reply && target === m.id && composer}
       </article>;
     })}</div>
   </section>;
@@ -465,6 +472,28 @@ function TagPicker({ options, pick }: { options: Tag[]; pick: (tag: string) => v
   </div>;
 }
 
+// the small arrow on each email: reply, reply all or forward that one
+function ReplyMenu({ pick }: { pick: (m: ComposeMode) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const go = (m: ComposeMode) => { setOpen(false); pick(m); };
+  return <div className="ib-msg-reply" ref={box}>
+    <button type="button" className="icon-btn" aria-label="Reply to this email" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)}>{I.reply}</button>
+    {open && <div className="ib-msg-menu pop" role="menu">
+      <button role="menuitem" onClick={() => go('reply')}>{I.reply}Reply</button>
+      <button role="menuitem" onClick={() => go('all')}>{I.replyAll}Reply all</button>
+      <button role="menuitem" onClick={() => go('forward')}>{I.forward}Forward</button>
+    </div>}
+  </div>;
+}
+
 // reply all only when there's someone else to include
 const replyAllUseful = (th: FullThread, self: string[]) => replyRecipients(th.messages, self, true).cc.length > 0;
 
@@ -479,11 +508,30 @@ function MessageBody({ m }: { m: Message }) {
   const remote = !!m.html && hasRemoteImages(m.html);
   const doc = useMemo(() => safeEmailHtml(html, images), [html, images]);
   // the frame fits the email (measured on its body: the page itself is never shorter than the frame)
-  const fit = () => { const f = frame.current; const b = f?.contentDocument?.body; const h = b && Math.ceil(Math.max(b.scrollHeight, b.getBoundingClientRect().height)); if (f && h) f.style.height = Math.min(h + 8, 20000) + 'px'; };
+  // An email wider than the screen is shrunk to fit (as the Gmail app does), and the frame grows as its pictures load,
+  // so an email never scrolls on its own: the page does.
+  const fit = () => {
+    const f = frame.current; const doc = f?.contentDocument; const b = doc?.body; if (!f || !b) return;
+    const room = f.clientWidth; b.style.zoom = '';
+    const wide = Math.max(b.scrollWidth, doc!.documentElement.scrollWidth);
+    const k = wide > room + 2 && room > 0 ? room / wide : 1;
+    if (k < 1) b.style.zoom = String(k);
+    const h = Math.ceil(k < 1 ? b.getBoundingClientRect().height : Math.max(b.scrollHeight, b.getBoundingClientRect().height));
+    if (h) f.style.height = Math.min(h + 8, 40000) + 'px';
+  };
+  const watch = () => {
+    fit();
+    const w = frame.current?.contentWindow as (Window & typeof globalThis) | null; const b = frame.current?.contentDocument?.body;
+    if (!w || !b) return;
+    let raf = 0; const again = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(fit); };
+    if (w.ResizeObserver) new w.ResizeObserver(again).observe(b);
+    b.addEventListener('load', again, true);
+  };
+  useEffect(() => { const on = () => fit(); window.addEventListener('resize', on); return () => window.removeEventListener('resize', on); }, []);
   return <div className="ib-msg-body">
     {remote && !images && <div className="ib-images tiny muted">Pictures from other sites are hidden.<button className="link-btn tiny" onClick={() => setImages(true)}>Show pictures</button></div>}
     {/* no scripts can run: the frame allows none and the page's own policy blocks them too */}
-    <iframe ref={frame} title="Email" className="ib-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} onLoad={fit} />
+    <iframe ref={frame} title="Email" className="ib-frame" scrolling="no" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} onLoad={watch} />
     {split.quoted && <button className="link-btn ib-whole" onClick={() => setWhole(w => !w)} aria-expanded={whole}>{whole ? 'Hide earlier emails' : 'View entire message'}</button>}
     {!!m.attachments.length && <div className="ib-files">{m.attachments.map(a =>
       <a key={a.id} className="ib-file" href={attUrl(m.id, a)} download={a.name} onClick={e => { e.preventDefault(); setViewing(a); }}>

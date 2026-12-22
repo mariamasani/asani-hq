@@ -228,7 +228,7 @@ export function safeEmailHtml(html: string, showImages = false) {
     .replace(/<\/?(script|iframe|object|embed|form|input|button|textarea|select|meta|link|base)\b[^>]*>/gi, '')
     .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">`
-    + `<style>body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#2b2430;word-wrap:break-word}img{max-width:100%;height:auto}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #e6dde2;color:#6b6270}</style></head><body>${body}</body></html>`;
+    + `<style>html,body{overflow:hidden}table{max-width:100%!important}td,th{word-break:break-word}pre{white-space:pre-wrap}body{margin:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#2b2430;word-wrap:break-word}img{max-width:100%;height:auto}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #e6dde2;color:#6b6270}</style></head><body>${body}</body></html>`;
 }
 // An email's own words, without the earlier emails quoted underneath (Gmail, Outlook, Apple Mail and Yahoo each mark
 // them differently). The quoted part is shown only after "View entire message", as Gmail does.

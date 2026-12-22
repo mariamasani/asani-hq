@@ -2659,7 +2659,7 @@ table.t th { color: var(--ink-3); }
 .ib-msg-who .muted { font-size: 12px; }
 .ib-msg-who small { flex-basis: 100%; font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ib-msg-body { padding: 0 0 16px 40px; }
-.ib-frame { width: 100%; border: 0; min-height: 24px; display: block; }
+.ib-frame { width: 100%; border: 0; min-height: 24px; display: block; overflow: hidden; }
 .ib-images { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
 .ib-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ib-file { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line-2); border-radius: 10px; padding: 7px 11px; font-size: 12.5px; color: var(--ink); text-decoration: none; max-width: 260px; }
@@ -2889,3 +2889,14 @@ table.t th { color: var(--ink-3); }
 .pv-box p { margin: 0; line-height: 1.15; position: relative; white-space: pre-wrap; word-break: break-word; }
 .pv-slide-table { border-collapse: collapse; width: 100%; height: 100%; }
 .pv-slide-table td { border: 1px solid #bbb; padding: 2px 4px; }
+
+/* each open email: its own reply arrow, with Reply / Reply all / Forward */
+.ib-msg-top { display: flex; align-items: flex-start; gap: 4px; }
+.ib-msg-top .ib-msg-head { flex: 1; min-width: 0; }
+.ib-msg-reply { position: relative; flex: none; padding-top: 10px; }
+.ib-msg-reply .icon-btn { width: 32px; height: 32px; color: var(--ink-2); }
+.ib-msg-menu { position: absolute; right: 0; top: 44px; z-index: 30; min-width: 170px; padding: 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line-2); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; }
+.ib-msg-menu button { display: flex; align-items: center; gap: 10px; border: 0; background: none; font: inherit; font-size: 13.5px; color: var(--ink); padding: 10px 10px; border-radius: 8px; text-align: left; cursor: pointer; }
+.ib-msg-menu button:hover, .ib-msg-menu button:focus-visible { background: var(--sunken); }
+.ib-msg .ib-replies { margin: 0 0 16px 40px; }
+@media (max-width: 700px) { .ib-msg .ib-replies { margin-left: 0; } }

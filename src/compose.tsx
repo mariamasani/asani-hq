@@ -15,20 +15,24 @@ type Upload = { id: string; name: string; size: number };
 type Draft = { from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string; files: Upload[]; showCc: boolean };
 type Contact = { email: string; name: string };
 
-const draftKey = (mode: ComposeMode, thread?: string | null) => `asani:draft:${mode}:${thread || 'new'}`;
+const draftKey = (mode: ComposeMode, thread?: string | null, message?: string | null) => `asani:draft:${mode}:${thread || 'new'}${message ? ':' + message : ''}`;
+// iPhone's autofill and its suggestions of your own name and address stay out of the email you're writing
+export const NO_FILL = { autoComplete: 'off', 'data-1p-ignore': true, 'data-lpignore': 'true', 'data-form-type': 'other' } as const;
 const size = (n: number) => n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 
-export function Composer({ mode, thread, senders, self, to: presetTo, onSent, onClose }: {
-  mode: ComposeMode; thread?: ThreadLike | null; senders: Sender[]; self: string[]; to?: string[]; onSent: (r: { id: string; threadId: string }) => void; onClose: () => void;
+export function Composer({ mode, thread, message, senders, self, to: presetTo, onSent, onClose }: {
+  mode: ComposeMode; thread?: ThreadLike | null; message?: string | null; senders: Sender[]; self: string[]; to?: string[]; onSent: (r: { id: string; threadId: string }) => void; onClose: () => void;
 }) {
   const { toast } = useSession();
   const contacts = useApi<Contact[]>('/inbox/contacts');
-  const last = thread?.messages[thread.messages.length - 1];
-  const key = draftKey(mode, thread?.id);
+  // answering one particular email in the conversation, or (by default) the newest
+  const picked = message ? thread?.messages.find(x => x.id === message) : undefined;
+  const last = picked || thread?.messages[thread.messages.length - 1];
+  const key = draftKey(mode, thread?.id, picked?.id);
   const start = useMemo<Draft>(() => {
     try { const d = JSON.parse(localStorage.getItem(key) || 'null'); if (d) return d; } catch { /* a fresh one */ }
     const fromBox = senders.find(s => s.address === thread?.mailbox) || senders.find(s => s.primary) || senders[0];
-    const rr = thread && (mode === 'reply' || mode === 'all') ? replyRecipients(thread.messages, self, mode === 'all') : { to: [], cc: [] };
+    const rr = thread && (mode === 'reply' || mode === 'all') ? replyRecipients(picked ? [picked] : thread.messages, self, mode === 'all') : { to: [], cc: [] };
     return {
       from: fromBox?.address || '', to: presetTo || rr.to.map(a => a.email), cc: rr.cc.map(a => a.email), bcc: [],
       subject: thread ? (mode === 'forward' ? forwardSubject(thread.subject) : replySubject(thread.subject)) : '', body: '', files: [], showCc: rr.cc.length > 0,
@@ -72,7 +76,8 @@ export function Composer({ mode, thread, senders, self, to: presetTo, onSent, on
   const discard = () => { forget(); onClose(); };
   const title = mode === 'new' ? 'New email' : mode === 'forward' ? 'Forward' : mode === 'all' ? 'Reply all' : 'Reply';
 
-  return <div className={'ib-compose' + (mode === 'new' ? ' ib-compose-new' : '')} role="form" aria-label={title}
+  // a real form with autofill off, and fields iPhone can't take for your own contact card (no "AutoFill Contact", no suggesting your address)
+  return <form className={'ib-compose' + (mode === 'new' ? ' ib-compose-new' : '')} aria-label={title} autoComplete="off" onSubmit={e => e.preventDefault()}
     onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); } }}>
     {mode !== 'new' && <div className="ib-compose-title">{mode === 'forward' ? I.send : I.left}<span>{title}</span></div>}
     <div className="ib-cf">
@@ -85,8 +90,8 @@ export function Composer({ mode, thread, senders, self, to: presetTo, onSent, on
       extra={!d.showCc && <button type="button" className="link-btn tiny" onClick={() => set({ showCc: true })}>Cc / Bcc</button>} />
     {d.showCc && <><Recipients label="Cc" value={d.cc} onChange={cc => set({ cc })} contacts={people} />
       <Recipients label="Bcc" value={d.bcc} onChange={bcc => set({ bcc })} contacts={people} /></>}
-    <div className="ib-cf"><span className="ib-cf-lab">Subject</span><input aria-label="Subject" value={d.subject} onChange={e => set({ subject: e.target.value })} /></div>
-    <div className="ib-cbody"><RichArea value={d.body} onChange={body => set({ body })} label="Message" rows={mode === 'new' ? 10 : 6} autoFocus={mode === 'reply' || mode === 'all'}
+    <div className="ib-cf"><span className="ib-cf-lab">Subject</span><input aria-label="Subject" {...NO_FILL} name="ib-subject" value={d.subject} onChange={e => set({ subject: e.target.value })} /></div>
+    <div className="ib-cbody"><RichArea noFill value={d.body} onChange={body => set({ body })} label="Message" rows={mode === 'new' ? 10 : 6} autoFocus={mode === 'reply' || mode === 'all'}
       placeholder={mode === 'forward' ? 'Add a note (optional)' : 'Write your email'} /></div>
     {(!!d.files.length || uploading > 0) && <div className="ib-cfiles">
       {d.files.map(f => <span key={f.id} className="ib-cfile">{I.clip}<span>{f.name}</span><small>{size(f.size)}</small>
@@ -102,7 +107,7 @@ export function Composer({ mode, thread, senders, self, to: presetTo, onSent, on
       <span className="spacer" />
       <button type="button" className="link-btn tiny" onClick={discard}>Discard</button>
     </div>
-  </div>;
+  </form>;
 }
 
 // people as chips: type an address (or part of a name to pick from your contacts), Enter or comma to add
@@ -121,7 +126,7 @@ function Recipients({ label, value, onChange, contacts, autoFocus, extra }: { la
     <div className="ib-chips">
       {value.map(e => <span key={e} className={'ib-chip' + (isEmail(e) ? '' : ' bad')} title={e}>{name(e) && name(e) !== e ? name(e) : e}
         <button type="button" onClick={() => onChange(value.filter(x => x !== e))} aria-label={`Remove ${e}`}>{I.x}</button></span>)}
-      <input aria-label={label} value={q} autoFocus={autoFocus} onChange={e => { setQ(e.target.value); setOpen(true); setSel(0); if (/[,;]$/.test(e.target.value)) add(e.target.value); }}
+      <input aria-label={label} {...NO_FILL} autoCorrect="off" autoCapitalize="none" spellCheck={false} name={'ib-rcpt-' + label.toLowerCase()} value={q} autoFocus={autoFocus} onChange={e => { setQ(e.target.value); setOpen(true); setSel(0); if (/[,;]$/.test(e.target.value)) add(e.target.value); }}
         onKeyDown={e => {
           if (e.key === 'ArrowDown' && matches.length) { e.preventDefault(); setSel(s => Math.min(matches.length - 1, s + 1)); }
           else if (e.key === 'ArrowUp' && matches.length) { e.preventDefault(); setSel(s => Math.max(0, s - 1)); }

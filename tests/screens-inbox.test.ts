@@ -533,6 +533,58 @@ describe('Inbox', () => {
     }
   }, 40000);
 
+  it('on a phone: an email never scrolls on its own, each email has its own reply arrow, and iPhone autofill stays out', async () => {
+    const wide = '<p>Hi Mariam, the formula is attached.</p><table width="900" style="width:900px"><tr><td>Jojoba oil</td><td>40%</td><td>Simmondsia Chinensis Seed Oil</td></tr></table>'
+      + Array.from({ length: 30 }, (_, i) => `<p>Line ${i + 1} of the notes.</p>`).join('') + '<p>Last line.</p>';
+    state.threads.push({ id: 'th11', labels: ['INBOX'], messages: [
+      { id: 'ms11a', from: 'Anne Hub <anne@hub.test>', to: 'me@asani.test', cc: 'Ben Lab <ben@hub.test>', subject: 'Body oil samples', date: new Date(Date.now() - 7200000).toISOString(), html: wide },
+      { id: 'ms11b', from: 'Mariam <me@asani.test>', to: 'anne@hub.test', subject: 'Re: Body oil samples', date: new Date(Date.now() - 3600000).toISOString(), text: 'Thank you!' }] });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState() });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    const p = await ctx.newPage();
+    try {
+      await p.goto(base + '/inbox?mailbox=all&t=th11'); await p.waitForSelector('.ib-msg');
+      // open the first email: it's shrunk to the screen's width, and the frame is as tall as the email (no scroll of its own)
+      await p.tap('.ib-msg:first-child .ib-msg-head');
+      const first = p.frameLocator('.ib-msg:first-child .ib-frame');
+      await first.locator('text=Last line.').waitFor();
+      await expect.poll(() => p.$eval('.ib-msg:first-child .ib-frame', (f: any) => {
+        const d = f.contentDocument, b = d.body, r = b.getBoundingClientRect();
+        return { wide: Math.round(r.right) <= f.clientWidth + 1, tall: Math.round(r.bottom) <= f.clientHeight + 1, scrolls: d.documentElement.scrollHeight > f.clientHeight + 1 || getComputedStyle(d.body).overflow !== 'hidden' };
+      })).toEqual({ wide: true, tall: true, scrolls: false });
+      expect(await p.getAttribute('.ib-msg:first-child .ib-frame', 'scrolling')).toBe('no');
+      // a table that's too wide is fitted to the screen, so the words stay their normal size
+      expect(await p.$eval('.ib-msg:first-child .ib-frame', (f: any) => f.contentDocument.body.style.zoom)).toBe('');
+      // a newsletter made at a fixed width (that can't fit) is shrunk as a whole instead
+      state.threads.find(t => t.id === 'th11')!.messages[1].html = '<div style="width:640px;min-width:640px">Spring newsletter</div><img width="640" height="300" style="width:640px;min-width:640px" alt="">';
+      await p.goto(base + '/inbox?mailbox=all&t=th11'); await p.waitForSelector('.ib-msg:last-child .ib-frame');
+      await expect.poll(() => p.$eval('.ib-msg:last-child .ib-frame', (f: any) => { const b = f.contentDocument.body; return Number(b.style.zoom) > 0.5 && Number(b.style.zoom) < 0.6 && Math.round(b.getBoundingClientRect().right) <= f.clientWidth + 1; })).toBe(true);
+      await p.tap('.ib-msg:first-child .ib-msg-head'); await first.locator('text=Last line.').waitFor();
+      await p.screenshot({ path: `${shots}/inbox-phone-email.png` });
+      // its own reply arrow: Reply, Reply all, Forward; tapping elsewhere closes it
+      await p.tap('.ib-msg:first-child .ib-msg-reply button');
+      expect(await p.$$eval('.ib-msg:first-child .ib-msg-menu [role=menuitem]', b => b.map(x => x.textContent))).toEqual(['Reply', 'Reply all', 'Forward']);
+      await p.screenshot({ path: `${shots}/inbox-phone-reply-menu.png` });
+      await p.tap('.ib-read-head h2');
+      await p.waitForSelector('.ib-msg-menu', { state: 'detached' });
+      await p.tap('.ib-msg:first-child .ib-msg-reply button');
+      await p.tap('.ib-msg-menu [role=menuitem]:has-text("Reply all")');
+      // the reply opens under that email, to the people on it
+      await p.waitForSelector('.ib-msg:first-child .ib-compose');
+      expect(await p.$$eval('.ib-compose .ib-chip', c => c.map(x => x.textContent))).toEqual(['Anne Hub', 'Ben Lab']);
+      // nothing in it for iPhone to fill in from your own contact card
+      expect(await p.$eval('.ib-compose', f => f.tagName + ' ' + f.getAttribute('autocomplete'))).toBe('FORM off');
+      expect(await p.$$eval('.ib-compose input:not([type=file]), .ib-compose textarea', els => els.map(e => e.getAttribute('autocomplete')))).toEqual(['off', 'off', 'off', 'off', 'off']);
+      await p.fill('.ib-compose textarea', 'Lovely, thank you both.');
+      await p.tap('.ib-compose .ib-cbar button:has-text("Send")');
+      await p.waitForSelector('.ib-compose', { state: 'detached' });
+      const m = state.sent!.at(-1)!;
+      expect(m.headers['In-Reply-To']).toBe('<ms11a@mail.test>');
+      expect(m.headers.To).toBe('anne@hub.test');
+      expect(m.headers.Cc).toBe('ben@hub.test');
+    } finally { await ctx.close(); state.threads = state.threads.filter(t => t.id !== 'th11'); }
+  }, 40000);
+
   it('on a phone: Word, Excel, PowerPoint, CSV and text attachments are previewed on the device', async () => {
     state.threads.push({ id: 'th10', labels: ['INBOX'], messages: [{ id: 'ms10', from: 'Ana Lima <ana@petalform.test>', to: 'me@asani.test', subject: 'Launch pack', date: new Date(Date.now() - 3600000).toISOString(), text: 'Everything for the launch.',
       attachments: [

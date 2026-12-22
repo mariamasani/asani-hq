@@ -39,7 +39,7 @@ export function RichText({ text, className }: { text?: string | null; className?
 }
 
 // a textarea with a small toolbar: Bold, Italic, Bullets, Numbers
-export function RichArea({ value, onChange, placeholder, autoFocus, label, rows = 4 }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; label?: string; rows?: number }) {
+export function RichArea({ value, onChange, placeholder, autoFocus, label, rows = 4, noFill }: { value: string; onChange: (v: string) => void; placeholder?: string; autoFocus?: boolean; label?: string; rows?: number; noFill?: boolean }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   // the selection to put back once the new text is on screen: set straight after the render, so a key pressed
   // a moment later lands where the person expects (a frame later could overwrite what they just typed)
@@ -84,6 +84,7 @@ export function RichArea({ value, onChange, placeholder, autoFocus, label, rows 
       {tool(<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="4" r="1.2" fill="currentColor" /><circle cx="3" cy="8" r="1.2" fill="currentColor" /><circle cx="3" cy="12" r="1.2" fill="currentColor" /><path d="M6.5 4h7M6.5 8h7M6.5 12h7" stroke="currentColor" strokeWidth="1.3" /></svg>, 'Bulleted list', () => listify('ul'))}
       {tool(<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><text x="0.5" y="6" fontSize="5.5" fill="currentColor">1</text><text x="0.5" y="13" fontSize="5.5" fill="currentColor">2</text><path d="M6.5 4.5h7M6.5 11.5h7" stroke="currentColor" strokeWidth="1.3" /></svg>, 'Numbered list', () => listify('ol'))}
     </div>
-    <textarea ref={ref} className="input" rows={rows} value={value} onChange={e => onChange(e.target.value)} onKeyDown={onKey} placeholder={placeholder} autoFocus={autoFocus} aria-label={label} />
+    <textarea ref={ref} className="input" rows={rows} value={value} onChange={e => onChange(e.target.value)} onKeyDown={onKey} placeholder={placeholder} autoFocus={autoFocus} aria-label={label}
+      {...(noFill ? { autoComplete: 'off', name: 'ib-body', 'data-1p-ignore': true, 'data-form-type': 'other' } : {})} />
   </div>;
 }
