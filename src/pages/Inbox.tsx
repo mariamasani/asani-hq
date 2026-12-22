@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
@@ -471,6 +472,7 @@ function MessageBody({ m }: { m: Message }) {
   const [images, setImages] = useState(false);
   const [whole, setWhole] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
+  const [viewing, setViewing] = useState<Att | null>(null);
   // the earlier emails quoted underneath stay hidden until you ask for them
   const split = useMemo(() => m.html || m.text ? splitQuoted(m) : { main: textToHtml(m.snippet || ''), quoted: false }, [m]);
   const html = whole || !split.quoted ? (m.html || textToHtml(m.text || m.snippet || '')) : split.main;
@@ -484,9 +486,56 @@ function MessageBody({ m }: { m: Message }) {
     <iframe ref={frame} title="Email" className="ib-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} onLoad={fit} />
     {split.quoted && <button className="link-btn ib-whole" onClick={() => setWhole(w => !w)} aria-expanded={whole}>{whole ? 'Hide earlier emails' : 'View entire message'}</button>}
     {!!m.attachments.length && <div className="ib-files">{m.attachments.map(a =>
-      <a key={a.id} className="ib-file" href={`/api/inbox/messages/${m.id}/attachments/${encodeURIComponent(a.id)}?name=${encodeURIComponent(a.name)}`} download={a.name}>
+      <a key={a.id} className="ib-file" href={attUrl(m.id, a)} download={a.name} onClick={e => { e.preventDefault(); setViewing(a); }}>
         {I.clip}<span>{a.name}</span><small>{size(a.size)}</small></a>)}</div>}
+    {viewing && <AttachmentViewer url={attUrl(m.id, viewing)} att={viewing} onClose={() => setViewing(null)} />}
   </div>;
+}
+
+type Att = Message['attachments'][number];
+const attUrl = (msg: string, a: Att) => `/api/inbox/messages/${msg}/attachments/${encodeURIComponent(a.id)}?name=${encodeURIComponent(a.name)}`;
+const attKind = (a: Att) => /^image\/(png|jpe?g|gif|webp|heic|heif)$/i.test(a.mime) || /\.(png|jpe?g|gif|webp|heic|heif)$/i.test(a.name) ? 'image'
+  : a.mime === 'application/pdf' || /\.pdf$/i.test(a.name) ? 'pdf' : 'file';
+// An attachment opens here, over the email, with a close button: in the iPhone Home Screen app a plain link to a file
+// opens a viewer with no way back. Save or share hands the file to the phone's own sheet (Photos, Files, Instagram…).
+function AttachmentViewer({ url, att, onClose }: { url: string; att: Att; onClose: () => void }) {
+  const kind = attKind(att);
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { toast } = useSession();
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', key);
+    const before = document.body.style.overflow; document.body.style.overflow = 'hidden';
+    return () => { document.removeEventListener('keydown', key); document.body.style.overflow = before; };
+  }, []);
+  const canShare = typeof navigator !== 'undefined' && !!navigator.share && !!navigator.canShare;
+  const share = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch(url, { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('That file couldn’t be loaded from Gmail.');
+      const blob = await r.blob();
+      const file = new File([blob], att.name, { type: blob.type || att.mime || 'application/octet-stream' });
+      if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: att.name });
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = att.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); }
+    } catch (e: any) { if (e?.name !== 'AbortError') toast(e.message || 'That didn’t work.'); }
+    finally { setBusy(false); }
+  };
+  return createPortal(<div className="att-viewer" role="dialog" aria-modal="true" aria-label={att.name}>
+    <div className="att-bar">
+      <button className="icon-btn att-close" onClick={onClose} aria-label="Close">{I.x}</button>
+      <span className="att-name">{att.name}</span>
+      {canShare ? <button className="btn sm" onClick={share} disabled={busy}>{busy ? 'Getting it…' : 'Save or share'}</button>
+        : <a className="btn sm" href={url} download={att.name}>{I.download}Download</a>}
+    </div>
+    <div className="att-stage" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      {kind === 'image' && !failed ? <img src={url + '&view=1'} alt={att.name} onError={() => setFailed(true)} />
+        : kind === 'pdf' && !failed ? <iframe title={att.name} src={url + '&view=1'} />
+        : <div className="att-none">{I.clip}<b>{att.name}</b><span className="small muted">{size(att.size)} · {failed ? 'This file can’t be shown here.' : 'No preview for this kind of file.'}</span>
+          {canShare ? <button className="btn sm" onClick={share} disabled={busy}>{busy ? 'Getting it…' : 'Save or share'}</button> : <a className="btn sm" href={url} download={att.name}>{I.download}Download</a>}</div>}
+    </div>
+  </div>, document.body);
 }
 
 // a supplier opens on its own page; a creator in its record panel

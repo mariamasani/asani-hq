@@ -1457,11 +1457,28 @@ app.put('/inbox/threads/:id/tags', async c => {
   await gmail_.setTags(c.env, c.get('user').id, c.req.param('id'), added, removed);
   return c.json({ ok: true, tags: applyOverrides(auto, added, removed) });
 });
+const sniffAttachment = (b: Uint8Array) => {
+  const img = sniffImage(b);
+  if (img) return img;
+  if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
+  if (b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d) return 'application/pdf';
+  // HEIC/HEIF (iPhone photos): an "ftyp" box naming a HEIF brand
+  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && /^(heic|heix|mif1|msf1|heim|heis)$/.test(String.fromCharCode(b[8], b[9], b[10], b[11]))) return 'image/heic';
+  return null;
+};
 app.get('/inbox/messages/:msg/attachments/:att', async c => {
   try {
     const bytes = await gmail_.attachment(c.env, c.get('user').id, c.req.param('msg'), c.req.param('att'));
     const name = (c.req.query('name') || 'attachment').replace(/["\r\n]/g, '');
-    return new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"`, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store' } });
+    // what the file really is, from its first bytes (never from the sender's label): pictures and PDFs can be shown
+    // in the app's viewer; anything else is only ever a download. Its real type lets a phone offer the right apps.
+    const kind = sniffAttachment(new Uint8Array(bytes));
+    const view = c.req.query('view') === '1' && !!kind;
+    const headers: Record<string, string> = { 'Content-Type': kind || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+      'Content-Disposition': `${view ? 'inline' : 'attachment'}; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}` };
+    // a picture can't run anything; a PDF opens in the browser's own reader
+    if (view && kind !== 'application/pdf') headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox";
+    return new Response(bytes, { headers });
   } catch (e) { return inboxError(c, e); }
 });
 // send a new email, a reply (in the same Gmail thread) or a forward, from one of your Gmail addresses

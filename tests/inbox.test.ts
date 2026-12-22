@@ -434,9 +434,38 @@ describe('the Inbox API with Gmail connected', () => {
     expect(state.threads[0].labels).not.toContain('UNREAD');
     const a = await call(env, '/inbox/messages/m1/attachments/att1?name=COA.pdf', { cookie: admin.cookie });
     expect(a.status).toBe(200);
-    expect(a.headers.get('content-disposition')).toBe('attachment; filename="COA.pdf"');
+    // a download, labelled with what the file really is (so a phone offers the right apps)
+    expect(a.headers.get('content-disposition')).toBe(`attachment; filename="COA.pdf"; filename*=UTF-8''COA.pdf`);
+    expect(a.headers.get('content-type')).toBe('application/pdf');
     expect(await a.text()).toBe('%PDF-1.4 test');
+    // opened in the app's viewer: shown in place
+    const v = await call(env, '/inbox/messages/m1/attachments/att1?name=COA.pdf&view=1', { cookie: admin.cookie });
+    expect(v.headers.get('content-disposition')).toMatch(/^inline;/);
+    expect(v.headers.get('content-type')).toBe('application/pdf');
+    expect(v.headers.get('x-content-type-options')).toBe('nosniff');
     expect((await json('/inbox/threads/nope')).status).toBe(404);
+  });
+
+  it('attachments: pictures are shown in the app only when their bytes say they are pictures, never by the sender’s label', async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    state.threads.push({ id: 'tatt', labels: ['INBOX'], messages: [{ id: 'matt', from: 'Ana <ana@lumilabs.test>', to: 'me@asani.test', subject: 'Photos', date: ago(1), text: 'See attached.',
+      attachments: [{ id: 'pic', name: 'lifestyle.jpg', mime: 'image/jpeg', data: jpeg },
+        { id: 'fake', name: 'invoice.jpg', mime: 'image/jpeg', data: '<html><script>alert(1)</script></html>' },
+        { id: 'zip', name: 'Artwork.zip', mime: 'application/zip', data: 'PK\u0003\u0004' }] }] });
+    try {
+      const get = (att: string, q = '') => call(env, `/inbox/messages/matt/attachments/${att}?name=x${q}`, { cookie: admin.cookie });
+      const pic = await get('pic', '&view=1');
+      expect(pic.headers.get('content-type')).toBe('image/jpeg');
+      expect(pic.headers.get('content-disposition')).toMatch(/^inline;/);
+      expect(pic.headers.get('content-security-policy')).toContain('sandbox');
+      expect(new Uint8Array(await pic.arrayBuffer())).toEqual(jpeg);
+      // labelled a JPG but isn't one: never shown, only downloaded, as plain bytes
+      const fake = await get('fake', '&view=1');
+      expect(fake.headers.get('content-type')).toBe('application/octet-stream');
+      expect(fake.headers.get('content-disposition')).toMatch(/^attachment;/);
+      expect((await get('zip', '&view=1')).headers.get('content-disposition')).toMatch(/^attachment;/);
+      expect((await get('pic')).headers.get('content-disposition')).toMatch(/^attachment;/);
+    } finally { state.threads = state.threads.filter(t => t.id !== 'tatt'); }
   });
 
   it('stars and unstars in Gmail itself, and makes the sender a favourite', async () => {

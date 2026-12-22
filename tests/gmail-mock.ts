@@ -2,7 +2,7 @@
 // (send-as addresses, thread search, thread reads, star / mark read, attachments) the way Gmail does,
 // including the search operators it relies on: in:, is:, from:, to:, cc:, deliveredto:, subject:, -negation and {OR groups}.
 export type MockMsg = { id: string; labels?: string[]; from: string; to: string; cc?: string; deliveredTo?: string; subject: string; date: string; html?: string; text?: string;
-  attachments?: { id: string; name: string; mime: string; data: string }[] };
+  attachments?: { id: string; name: string; mime: string; data: string | Uint8Array }[] };
 export type MockThread = { id: string; labels: string[]; messages: MockMsg[] };
 export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string; signature?: string; verificationStatus?: string }[];
   sent?: { raw: string; threadId?: string; headers: Record<string, string> }[];
@@ -141,7 +141,8 @@ export function mockGmail(state: GmailState) {
     m = path.match(/^\/messages\/([^/]+)\/attachments\/([^/]+)$/);
     if (m) {
       const a = state.threads.flatMap(t => t.messages).find(x => x.id === m![1])?.attachments?.find(x => x.id === decodeURIComponent(m![2]));
-      return a ? json({ size: a.data.length, data: b64url(a.data) }) : json({ error: { message: 'Not found' } }, 404);
+      const enc = (d: string | Uint8Array) => typeof d === 'string' ? b64url(d) : Buffer.from(d).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return a ? json({ size: a.data.length, data: enc(a.data) }) : json({ error: { message: 'Not found' } }, 404);
     }
     return json({ error: { message: 'Unsupported' } }, 400);
   };

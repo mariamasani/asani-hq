@@ -531,6 +531,39 @@ describe('Inbox', () => {
     }
   }, 40000);
 
+  it('on a phone: an attachment opens inside the app, shows the picture, and closes again', async () => {
+    // a real 2×2 pink PNG, the way it would come from Gmail
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4/+/f/xN79jCAGQwMDAAy3wUJkeRCswAAAABJRU5ErkJggg==', 'base64');
+    state.threads.push({ id: 'th9', labels: ['INBOX'], messages: [{ id: 'ms9', from: 'Lee Park <lee@northstudio.test>', to: 'me@asani.test', subject: 'Lifestyle shots', date: new Date(Date.now() - 3600000).toISOString(), text: 'Two of the new ones.',
+      attachments: [{ id: 'img1', name: '02-body-care-fragrance-lifestyle-en.jpg', mime: 'image/jpeg', data: new Uint8Array(png) }, { id: 'zip1', name: 'Artwork.zip', mime: 'application/zip', data: 'PK\u0003\u0004' }] }] });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState(),
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    const p = await ctx.newPage();
+    try {
+      await p.goto(base + '/inbox?mailbox=all&t=th9'); await p.waitForSelector('.ib-file');
+      const where = p.url();
+      await p.tap('.ib-file:has-text("lifestyle")');
+      await p.waitForSelector('.att-viewer');
+      // shown in the app (no trip to a file screen with no way back), the picture loaded
+      expect(p.url()).toBe(where);
+      await p.waitForFunction(() => { const i = document.querySelector<HTMLImageElement>('.att-stage img'); return !!i && i.complete && i.naturalWidth === 2; });
+      expect(await p.textContent('.att-name')).toBe('02-body-care-fragrance-lifestyle-en.jpg');
+      expect(await p.locator('.att-bar').getByText(/Save or share|Download/).isVisible()).toBe(true);
+      const close = (await p.locator('.att-close').boundingBox())!;
+      expect(close.width).toBeGreaterThanOrEqual(40);           // big enough to tap
+      await p.screenshot({ path: `${shots}/inbox-attachment-phone.png` });
+      await p.tap('.att-close');
+      await p.waitForSelector('.att-viewer', { state: 'detached' });
+      await p.waitForSelector('.ib-read-head h2:has-text("Lifestyle shots")');
+      // a file with no preview says so, and still offers it
+      await p.tap('.ib-file:has-text("Artwork.zip")');
+      await p.waitForSelector('.att-none:has-text("No preview for this kind of file")');
+      await p.keyboard.press('Escape');
+      await p.waitForSelector('.att-viewer', { state: 'detached' });
+    } finally { await ctx.close(); state.threads = state.threads.filter(t => t.id !== 'th9'); }
+  }, 30000);
+
   it('on a phone: the list, then the email on its own screen', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState(),
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
