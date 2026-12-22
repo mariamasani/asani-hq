@@ -399,7 +399,7 @@ function Workspace() {
         <input className="input" value={c.label} onChange={e => setCats(cats.map((x, j) => j === n ? { ...x, label: e.target.value } : x))} />
         {!['content', 'email', 'campaign', 'launch', 'product', 'meeting', 'admin', 'reminder'].includes(c.id) && <button className="icon-btn" onClick={() => setCats(cats.filter((_, j) => j !== n))} aria-label="Remove">{I.x}</button>}
       </div>)}</div>
-      <button className="btn sm" style={{ marginTop: 12 }} onClick={async () => { await api('/admin/settings/categories', { method: 'PUT', body: cats }); await refresh(); toast('Saved'); }}>Save categories</button></div>
+      <button className="btn sm" style={{ marginTop: 12 }} onClick={async () => { try { const r = await api<any>('/planner/categories', { method: 'PUT', body: { categories: cats } }); setCats(r.categories); await refresh(); toast('Saved'); } catch (e: any) { toast(e.message); } }}>Save categories</button></div>
     <div className="card spanall quiet" style={{ padding: 0 }}><h2>Backups</h2><p className="small soft">Cloudflare D1 keeps 30 days of point-in-time history automatically (Time Travel), so the database can be rolled back to any minute in the last month. Every table also exports to CSV, and the setup guide has a one-line command for a full download.</p></div>
   </div>;
 }

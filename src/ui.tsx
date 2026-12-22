@@ -44,6 +44,7 @@ export const I = {
   logout: ic(<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10" />, 16),
   check: ic(<path d="M5 12.5l4.2 4.2L19 7" />, 14),
   clock: ic(<><circle cx="12" cy="12" r="8" /><path d="M12 8v4.5l3 1.8" /></>, 14),
+  lock: ic(<><rect x="6" y="11" width="12" height="9" rx="2" /><path d="M9 11V8a3 3 0 0 1 6 0v3" /></>, 14),
   copy: ic(<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>, 15),
   reply: ic(<path d="M10 8L5 12.5l5 4.5M5.5 12.5H14a5 5 0 0 1 5 5V19" />, 16),
   replyAll: ic(<path d="M11 8l-4.5 4.5L11 17M7 8l-4.5 4.5L7 17M7 12.5h8a5 5 0 0 1 5 5V19" />, 16),

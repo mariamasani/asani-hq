@@ -3028,3 +3028,6 @@ table.t th { color: var(--ink-3); }
 .hw-when { width: auto; text-align: right; color: var(--ink-3); }
 @media (max-width: 1180px) { .hw-desk .hw-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) { .hw-desk .hw-card[data-widget=inbox] .hw-mail { grid-template-columns: 1fr; } }
+.pl-cat-head { display: flex; align-items: center; justify-content: space-between; }
+.cat-editor { width: min(440px, 94vw); max-height: 86vh; overflow: auto; }
+.cat-lock { color: var(--ink-3); cursor: help; }

@@ -496,6 +496,47 @@ app.put('/admin/settings/:key', async c => {
   return c.json({ ok: true });
 });
 
+// ── calendar categories, edited from the Planner by anyone who can edit it: rename, recolour, add, and remove
+// one that nothing uses. The ones the app files things under (posts, campaigns, emails, Google meetings…) stay. ──
+const CORE_CATEGORIES = ['content', 'email', 'campaign', 'launch', 'product', 'meeting', 'admin', 'reminder'];
+const CATEGORY_COLLECTIONS = COLLECTIONS.filter(d => d.fields.some(f => f.type === 'category')).map(d => d.key);
+const categoryUse = async (env: Env, id: string) => (await env.DB.prepare(
+  `SELECT COUNT(*) n FROM records WHERE archived = 0 AND collection IN (${CATEGORY_COLLECTIONS.map(() => '?').join(',')}) AND json_extract(data, '$.category') = ?`)
+  .bind(...CATEGORY_COLLECTIONS, id).first<{ n: number }>())?.n || 0;
+app.put('/planner/categories', async c => {
+  if (!may(c, 'planner', 'edit')) return forbid(c);
+  const body = await c.req.json<any>().catch(() => null);
+  const list = Array.isArray(body?.categories) ? body.categories : null;
+  if (!list || !list.length || list.length > 30) return c.json({ error: 'Send between 1 and 30 categories.' }, 400);
+  const before: { id: string; label: string; colour: string }[] = await getSetting(c.env, 'categories', []);
+  const out: { id: string; label: string; colour: string }[] = [], seen = new Set<string>(), labels = new Set<string>();
+  for (const x of list) {
+    const label = String(x?.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 40), colour = String(x?.colour ?? '');
+    if (!label) return c.json({ error: 'Every category needs a name.' }, 400);
+    if (!/^#[0-9a-f]{6}$/i.test(colour)) return c.json({ error: `“${label}” needs a colour.` }, 400);
+    if (labels.has(label.toLowerCase())) return c.json({ error: `There are two categories called “${label}”.` }, 400);
+    labels.add(label.toLowerCase());
+    // a known id keeps its records; anything else is a new category, given an id here
+    let id = typeof x?.id === 'string' && before.some(b => b.id === x.id) ? x.id : '';
+    if (!id) { const base = 'c-' + (label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'category'); id = base; for (let n = 2; seen.has(id) || before.some(b => b.id === id); n++) id = `${base}-${n}`; }
+    if (seen.has(id)) return c.json({ error: 'A category is listed twice.' }, 400);
+    seen.add(id); out.push({ id, label, colour: colour.toUpperCase() });
+  }
+  for (const b of before.filter(b => !seen.has(b.id))) {
+    if (CORE_CATEGORIES.includes(b.id)) return c.json({ error: `“${b.label}” is used by the app itself, so it can be renamed or recoloured but not removed.` }, 400);
+    const n = await categoryUse(c.env, b.id);
+    if (n) return c.json({ error: `“${b.label}” is used by ${n} ${n === 1 ? 'task or project' : 'tasks and projects'}. Move them to another category first.` }, 409);
+  }
+  await setSetting(c.env, 'categories', out);
+  await audit(c.env, c.get('user').id, 'config', 'setting', 'categories', 'Changed the calendar categories', { from: before, to: out }, ip(c));
+  return c.json({ categories: out });
+});
+app.get('/planner/categories/usage', async c => {
+  if (!may(c, 'planner', 'view')) return forbid(c);
+  const cats: { id: string }[] = await getSetting(c.env, 'categories', []);
+  return c.json({ core: CORE_CATEGORIES, usage: Object.fromEntries(await Promise.all(cats.map(async x => [x.id, await categoryUse(c.env, x.id)]))) });
+});
+
 // ── brand logo (Super Admin only) ──
 const brandView = (b: BrandSettings) => Object.fromEntries(Object.entries(LOGO_SLOTS).map(([k, v]) => {
   const r = b[k as keyof BrandSettings];

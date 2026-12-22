@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { createPortal } from 'react-dom';
 import { TASK_STATUS, optionLabel } from '../../shared/collections';
 import { RECURRENCE_LABEL, progressOf, type Recurrence } from '../../shared/planner';
 import { useSub } from '../nav';
@@ -34,6 +35,41 @@ const taskDrag = (t: Rec) => (e: React.DragEvent) => {
   e.dataTransfer.effectAllowed = 'move';
 };
 
+// ── edit the calendar categories: rename, recolour, add; remove one nothing uses ──
+type Cat = { id?: string; label: string; colour: string };
+const NEW_COLOURS = ['#E8AABA', '#8EB5DE', '#9DBB9A', '#E2C36F', '#B48CB0', '#97C2CC', '#D9A07E'];
+function CategoryEditor({ onClose }: { onClose: () => void }) {
+  const { me, refresh, toast } = useSession();
+  const [cats, setCats] = useState<Cat[]>(() => me.categories.map(c => ({ ...c })));
+  const [info, setInfo] = useState<{ core: string[]; usage: Record<string, number> } | null>(null);
+  const [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  useEffect(() => { api<any>('/planner/categories/usage').then(setInfo).catch(() => setInfo({ core: [], usage: {} })); }, []);
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, [onClose]);
+  const set = (n: number, v: Partial<Cat>) => setCats(cs => cs.map((c, i) => i === n ? { ...c, ...v } : c));
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setErr(null);
+    try { await api('/planner/categories', { method: 'PUT', body: { categories: cats } }); await refresh(); toast('Categories saved'); onClose(); }
+    catch (x: any) { setErr(x.message); } finally { setBusy(false); }
+  };
+  const why = (c: Cat) => !c.id ? null : info?.core.includes(c.id) ? 'Used by the app, so it stays' : info?.usage[c.id] ? `Used by ${info.usage[c.id]} ${info.usage[c.id] === 1 ? 'task or project' : 'tasks and projects'}` : null;
+  return createPortal(<div className="modal-scrim" onClick={onClose}><form className="modal pillar-editor cat-editor" style={{ padding: 22 }} onClick={e => e.stopPropagation()} onSubmit={save} role="dialog" aria-label="Edit categories">
+    <h2 style={{ marginBottom: 4 }}>Categories</h2>
+    <p className="small muted" style={{ marginTop: 0 }}>Renaming or recolouring one changes everything filed under it, for everyone.</p>
+    {err && <div className="error" style={{ marginBottom: 10 }}>{err}</div>}
+    <div className="stack" style={{ gap: 8 }}>
+      {cats.map((c, n) => { const locked = why(c); return <div key={c.id || 'new' + n} className="row nowrap pillar-row" data-cat={c.id || ''}>
+        <input type="color" aria-label={`Colour for ${c.label || 'the new category'}`} value={c.colour} onChange={e => set(n, { colour: e.target.value })} />
+        <input className="input" aria-label="Category name" value={c.label} maxLength={40} required onChange={e => set(n, { label: e.target.value })} autoFocus={!c.id} />
+        {locked ? <span className="icon-btn cat-lock" title={locked} aria-label={locked}>{I.lock}</span>
+          : <button type="button" className="icon-btn" aria-label={`Remove ${c.label || 'the new category'}`} disabled={!info} onClick={() => setCats(cs => cs.filter((_, i) => i !== n))}>{I.x}</button>}
+      </div>; })}
+      <button type="button" className="btn ghost sm" style={{ alignSelf: 'flex-start' }} disabled={cats.length >= 30}
+        onClick={() => setCats(cs => [...cs, { label: '', colour: NEW_COLOURS[cs.length % NEW_COLOURS.length] }])}>{I.plus} Add a category</button>
+    </div>
+    <div className="row" style={{ marginTop: 18 }}><button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button><button type="button" className="btn ghost" onClick={onClose}>Cancel</button></div>
+  </form></div>, document.body);
+}
+
 // ═════════════════════════════ Calendar: the hub ═════════════════════════════
 function CalendarHub() {
   const { me, can, toast } = useSession();
@@ -46,6 +82,7 @@ function CalendarHub() {
   const [hidden, setHidden] = useStored<string[]>('asani.planner.layers', []);
   const [hiddenCats, setHiddenCats] = useStored<string[]>('asani.planner.categories', []);
   const [onlyMine, setOnlyMine] = useStored<boolean>('asani.planner.mine', false);
+  const [editCats, setEditCats] = useState(false);
   const [moves, setMoves] = useState<Record<string, Partial<CalItem>>>({});
   const [chooser, setChooser] = useState<{ day: string; hour?: number; minute?: number; x: number; y: number } | null>(null);
   const [menu, setMenu] = useState(false);
@@ -150,11 +187,12 @@ function CalendarHub() {
         <header><h3>Show</h3>{(hidden.length > 0 || hiddenCats.length > 0) && <button className="btn link tiny" onClick={() => { setHidden([]); setHiddenCats([]); }}>Show all</button>}</header>
         <div className="layer-list">{LAYERS.map(l => { const off = hidden.includes(l.key); return <button key={l.key} className={'layer' + (off ? ' off' : '')} aria-pressed={!off} data-layer={l.key}
           onClick={() => setHidden(off ? hidden.filter(x => x !== l.key) : [...hidden, l.key])}><span className={'layer-box ' + l.key}>{!off && I.check}</span><span className="pl-ell">{l.label}</span><span className="pl-count">{counts[l.key] || 0}</span></button>; })}</div>
-        <div className="pl-sublabel">Categories</div>
+        <div className="pl-sublabel pl-cat-head">Categories{can('planner', 'edit') && <button className="btn link tiny" onClick={() => setEditCats(true)} aria-label="Edit categories">Edit</button>}</div>
         <div className="cat-chips">{me.categories.filter(c => c.id !== 'meeting').map(c => { const off = hiddenCats.includes(c.id); return <button key={c.id} className={'cat-chip' + (off ? ' off' : '')} aria-pressed={!off}
           onClick={() => setHiddenCats(off ? hiddenCats.filter(x => x !== c.id) : [...hiddenCats, c.id])}><span className="swatch" style={{ background: c.colour }} />{c.label}</button>; })}</div>
         <label className="check small" style={{ marginTop: 10 }}><input type="checkbox" checked={onlyMine} onChange={e => setOnlyMine(e.target.checked)} />Only mine</label>
       </section>
+      {editCats && <CategoryEditor onClose={() => setEditCats(false)} />}
     </aside>
 
     <section className="pl-main">

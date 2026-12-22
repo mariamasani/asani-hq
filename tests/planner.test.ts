@@ -188,3 +188,51 @@ describe('the Planner API with Google Calendar connected', () => {
     expect((await json('/records/tasks', 'POST', { title: 'Odd', recurrence: 'hourly' })).body.recurrence ?? null).toBeNull();
   });
 });
+
+describe('calendar categories, edited from the Planner', () => {
+  let env: Env, dispose: () => Promise<void>, admin: { id: string; cookie: string }, editor: { id: string; cookie: string }, viewer: { id: string; cookie: string };
+  beforeAll(async () => { ({ env, dispose } = await startEnv()); admin = await makeUser(env, 'super_admin'); editor = await makeUser(env, 'editor'); viewer = await makeUser(env, 'viewer'); });
+  afterAll(async () => dispose());
+  const req = async (path: string, who: { cookie: string }, method = 'GET', body?: any) => {
+    const r = await call(env, path, { method, cookie: who.cookie, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}) });
+    return { status: r.status, body: await r.json() as any };
+  };
+  const cats = async () => (await req('/me', admin)).body.categories as { id: string; label: string; colour: string }[];
+
+  it('rename, recolour and add; a new one gets its own id; everything filed under a category keeps it', async () => {
+    const before = await cats();
+    const t = await req('/records/tasks', editor, 'POST', { title: 'Shoot', status: 'not started', category: 'content' });
+    const next = before.map(c => c.id === 'content' ? { ...c, label: '  Social   posts ', colour: '#aabbcc' } : c);
+    const r = await req('/planner/categories', editor, 'PUT', { categories: [...next, { label: 'Wholesale', colour: '#9DBB9A' }, { id: 'made-up', label: 'Press', colour: '#E2C36F' }] });
+    expect(r.status).toBe(200);
+    const after = await cats();
+    expect(after.find(c => c.id === 'content')).toEqual({ id: 'content', label: 'Social posts', colour: '#AABBCC' });
+    expect(after.slice(-2).map(c => [c.id, c.label])).toEqual([['c-wholesale', 'Wholesale'], ['c-press', 'Press']]);
+    const row = await env.DB.prepare('SELECT json_extract(data, \'$.category\') c FROM records WHERE id = ?').bind(t.body.id).first<any>();
+    expect(row.c).toBe('content');
+    const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_id = 'categories' ORDER BY rowid DESC LIMIT 1").first<any>();
+    expect(log.summary).toBe('Changed the calendar categories');
+  });
+  it('turns away bad lists, the app’s own categories and ones in use; viewers can’t edit', async () => {
+    const list = await cats();
+    const put = (categories: any, who = editor) => req('/planner/categories', who, 'PUT', { categories });
+    expect((await put([])).status).toBe(400);
+    expect((await put([...list, { label: ' ', colour: '#ffffff' }])).body.error).toMatch(/needs a name/);
+    expect((await put([...list, { label: 'Odd', colour: 'red' }])).body.error).toMatch(/needs a colour/);
+    expect((await put([...list, { label: 'social POSTS', colour: '#ffffff' }])).body.error).toMatch(/two categories called/);
+    expect((await put(list.filter(c => c.id !== 'meeting'))).body.error).toMatch(/used by the app itself/);
+    // Wholesale is used by a task (and later a project): it can't go until they move
+    const t = await req('/records/tasks', editor, 'POST', { title: 'Trade show', status: 'not started', category: 'c-wholesale' });
+    const r = await put(list.filter(c => c.id !== 'c-wholesale'));
+    expect(r.status).toBe(409); expect(r.body.error).toMatch(/used by 1 task or project/);
+    expect((await req('/planner/categories/usage', editor)).body.usage['c-wholesale']).toBe(1);
+    // an unused one (Press) goes
+    expect((await put(list.filter(c => c.id !== 'c-press'))).status).toBe(200);
+    expect((await cats()).some(c => c.id === 'c-press')).toBe(false);
+    // once the task is archived it no longer holds the category
+    await req(`/records/tasks/${t.body.id}`, editor, 'DELETE');
+    expect((await req('/planner/categories/usage', editor)).body.usage['c-wholesale']).toBe(0);
+    expect((await put(list.filter(c => c.id !== 'c-press'), viewer)).status).toBe(403);
+    expect((await cats()).length).toBe(list.length - 1);
+  });
+});

@@ -467,6 +467,45 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     expect(errors).toEqual([]);
   });
 
+  it('the calendar’s categories can be edited from the calendar: rename, recolour, add, remove an unused one', async () => {
+    const original = ((await (await call(env, '/me', { cookie: adminCookie })).json()) as any).categories;
+    try {
+      await visit('/planner/calendar', '.pl-hub');
+      await page.click('button[aria-label="Edit categories"]');
+      const dlg = '[role=dialog][aria-label="Edit categories"]';
+      await page.waitForSelector(dlg);
+      // the app's own ones are locked against removal (they can still be renamed)
+      await page.waitForSelector(`${dlg} [data-cat=meeting] .cat-lock`);
+      expect(await page.$(`${dlg} [data-cat=meeting] button[aria-label^="Remove"]`)).toBeNull();
+      await page.fill(`${dlg} [data-cat=admin] input[aria-label="Category name"]`, 'Admin and ops');
+      await page.$eval(`${dlg} [data-cat=admin] input[type=color]`, (e: any) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!; set.call(e, '#336699'); e.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.click(`${dlg} button:has-text("Add a category")`);
+      await page.fill(`${dlg} [data-cat=""] input[aria-label="Category name"]`, 'Wholesale');
+      await page.screenshot({ path: `${shots}/planner-categories.png` });
+      await page.click(`${dlg} button:has-text("Save")`);
+      await page.waitForSelector(dlg, { state: 'detached' });
+      // the sidebar shows the new names and colour straight away
+      await page.waitForSelector('.cat-chips .cat-chip:has-text("Admin and ops")');
+      expect(await page.$eval('.cat-chips .cat-chip:has-text("Admin and ops") .swatch', e => getComputedStyle(e).backgroundColor)).toBe('rgb(51, 102, 153)');
+      await page.waitForSelector('.cat-chips .cat-chip:has-text("Wholesale")');
+      // and the new one can go again, as nothing uses it
+      await page.click('button[aria-label="Edit categories"]');
+      await page.click(`${dlg} button[aria-label="Remove Wholesale"]`);
+      await page.click(`${dlg} button:has-text("Save")`);
+      await page.waitForSelector(dlg, { state: 'detached' });
+      expect(await page.$('.cat-chips .cat-chip:has-text("Wholesale")')).toBeNull();
+      // a name can't be left empty
+      await page.click('button[aria-label="Edit categories"]');
+      await page.fill(`${dlg} [data-cat=admin] input[aria-label="Category name"]`, '');
+      await page.click(`${dlg} button:has-text("Save")`);
+      expect(await page.$eval(`${dlg} [data-cat=admin] input[aria-label="Category name"]`, (e: any) => e.validity.valueMissing)).toBe(true);
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(dlg, { state: 'detached' });
+      expect(errors).toEqual([]);
+    } finally {
+      await env.DB.prepare("UPDATE app_settings SET value = ? WHERE key = 'categories'").bind(JSON.stringify(original)).run();
+    }
+  });
   it('an event opens in Aṣani HQ: time, Join, guests and replies, place, description, attachments, reminders, notes', async () => {
     await page.click('.tg .block[data-id="google:call1"]');
     await page.waitForSelector(panel);
