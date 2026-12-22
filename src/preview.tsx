@@ -133,6 +133,7 @@ export async function readXlsx(data: ArrayBuffer): Promise<Sheet[]> {
         else if (t === 'inlineStr') out = all(c, 't').map(x => x.textContent || '').join('');
         else if (t === 'b') out = v === '1' ? 'TRUE' : 'FALSE';
         else if (t === 'str' || t === 'e') out = v;
+        else if (v === '' && one(c, 'f')?.textContent) out = '=' + one(c, 'f')!.textContent;   // a formula saved without its result
         else if (v !== '') {
           const n = Number(v);
           if (f2?.date && n > 0 && n < 2958466) {
@@ -146,7 +147,8 @@ export async function readXlsx(data: ArrayBuffer): Promise<Sheet[]> {
       rows[r] = cells;
     }
     // trim the empty edges
-    const filled = rows.map(r => (r || []).map(x => x ?? ''));
+    // blank rows and cells are simply missing from the file: fill the gaps
+    const filled = Array.from(rows, r => Array.from(r || [], x => x ?? ''));
     while (filled.length && !filled[filled.length - 1].some(Boolean)) filled.pop();
     const width = Math.max(0, ...filled.map(r => { let w = r.length; while (w && !r[w - 1]) w--; return w; }));
     sheets.push({ name: sh.getAttribute('name') || 'Sheet', rows: filled.map(r => Array.from({ length: width }, (_, i) => r[i] || '')) });

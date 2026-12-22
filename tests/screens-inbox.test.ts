@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // The Inbox in a real browser (Gmail played by tests/gmail-mock.ts). Its own file so it runs alongside screens.test.ts.
 import { mockGmail, type GmailState } from './gmail-mock';
 import { chromium } from 'playwright';
@@ -540,6 +541,7 @@ describe('Inbox', () => {
         { id: 'ppt1', name: 'Launch.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', data: await pptx() },
         { id: 'csv1', name: 'Stockists.csv', mime: 'text/csv', data: 'Shop,City\n"Petal & Co, Ltd",Leeds\nBloom,York\n' },
         { id: 'txt1', name: 'Notes.txt', mime: 'text/plain', data: 'Remember the ribbon.' },
+        { id: 'lo1', name: 'Formula.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: new Uint8Array(readFileSync(new URL('./fixtures/formula-libreoffice.xlsx', import.meta.url))) },
         { id: 'old1', name: 'Old.doc', mime: 'application/msword', data: '\u00d0\u00cf\u0011\u00e0 old word' },
       ] }] });
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState(),
@@ -564,11 +566,19 @@ describe('Inbox', () => {
       await open('Costs.xlsx');
       await p.waitForSelector('.pv-grid');
       const cells = await p.$$eval('.pv-grid tbody tr', r => r.map(x => Array.from(x.querySelectorAll('td')).map(td => td.textContent)));
-      expect(cells).toEqual([['Item', 'Cost', 'Due', 'Margin'], ['Amber jars', '1250.5', '1 Jan 2026', '42%']]);
+      // a blank row (missing from the file) stays blank; a formula shows its result, or itself when saved without one
+      expect(cells).toEqual([['Item', 'Cost', 'Due', 'Margin'], ['Amber jars', '1250.5', '1 Jan 2026', '42%'], ['', '', '', ''], ['', '2501', '=B2+1', '']]);
+      expect(await p.$$eval('.pv-grid tbody th', t => t.map(x => x.textContent))).toEqual(['1', '2', '3', '4']);
       expect(await p.$$eval('.pv-tabs button', b => b.map(x => x.textContent))).toEqual(['Costs', 'Notes']);
       await p.screenshot({ path: `${shots}/inbox-preview-excel.png` });
       await p.tap('.pv-tabs button:has-text("Notes")');
       await p.waitForSelector('.pv-grid td:has-text("Ship by Friday")');
+      await close();
+      // a spreadsheet saved by LibreOffice, with a blank row, a percentage and formulas
+      await open('Formula.xlsx');
+      await p.waitForSelector('.pv-grid td:has-text("Jojoba oil")');
+      expect(await p.$$eval('.pv-grid tbody tr', r => r.map(x => Array.from(x.querySelectorAll('td')).map(td => td.textContent)))).toEqual([
+        ['Ingredient', 'INCI', '%', 'Grams'], ['', '', '', ''], ['Jojoba oil', 'Simmondsia Chinensis Seed Oil', '40.0%', '200'], ['Vitamin E', 'Tocopherol', '0.01', '5']]);
       await close();
       // PowerPoint: the slide, with its words and picture where they sit
       await open('Launch.pptx');

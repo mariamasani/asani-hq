@@ -33,6 +33,7 @@ export const xlsx = () => build({
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
 <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>
 <row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2"><v>1250.5</v></c><c r="C2" s="1"><v>46023</v></c><c r="D2" s="2"><v>0.42</v></c></row>
+<row r="4"><c r="B4"><f>B2*2</f><v>2501</v></c><c r="C4"><f>B2+1</f></c></row>
 </sheetData></worksheet>`,
   'xl/worksheets/sheet2.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Ship by Friday</t></is></c></row></sheetData></worksheet>`,
