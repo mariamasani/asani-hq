@@ -80,7 +80,7 @@ describe('section pages and addresses', () => {
     expect(redirectFor('marketing', undefined, null)).toBe('/marketing/content');
   });
   it('links inside the app use the new addresses', () => {
-    expect(src('src/pages/Overview.tsx')).toContain('to="/commerce/inventory"');
+    expect(src('src/home-widgets.tsx')).toContain("to: '/commerce/inventory'");   // Home's Stock watch
     expect(src('functions/api/[[route]].ts')).not.toContain("'/commerce?tab=");
   });
   it('Settings shows only what the person may open', () => {

@@ -1,29 +1,42 @@
-// Home's widgets: the phone's customisable area (and the Priority inbox, which desktop shows too).
+// Home's widgets, on a phone and on desktop (a grid there). Each keeps its own layout: the screens differ.
 // Every figure comes from an integration or record already in the app: Gmail (Priority inbox), the calendar and tasks
 // (Today's agenda), Shopify (Stock watch, Monthly target) and the quote bank (Daily inspiration). Nothing invented.
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, dayKey, money, useApi, useSession } from './lib';
+import { api, dayKey, fmtDate, money, useApi, useSession } from './lib';
+import { TaskList } from './pages/Planner';
+import { QuickCapture } from './capture';
 import { useActions } from './actions';
 import { itemDay, itemTime, useCalendar, type CalItem } from './calendar';
 import { quoteOfTheDay } from '../shared/quotes';
 
-export type WidgetKey = 'inbox' | 'agenda' | 'stock' | 'target' | 'quote';
-export const WIDGETS: { key: WidgetKey; title: string; needs?: 'inbox' | 'commerce' }[] = [
-  { key: 'inbox', title: 'Priority inbox', needs: 'inbox' },
+export type WidgetKey = 'inbox' | 'agenda' | 'tasks' | 'stock' | 'target' | 'launches' | 'quote';
+type Device = 'phone' | 'desktop';
+// wide: two columns of the desktop grid. desktopOnly: off on a phone until you turn it on (it can be).
+export const WIDGETS: { key: WidgetKey; title: string; needs?: 'inbox' | 'commerce'; wide?: boolean; desktopOnly?: boolean }[] = [
+  { key: 'inbox', title: 'Priority inbox', needs: 'inbox', wide: true },
   { key: 'agenda', title: 'Today’s agenda' },
+  { key: 'tasks', title: 'Today’s tasks', desktopOnly: true },
   { key: 'stock', title: 'Stock watch', needs: 'commerce' },
   { key: 'target', title: 'Monthly target', needs: 'commerce' },
+  { key: 'launches', title: 'Launches and campaigns', desktopOnly: true },
   { key: 'quote', title: 'Daily inspiration' },
 ];
+const DEFAULT_ORDER: Record<Device, WidgetKey[]> = {
+  phone: ['inbox', 'agenda', 'stock', 'target', 'quote', 'tasks', 'launches'],
+  desktop: ['inbox', 'agenda', 'tasks', 'target', 'stock', 'launches', 'quote'],
+};
 export type Layout = { order: WidgetKey[]; hidden: WidgetKey[] };
-// your saved order, with any widget added since put at the end
-export function layoutFrom(saved: any): Layout {
+// your saved order, with any widget added since put at the end (off on a phone if it's a desktop one)
+export function layoutFrom(saved: any, device: Device = 'phone'): Layout {
   const known = WIDGETS.map(w => w.key);
-  const order = [...(Array.isArray(saved?.order) ? saved.order : []).filter((k: any) => known.includes(k)), ...known].filter((k, i, a) => a.indexOf(k) === i) as WidgetKey[];
+  const had: WidgetKey[] = (Array.isArray(saved?.order) ? saved.order : []).filter((k: any) => known.includes(k));
+  const order = [...had, ...DEFAULT_ORDER[device]].filter((k, i, a) => a.indexOf(k) === i);
   const hidden = (Array.isArray(saved?.hidden) ? saved.hidden : []).filter((k: any) => known.includes(k)) as WidgetKey[];
+  if (device === 'phone') for (const w of WIDGETS) if (w.desktopOnly && !had.includes(w.key) && !hidden.includes(w.key)) hidden.push(w.key);
   return { order, hidden };
 }
+const SETTING: Record<Device, string> = { phone: 'home', desktop: 'homeDesktop' };
 
 // a phone, by the same width the rest of the app uses for its phone layouts
 export function usePhone() {
@@ -34,13 +47,14 @@ export function usePhone() {
 }
 
 // ── the widget area: shown in your order; "Customise" to hide, show and reorder them (kept with your profile) ──
-export function HomeWidgets({ d, reload }: { d: any; reload: () => void }) {
+export function HomeWidgets({ d, reload, desktop }: { d: any; reload: () => void; desktop?: boolean }) {
   const { me, can } = useSession();
-  const [layout, setLayout] = useState<Layout>(() => layoutFrom(me.user.settings?.home));
+  const device: Device = desktop ? 'desktop' : 'phone';
+  const [layout, setLayout] = useState<Layout>(() => layoutFrom(me.user.settings?.[SETTING[device]], device));
   const [editing, setEditing] = useState(false);
   const allowed = (w: typeof WIDGETS[number]) => !w.needs || can(w.needs, 'view');
   const avail = layout.order.map(k => WIDGETS.find(w => w.key === k)!).filter(allowed);
-  const save = (next: Layout) => { setLayout(next); api('/me', { method: 'PATCH', body: { settings: { home: next } } }).catch(() => null); };
+  const save = (next: Layout) => { setLayout(next); api('/me', { method: 'PATCH', body: { settings: { [SETTING[device]]: next } } }).catch(() => null); };
   const move = (k: WidgetKey, by: number) => {
     const keys = avail.map(w => w.key), i = keys.indexOf(k), j = i + by;
     if (j < 0 || j >= keys.length) return;
@@ -49,7 +63,7 @@ export function HomeWidgets({ d, reload }: { d: any; reload: () => void }) {
   };
   const toggle = (k: WidgetKey) => save({ ...layout, hidden: layout.hidden.includes(k) ? layout.hidden.filter(x => x !== k) : [...layout.hidden, k] });
   const shown = avail.filter(w => !layout.hidden.includes(w.key));
-  return <section className="home-section hw-area" aria-labelledby="home-widgets">
+  return <section className={'home-section hw-area' + (desktop ? ' hw-desk' : '')} aria-labelledby="home-widgets">
     <div className="hs-head"><h2 id="home-widgets">Your widgets</h2>
       <button className="btn link sm" onClick={() => setEditing(e => !e)} aria-expanded={editing}>{editing ? 'Done' : 'Customise'}</button></div>
     {editing && <ul className="card hw-edit" aria-label="Choose and order your widgets">{avail.map((w, i) => {
@@ -57,11 +71,11 @@ export function HomeWidgets({ d, reload }: { d: any; reload: () => void }) {
       return <li key={w.key} data-widget-option={w.key}>
         <label className="hw-switch"><input type="checkbox" checked={on} onChange={() => toggle(w.key)} /><span className="hw-track" aria-hidden="true" /><span>{w.title}</span></label>
         <span className="hw-move">
-          <button className="icon-btn" disabled={i === 0} onClick={() => move(w.key, -1)} aria-label={`Move ${w.title} up`}>↑</button>
-          <button className="icon-btn" disabled={i === avail.length - 1} onClick={() => move(w.key, 1)} aria-label={`Move ${w.title} down`}>↓</button>
+          <button className="icon-btn" disabled={i === 0} onClick={() => move(w.key, -1)} aria-label={`Move ${w.title} ${desktop ? 'earlier' : 'up'}`}>{desktop ? '←' : '↑'}</button>
+          <button className="icon-btn" disabled={i === avail.length - 1} onClick={() => move(w.key, 1)} aria-label={`Move ${w.title} ${desktop ? 'later' : 'down'}`}>{desktop ? '→' : '↓'}</button>
         </span></li>;
     })}</ul>}
-    {!shown.length && !editing && <p className="small muted">Every widget is hidden. Tap Customise to bring them back.</p>}
+    {!shown.length && !editing && <p className="small muted">Every widget is hidden. {desktop ? 'Click' : 'Tap'} Customise to bring them back.</p>}
     <div className="hw-list">{shown.map(w => <Widget key={w.key} k={w.key} d={d} reload={reload} />)}</div>
   </section>;
 }
@@ -71,10 +85,12 @@ function Widget({ k, d, reload }: { k: WidgetKey; d: any; reload: () => void }) 
   if (k === 'agenda') return <Card k={k} title="Today’s agenda" link={{ to: '/planner/calendar', label: 'Planner' }}><Agenda d={d} /></Card>;
   if (k === 'stock') return <Card k={k} title="Stock watch" link={{ to: '/commerce/inventory', label: 'Inventory' }}><StockWatch d={d} /></Card>;
   if (k === 'target') return <Card k={k} title="Monthly target" link={{ to: '/commerce/sales', label: 'Sales' }}><MonthlyTarget d={d} reload={reload} /></Card>;
+  if (k === 'tasks') return <Card k={k} title="Today’s tasks" link={{ to: '/planner/tasks', label: 'All tasks' }}><Tasks d={d} reload={reload} /></Card>;
+  if (k === 'launches') return <Card k={k} title="Launches and campaigns" link={{ to: '/marketing/campaigns', label: 'Campaigns' }}><Launches d={d} /></Card>;
   return <Card k={k} title="Daily inspiration"><Inspiration /></Card>;
 }
 function Card({ k, title, link, children }: { k: WidgetKey; title: string; link?: { to: string; label: string }; children: React.ReactNode }) {
-  return <section className="card hw-card" data-widget={k} aria-label={title}>
+  return <section className={'card hw-card' + (WIDGETS.find(w => w.key === k)?.wide ? ' wide' : '')} data-widget={k} aria-label={title}>
     <div className="hw-head"><h3>{title}</h3>{link && <Link className="btn link sm" to={link.to}>{link.label}</Link>}</div>
     {children}
   </section>;
@@ -142,6 +158,30 @@ function Agenda({ d }: { d: any }) {
         {rows.length > shown.length && <li className="hw-more"><Link to={`/planner/calendar?date=${pick}`}>{rows.length - shown.length} more in the Planner</Link></li>}
       </ul>}
   </div>;
+}
+
+// ── Today's tasks: overdue and due today, ticked off here; add one in a line ──
+function Tasks({ d, reload }: { d: any; reload: () => void }) {
+  if (!d) return <Wait />;
+  const rows = [...d.tasks.overdue, ...d.tasks.today];
+  return <div className="hw-tasks"><QuickCapture onDone={reload} />
+    <TaskList rows={rows} projects={[]} onChanged={reload} showProject={false} empty={<p className="small muted hw-empty">Nothing due today.</p>} /></div>;
+}
+
+// ── Launches and campaigns: what's running and what's coming ──
+function Launches({ d }: { d: any }) {
+  const { open } = useActions();
+  const nav = useNavigate();
+  if (!d) return <Wait />;
+  const t = dayKey(new Date());
+  const rows = [
+    ...d.campaigns.map((x: any) => ({ key: 'c' + x.id, title: x.name, date: x.start || '9999', tag: 'Campaign', go: () => nav(`/marketing/campaigns/${x.id}`) })),
+    ...(d.productLaunches || []).map((x: any) => ({ key: 'p' + x.id, title: x.name, date: x.date, tag: 'Launch', go: () => nav(`/products/products/${x.id}`) })),
+    ...d.launches.filter((x: any) => x.target).map((x: any) => ({ key: 'l' + x.id, title: x.name, date: x.target, tag: 'Launch', go: () => open('launches', x.id) })),
+  ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5);
+  if (!rows.length) return <p className="small muted hw-empty">Nothing coming up.</p>;
+  return <ul className="hw-agenda">{rows.map(r => <li key={r.key}><button onClick={r.go}>
+    <span className="hw-a-title">{r.title}</span><span className="hw-kind">{r.tag}</span><span className="hw-time hw-when">{r.date === '9999' ? 'No date' : r.date <= t ? 'Running' : fmtDate(r.date)}</span></button></li>)}</ul>;
 }
 
 // ── Stock watch: products at or below their reorder point, from Shopify ──

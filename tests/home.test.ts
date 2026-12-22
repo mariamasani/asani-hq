@@ -33,8 +33,14 @@ describe('Home widgets on a phone', () => {
   });
   it('your saved layout is kept, a widget added later appears at the end, and unknown ones are ignored', async () => {
     const { layoutFrom, WIDGETS } = await import('../src/home-widgets');
-    expect(layoutFrom(undefined)).toEqual({ order: WIDGETS.map(w => w.key), hidden: [] });
-    expect(layoutFrom({ order: ['quote', 'bogus', 'target'], hidden: ['stock', 'nope'] })).toEqual({ order: ['quote', 'target', 'inbox', 'agenda', 'stock'], hidden: ['stock'] });
+    // a phone starts with the five phone widgets on and the two desktop ones off (they can be turned on)
+    expect(layoutFrom(undefined)).toEqual({ order: ['inbox', 'agenda', 'stock', 'target', 'quote', 'tasks', 'launches'], hidden: ['tasks', 'launches'] });
+    expect(layoutFrom({ order: ['quote', 'bogus', 'target'], hidden: ['stock', 'nope'] })).toEqual({ order: ['quote', 'target', 'inbox', 'agenda', 'stock', 'tasks', 'launches'], hidden: ['stock', 'tasks', 'launches'] });
+    // once you've placed a desktop widget on a phone, your choice stands
+    expect(layoutFrom({ order: ['tasks', 'inbox'], hidden: [] }).hidden).toEqual(['launches']);
+    // desktop: everything on, in the desktop's order
+    expect(layoutFrom(undefined, 'desktop')).toEqual({ order: ['inbox', 'agenda', 'tasks', 'target', 'stock', 'launches', 'quote'], hidden: [] });
+    expect(new Set(layoutFrom(undefined, 'desktop').order)).toEqual(new Set(WIDGETS.map(w => w.key)));
   });
 });
 

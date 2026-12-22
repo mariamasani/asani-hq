@@ -190,31 +190,35 @@ describe('Commerce with Shopify connected', () => {
     await page.screenshot({ path: `${shots}/commerce-inventory.png`, fullPage: true });
     expect(errors).toEqual([]);
   });
-  it('Home: a masthead without a quote, the globe beside business performance, a Today section and Business at a glance', async () => {
+  it('Home: a masthead without a quote, the globe beside business performance, then the widgets in a grid', async () => {
     for (const o of state.orders) if (!o.ship) o.ship = { lat: 51.5, lng: -0.1, country: 'GB' };
     state.orders.push({ id: 'gid://shopify/Order/2010', name: '#2010', createdAt: new Date(Date.now() - 60000).toISOString(), total: 52, customer: 'Noa', lines: [{ title: 'Glow body oil', qty: 1, price: 52, productId: P(2) }], ship: { country: 'US' } });
     await env.DB.prepare("DELETE FROM cache WHERE key LIKE 'shopify:%'").run();
     await visit('/', '.hero-globe .hg-value');
-    // desktop as before, with the Priority inbox added after Today
-    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['orders', 'performance', 'today', 'calendar', 'tasks', 'inbox', 'upcoming', 'deadlines', 'stock']);
-    expect(await page.textContent('#home-inbox')).toBe('Priority inbox');
-    expect(await page.$('.hw-area')).toBeNull();
+    // desktop: the same widgets as on a phone (plus tasks, and launches and campaigns), in a grid
+    expect(await page.$$eval('.home [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(['orders', 'performance', 'inbox', 'agenda', 'tasks', 'target', 'stock', 'launches', 'quote']);
+    expect(await page.$('.hw-area.hw-desk')).not.toBeNull();
+    const cards = await page.$$eval('.hw-list > .hw-card', c => c.map(x => { const b = x.getBoundingClientRect(); return { k: x.getAttribute('data-widget'), x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width) }; }));
+    const at = (k: string) => cards.find(c => c.k === k)!;
+    expect(at('inbox').w).toBeGreaterThan(at('agenda').w * 1.8);                      // Priority inbox spans two columns
+    expect(at('agenda').y).toBe(at('inbox').y);                                         // the agenda beside it
+    expect(at('tasks').y).toBeGreaterThan(at('inbox').y); expect(new Set(cards.slice(2, 5).map(c => c.y)).size).toBe(1); // then three across
+    // colours as on a phone: pale pink inbox, baby blue inspiration
+    const bg = (w: string) => page.$eval(`.hw-list [data-widget=${w}]`, e => getComputedStyle(e).backgroundColor);
+    expect(new Set([await bg('inbox'), await bg('quote'), await bg('stock')]).size).toBe(3);
+    // the week strip, today's tasks with a quick add, launches and campaigns
+    expect(await page.locator('[data-widget=agenda] .hw-day').count()).toBe(7);
+    expect(await page.$('[data-widget=tasks] input')).not.toBeNull();
+    expect(await page.textContent('[data-widget=launches] h3')).toBe('Launches and campaigns');
     const hero = await page.locator('.hero-globe').boundingBox(), band = await page.locator('.home-band').boundingBox(), perf = await page.locator('.home-perf').boundingBox();
     expect(Math.abs(hero!.width - hero!.height)).toBeLessThan(2);                     // square
     expect(Math.abs(perf!.height - hero!.height)).toBeLessThan(2);                    // performance sits beside it, the same height
     expect(hero!.width / band!.width).toBeGreaterThan(0.25); expect(hero!.width / band!.width).toBeLessThan(0.4);
     expect(await page.$('.home-quote')).toBeNull();                                   // no quote at the top
-    // Business at a glance has colour: each column its own soft tint
-    const tints = await page.$$eval('.hgl-col', c => c.map(x => getComputedStyle(x).backgroundColor));
-    expect(new Set(tints).size).toBe(3); for (const t of tints) expect(t).not.toBe('rgb(255, 255, 255)');
     const figs = await page.textContent('.hero-globe .hg-figs');
     for (const l of ['Revenue today', 'Orders today']) expect(figs).toContain(l);
     expect(figs).not.toContain('This month');                                          // no duplicate of the performance card
     for (const m of ['yesterday', 'week', 'month']) expect(await page.textContent(`.hp-fig[data-metric=${m}] .hp-value`)).toMatch(/£[\d,.]+/);
-    // Today: a mini calendar beside the schedule and tasks, on one row
-    const cal = await page.locator('.ht-cal').boundingBox(), tk = await page.locator('.ht-tasks').boundingBox();
-    expect(Math.abs(cal!.y - tk!.y)).toBeLessThan(2);
-    expect(await page.locator('.ht-cal button').count()).toBeGreaterThan(27);
     expect(['day', 'night']).toContain(await page.getAttribute('.hero-globe', 'data-mode'));
     await page.waitForSelector('.hg-live');
     // hover a marker: the country, its orders and revenue
@@ -237,9 +241,8 @@ describe('Commerce with Shopify connected', () => {
     await page.mouse.move(0, 0);
     await page.emulateMedia({ reducedMotion: null });
     expect(await page.textContent('[data-widget=performance]')).toMatch(/the same days last month/);
-    expect(await page.textContent('#home-today')).toBe('Today');
     expect(await page.textContent('[data-widget=tasks] h3')).toBe('Today’s tasks');
-    expect(await page.textContent('#home-glance')).toBe('Business at a glance');
+    expect(await page.$('#home-glance')).toBeNull();
     expect(await page.$('.quick-row')).toBeNull();
     await page.screenshot({ path: `${shots}/home-globe.png`, fullPage: true });
     // and at night: plum dusk, in a second tab with the clock set to 10pm
@@ -343,7 +346,7 @@ describe('Commerce with Shopify connected', () => {
       await p.tap('.hw-area .hs-head button:has-text("Done")');
       const order = ['target', 'inbox', 'agenda', 'stock'];
       expect(await p.$$eval('.hw-list > [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(order);
-      await expect.poll(async () => ((await (await call(env, '/me', { cookie: adminCookie })).json() as any).user?.settings?.home)).toEqual({ order: ['target', 'inbox', 'agenda', 'stock', 'quote'], hidden: ['quote'] });
+      await expect.poll(async () => ((await (await call(env, '/me', { cookie: adminCookie })).json() as any).user?.settings?.home)).toEqual({ order: ['target', 'inbox', 'agenda', 'stock', 'quote', 'tasks', 'launches'], hidden: ['tasks', 'launches', 'quote'] });
       await p.reload(); await p.waitForSelector('.hw-list > [data-widget]');
       expect(await p.$$eval('.hw-list > [data-widget]', w => w.map(x => x.getAttribute('data-widget')))).toEqual(order);
       expect(pageErrors).toEqual([]);

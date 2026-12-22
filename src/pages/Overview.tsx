@@ -1,13 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { dayKey, fmtDate, money, useApi, useSession } from '../lib';
-import { MiniMonth, TaskList } from './Planner';
-import { Agenda, itemDay, useCalendar, type CalItem } from '../calendar';
-import { QuickCapture } from '../capture';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { money, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
 import { Globe, globeMode, type GlobeMode, type GlobePlace } from '../globe';
 import { CountUp, LineChart } from '../ui';
-import { HomeWidgets, PriorityInbox, usePhone } from '../home-widgets';
+import { HomeWidgets, usePhone } from '../home-widgets';
 
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
 
@@ -21,8 +18,8 @@ function Clock() {
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
-// Home, laid out like a page: the greeting; the globe beside business performance; today (calendar
-// and tasks together); and the business at a glance. Every figure appears once.
+// Home: the greeting; the globe beside business performance; then your widgets (a grid on desktop, a column on a
+// phone, each with its own layout). Every figure appears once.
 export default function Overview() {
   const { me, can } = useSession();
   const { version } = useActions();
@@ -44,22 +41,7 @@ export default function Overview() {
       <Performance d={d} compact={phone} />
     </section>}
 
-    {phone ? <HomeWidgets d={d} reload={o.reload} /> : <>
-    <section className="home-section" aria-labelledby="home-today">
-      <div className="hs-head"><h2 id="home-today">Today</h2><Link className="btn link sm" to="/planner/calendar">Open the Planner</Link></div>
-      <TodayPanel d={d} reload={o.reload} />
-    </section>
-
-    {can('inbox', 'view') && <section className="home-section" aria-labelledby="home-inbox">
-      <div className="hs-head"><h2 id="home-inbox">Priority inbox</h2><Link className="btn link sm" to="/inbox">Open the Inbox</Link></div>
-      <div className="card hw-card home-inbox" data-widget="inbox"><PriorityInbox /></div>
-    </section>}
-
-    <section className="home-section" aria-labelledby="home-glance">
-      <div className="hs-head"><h2 id="home-glance">Business at a glance</h2></div>
-      <Glance d={d} commerce={commerce} />
-    </section>
-    </>}
+    <HomeWidgets key={phone ? 'phone' : 'desktop'} d={d} reload={o.reload} desktop={!phone} />
   </div>;
 }
 
@@ -133,64 +115,4 @@ function Performance({ d, compact }: { d: any; compact?: boolean }) {
         <div className="hp-legend tiny"><span><i className="now" />This month</span><span><i className="prev" />Last month</span></div></div>}
     </>}
   </section>;
-}
-
-// ── today: the mini calendar, the chosen day's schedule and today's tasks, as on the Planner ──
-function TodayPanel({ d, reload }: { d: any; reload: () => void }) {
-  const { openItem, version } = useActions();
-  const nav = useNavigate();
-  const [day, setDay] = useState(() => new Date());
-  const cal = useCalendar('day', day);
-  useEffect(() => { cal.reload(); }, [version]);
-  const key = dayKey(day), isToday = key === dayKey(new Date());
-  const items = (cal.data?.items || []).filter((i: CalItem) => itemDay(i.start) === key && i.collection !== 'tasks');
-  const marks = useMemo(() => new Set((cal.data?.items || []).map((i: CalItem) => itemDay(i.start))), [cal.data]);
-  const tasks = d ? [...d.tasks.overdue, ...d.tasks.today] : [];
-  return <div className="card home-today" data-widget="today">
-    <div className="ht-cal"><MiniMonth anchor={day} onPick={setDay} marks={marks} /></div>
-    <div className="ht-day" data-widget="calendar">
-      <div className="ht-sub"><h3>{isToday ? 'Schedule' : day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
-        <button className="btn link sm" onClick={() => nav(`/planner/calendar?date=${key}`)}>Open day</button></div>
-      {cal.data?.google && !cal.data.google.connected && cal.data.google.available && <a className="btn ghost sm" style={{ marginBottom: 8 }} href="/api/auth/google?consent=1">Connect Google Calendar</a>}
-      {!cal.data ? <p className="small muted">Loading…</p> : <Agenda items={items} onItem={openItem} empty={isToday ? 'Nothing in the calendar today.' : 'Nothing in the calendar.'} />}
-    </div>
-    <div className="ht-tasks" data-widget="tasks">
-      <div className="ht-sub"><h3>Today’s tasks</h3><Link className="btn link sm" to="/planner/tasks">All tasks</Link></div>
-      <QuickCapture onDone={reload} />
-      {!d ? <p className="small muted">Loading…</p> : <TaskList rows={tasks} projects={[]} onChanged={reload} showProject={false} empty={<p className="small muted" style={{ margin: '10px 0 0' }}>Nothing due today.</p>} />}
-    </div>
-  </div>;
-}
-
-// ── the business at a glance: launches and campaigns, deadlines, stock ──
-type Row = { key: string; title: string; when: string; tag?: string; late?: boolean; go: () => void };
-function Rows({ rows, empty }: { rows: Row[]; empty: string }) {
-  if (!rows.length) return <p className="small muted" style={{ margin: 0 }}>{empty}</p>;
-  return <ul className="home-list">{rows.map(r => <li key={r.key}><button onClick={r.go}>
-    <span className="hl-title">{r.title}</span>{r.tag && <span className="hl-tag">{r.tag}</span>}<span className={'hl-when' + (r.late ? ' late' : '')}>{r.when}</span></button></li>)}</ul>;
-}
-function Glance({ d, commerce }: { d: any; commerce: boolean }) {
-  const { open } = useActions();
-  const nav = useNavigate();
-  const t = todayKey();
-  const upcoming: Row[] = !d ? [] : [
-    ...d.campaigns.map((x: any) => ({ key: 'c' + x.id, title: x.name, date: x.start || '9999', tag: 'Campaign', go: () => nav(`/marketing/campaigns/${x.id}`) })),
-    ...(d.productLaunches || []).map((x: any) => ({ key: 'p' + x.id, title: x.name, date: x.date, tag: 'Launch', go: () => nav(`/products/products/${x.id}`) })),
-    ...d.launches.filter((x: any) => x.target).map((x: any) => ({ key: 'l' + x.id, title: x.name, date: x.target, tag: 'Launch', go: () => open('launches', x.id) })),
-  ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5).map(x => ({ ...x, when: x.date === '9999' ? 'No date' : x.date <= t ? 'Running' : fmtDate(x.date) }));
-  const deadlines: Row[] = !d ? [] : [
-    ...d.tasks.upcoming.map((x: any) => ({ key: 't' + x.id, title: x.title, date: x.due.slice(0, 10), go: () => open('tasks', x.id) })),
-    ...(d.projectDates || []).map((x: any, i: number) => ({ key: 'p' + i + x.id, title: x.title, date: x.date, go: () => nav('/planner/projects') })),
-  ].sort((a, b) => a.date.localeCompare(b.date)).slice(0, 5).map(x => ({ ...x, when: fmtDate(x.date) }));
-  const s = d?.stock;
-  const low = (s?.products || []).filter((p: any) => p.state !== 'ok').slice(0, 5);
-  return <div className={'card home-glance' + (commerce ? '' : ' two')}>
-    <div className="hgl-col" data-widget="upcoming"><h3>Launches and campaigns</h3>{!d ? <p className="small muted">Loading…</p> : <Rows rows={upcoming} empty="Nothing coming up." />}</div>
-    <div className="hgl-col" data-widget="deadlines"><h3>Upcoming deadlines</h3>{!d ? <p className="small muted">Loading…</p> : <Rows rows={deadlines} empty="Nothing due in the next two weeks." />}</div>
-    {commerce && <div className="hgl-col" data-widget="stock"><h3>Stock alerts <Link className="btn link sm" to="/commerce/inventory">Inventory</Link></h3>
-      {!s ? <p className="small muted">{d ? 'Needs Shopify.' : 'Loading…'}</p> : s.connected === false ? <p className="small muted" style={{ margin: 0 }}>Needs Shopify.</p> : s.error ? <div className="error">{s.error}</div>
-        : !low.length ? <p className="small muted" style={{ margin: 0 }}>Every product is above its reorder point.</p>
-        : <ul className="home-list">{low.map((p: any) => <li key={p.id}><Link to="/commerce/inventory">
-          <span className="hl-title">{p.title}</span><span className={'hl-tag' + (p.state === 'out' ? ' bad' : '')}>{p.state === 'out' ? 'Out of stock' : 'Reorder'}</span><span className="hl-when num">{p.stock} left</span></Link></li>)}</ul>}</div>}
-  </div>;
 }

@@ -3012,3 +3012,19 @@ table.t th { color: var(--ink-3); }
 .hw-day:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .hw-day-label { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--ink-2); }
 .hw-agenda li.past { opacity: .5; }
+
+/* ── Home on desktop: the widgets as a grid (Priority inbox two columns wide) ── */
+.hw-desk .hw-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; grid-auto-flow: row dense; }
+.hw-desk .hw-card { padding: 18px 20px 14px; border-radius: 20px; height: 100%; box-sizing: border-box; }
+.hw-desk .hw-card.wide { grid-column: span 2; }
+.hw-desk .hw-card[data-widget=inbox] .hw-mail { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
+.hw-desk .hw-card[data-widget=inbox] .hw-mail li + li { border-top: 0; }
+.hw-desk .hw-card[data-widget=inbox] .hw-mail li { border-bottom: 1px solid color-mix(in srgb, var(--accent-pink) 12%, transparent); }
+.hw-desk .hw-card[data-widget=inbox] .hw-more { grid-column: 1 / -1; border: 0; }
+.hw-desk .hw-edit { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); column-gap: 24px; padding: 6px 18px; }
+.hw-desk .hw-edit li + li { border-top: 0; }
+.hw-desk .hw-edit li { border-bottom: 1px solid var(--line-2); }
+.hw-tasks .tk-groups { margin-top: 8px; }
+.hw-when { width: auto; text-align: right; color: var(--ink-3); }
+@media (max-width: 1180px) { .hw-desk .hw-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .hw-desk .hw-card[data-widget=inbox] .hw-mail { grid-template-columns: 1fr; } }
