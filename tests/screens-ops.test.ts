@@ -504,6 +504,7 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
       expect(errors).toEqual([]);
     } finally {
       await env.DB.prepare("UPDATE app_settings SET value = ? WHERE key = 'categories'").bind(JSON.stringify(original)).run();
+      await page.reload(); await page.waitForSelector('.pl-hub');
     }
   });
   it('an event opens in Aṣani HQ: time, Join, guests and replies, place, description, attachments, reminders, notes', async () => {
@@ -530,6 +531,45 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     await page.waitForSelector(`${panel} .evp-notes button:has-text("Save notes")`, { state: 'detached' });
     expect(state.events.find(e => e.id === 'call1')!.extendedProperties.private.asaniNotes).toBe('Ask about matte foil');
     await page.screenshot({ path: `${shots}/planner-event.png` });
+    await page.keyboard.press('Escape');
+    expect(errors).toEqual([]);
+  });
+
+  it('an event’s category can be changed from its panel and its editor; the calendar colours it to match', async () => {
+    const cats = ((await (await call(env, '/me', { cookie: adminCookie })).json()) as any).categories;
+    const colourOf = (id: string) => cats.find((c: any) => c.id === id).colour.toUpperCase();
+    const evc = (id: string) => page.$eval(`.tg .block[data-id="google:${id}"]`, e => (e as HTMLElement).style.getPropertyValue('--evc').toUpperCase());
+    expect(await evc('call1')).toBe('#86B8C4');                                       // a meeting, in Aṣani blue
+    // a guest can file the organiser's event for themselves
+    await page.click('.tg .block[data-id="google:call1"]');
+    await page.waitForSelector(panel);
+    expect(await page.inputValue(`${panel} .evp-cat select`)).toBe('meeting');
+    await page.selectOption(`${panel} .evp-cat select`, 'content');
+    await expect.poll(() => state.events.find(e => e.id === 'call1')!.extendedProperties?.private?.asaniCategory).toBe('content');
+    expect(state.events.find(e => e.id === 'call1')!.extendedProperties.private.asaniNotes).toBe('Ask about matte foil');   // notes kept
+    await expect.poll(() => evc('call1')).toBe(colourOf('content'));
+    await page.screenshot({ path: `${shots}/planner-event-category.png` });
+    await page.keyboard.press('Escape');
+    // hiding Social content in Show hides it, as for any item in that category
+    await page.click('.cat-chips .cat-chip:has-text("Social content")');
+    await page.waitForSelector('.tg .block[data-id="google:call1"]', { state: 'detached' });
+    await page.click('.cat-chips .cat-chip:has-text("Social content")');
+    await page.waitForSelector('.tg .block[data-id="google:call1"]');
+    // back to Meetings
+    await page.click('.tg .block[data-id="google:call1"]');
+    await page.selectOption(`${panel} .evp-cat select`, 'meeting');
+    await expect.poll(() => state.events.find(e => e.id === 'call1')!.extendedProperties.private.asaniCategory).toBe('');
+    await expect.poll(() => evc('call1')).toBe('#86B8C4');
+    await page.keyboard.press('Escape');
+    // our own event, from the Edit form
+    await page.click('.tg .block[data-id="google:mine1"]');
+    await page.click('.drawer footer button:has-text("Edit")');
+    await page.selectOption('.evx select[aria-label="Category"]', 'campaign');
+    const before = g.calls.length;
+    await page.click('.drawer footer button:has-text("Save")');
+    await expect.poll(() => state.events.find(e => e.id === 'mine1')!.extendedProperties?.private?.asaniCategory).toBe('campaign');
+    expect(g.calls.slice(before).find(c => c.method === 'PATCH')!.body).toEqual({ extendedProperties: { private: { asaniCategory: 'campaign' } } });   // only the category changed
+    await expect.poll(() => evc('mine1')).toBe(colourOf('campaign'));
     await page.keyboard.press('Escape');
     expect(errors).toEqual([]);
   });
@@ -575,14 +615,16 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
   });
 
   it('drag and drop: meetings and tasks move and save; a task from the rail gets a time', async () => {
-    // move "Weekly planning" (tomorrow 10:00) to 15:30 the same day
+    // move "Weekly planning" (tomorrow 10:00) to 15:30 the same day, or 13:30 when the "Launch teaser" post
+    // (tomorrow, at the hour the tests run) is sitting on 15:00
+    const to = Math.abs(new Date().getHours() - 15) <= 1 ? 13 : 15;
     const block = page.locator('.tg .block[data-id="google:mine1"]');
     const col = page.locator('.tg .colm').nth(await page.$$eval('.tg .h', (hs, d) => hs.findIndex(h => h.textContent!.endsWith(' ' + d)) - 1, String(new Date(Date.now() + 86400000).getDate())));
-    const slot = col.locator('.slot').nth(15);
+    const slot = col.locator('.slot').nth(to);
     // the grid opens scrolled to the current hour; late in the day the 10:00 meeting would sit under the sticky header
     await block.evaluate(b => b.scrollIntoView({ block: 'center' }));
     await block.dragTo(slot, { sourcePosition: { x: 20, y: 5 }, targetPosition: { x: 20, y: 30 } });
-    await expect.poll(() => new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getHours()).toBe(15);
+    await expect.poll(() => new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getHours()).toBe(to);
     expect(new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime).getMinutes()).toBe(30);
     expect(+new Date(state.events.find(e => e.id === 'mine1')!.end.dateTime) - +new Date(state.events.find(e => e.id === 'mine1')!.start.dateTime)).toBe(3600000);  // still an hour
     // the unscheduled task, dropped on today at a free hour: 11:00, or 06:00 when the "soon" packaging call sits there

@@ -14,7 +14,7 @@ function Linked({ text }: { text: string }) {
 
 // ── the event's details, in a side panel ──
 export function EventPanel({ item, onClose, onEdit, onChanged }: { item: CalItem; onClose: () => void; onEdit: (e: CalItem) => void; onChanged: () => void }) {
-  const { toast, can } = useSession();
+  const { toast, can, me } = useSession();
   const [ev, setEv] = useState<CalItem>(item);
   const [notes, setNotes] = useState(item.notes || '');
   const [busy, setBusy] = useState<string | null>(null);
@@ -22,13 +22,13 @@ export function EventPanel({ item, onClose, onEdit, onChanged }: { item: CalItem
   // the latest from Google, in case it changed there since the calendar loaded
   useEffect(() => {
     let alive = true;
-    api<CalItem>(`/calendar/events/${encodeURIComponent(item.id)}`).then(e => { if (alive) { setEv({ ...item, ...e }); setNotes(e.notes || ''); } })
+    api<CalItem>(`/calendar/events/${encodeURIComponent(item.id)}`).then(e => { if (alive) { setEv({ ...item, ...e, category: catOf(e) }); setNotes(e.notes || ''); } })
       .catch(e => { if (alive && /not found/i.test(e.message)) setErr('This event is no longer in your Google Calendar.'); });
     return () => { alive = false; };
   }, [item.id]);
   const patch = async (body: any, what: string, msg: string) => {
     setBusy(what); setErr(null);
-    try { const e = await api<CalItem>(`/calendar/events/${encodeURIComponent(ev.id)}`, { method: 'PATCH', body }); setEv({ ...ev, ...e }); toast(msg); onChanged(); }
+    try { const e = await api<CalItem>(`/calendar/events/${encodeURIComponent(ev.id)}`, { method: 'PATCH', body }); setEv({ ...ev, ...e, category: catOf(e) }); toast(msg); onChanged(); }
     catch (e: any) { setErr(e.message); } finally { setBusy(null); }
   };
   const remove = async () => {
@@ -41,7 +41,8 @@ export function EventPanel({ item, onClose, onEdit, onChanged }: { item: CalItem
   const desc = plainText(ev.description);
   const people = ev.attendees || [];
   const soon = untilText(ev.start, ev.end);
-  const c = '#86B8C4';   // meetings wear Aṣani blue
+  const cat = me.categories.find(x => x.id === ev.category && x.id !== 'meeting');
+  const c = cat?.colour || '#86B8C4';   // meetings wear Aṣani blue; a categorised event its category's colour
   return <Drawer title={<span className="evp-title">{ev.title}</span>} onClose={onClose}
     footer={<>
       {ev.canEdit && write && <button className="btn" onClick={() => onEdit(ev)}>{I.edit} Edit</button>}
@@ -81,6 +82,10 @@ export function EventPanel({ item, onClose, onEdit, onChanged }: { item: CalItem
       {!!ev.attachments?.length && <div className="evp-row top"><span className="evp-ic">{I.clip}</span>
         <div className="stack" style={{ gap: 4 }}>{ev.attachments.map(a => <a key={a.url} className="small attach" href={a.url} target="_blank" rel="noreferrer">
           {a.icon ? <img src={a.icon} alt="" width={14} height={14} /> : I.note} {a.title}</a>)}</div></div>}
+      <div className="evp-row evp-cat"><span className="evp-ic"><span className="swatch" style={{ background: c }} /></span>
+        {write ? <label className="row nowrap small" style={{ gap: 8 }}><span>Category</span>
+          <CategorySelect value={ev.category} disabled={busy === 'category'} onChange={v => patch({ category: v }, 'category', 'Category changed')} /></label>
+          : <span className="small">{cat?.label || 'Meetings'}</span>}</div>
       <div className="evp-row"><span className="evp-ic">{I.alarm}</span>
         <div className="small">{!ev.reminders || ev.reminders.useDefault ? 'Your default reminders' : !ev.reminders.overrides.length ? 'No reminders' : ev.reminders.overrides.map(r => reminderText(r.minutes, r.method)).join(' · ')}</div></div>
       {write && <div className="evp-notes">
@@ -94,12 +99,24 @@ export function EventPanel({ item, onClose, onEdit, onChanged }: { item: CalItem
   </Drawer>;
 }
 
+// the category an event is filed under: its own, or Meetings
+const catOf = (e: { category?: string | null }) => e.category || 'meeting';
+function CategorySelect({ value, onChange, disabled }: { value?: string | null; onChange: (v: string | null) => void; disabled?: boolean }) {
+  const { me } = useSession();
+  const meeting = me.categories.find(x => x.id === 'meeting');
+  return <select className="select input sm" aria-label="Category" value={value && value !== 'meeting' && me.categories.some(x => x.id === value) ? value : 'meeting'} disabled={disabled}
+    onChange={e => onChange(e.target.value === 'meeting' ? null : e.target.value)}>
+    <option value="meeting">{meeting?.label || 'Meetings'}</option>
+    {me.categories.filter(x => x.id !== 'meeting').map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+  </select>;
+}
+
 // ── create or edit an event ──
 const pad = (n: number) => String(n).padStart(2, '0');
 const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const iso = (day: string, time: string) => new Date(`${day}T${time}:00`).toISOString();
 type Form = { title: string; allDay: boolean; day: string; time: string; endDay: string; endTime: string; location: string; description: string; guests: string[];
-  addMeet: boolean; useDefault: boolean; reminders: { method: string; minutes: number }[]; attachments: { title: string; url: string }[]; notes: string; repeat: string };
+  addMeet: boolean; useDefault: boolean; reminders: { method: string; minutes: number }[]; attachments: { title: string; url: string }[]; notes: string; repeat: string; category: string };
 
 function formFrom(e: CalItem | null, at?: { day: string; hour?: number; minute?: number }): Form {
   if (e) {
@@ -108,13 +125,13 @@ function formFrom(e: CalItem | null, at?: { day: string; hour?: number; minute?:
     const lastDay = allDay && e.end ? (() => { const d = new Date(e.end!.slice(0, 10) + 'T12:00:00'); d.setDate(d.getDate() - 1); return dayKey(d); })() : e.start.slice(0, 10);
     return { title: e.title, allDay, day: allDay ? e.start.slice(0, 10) : dayKey(s!), time: s ? hm(s) : '10:00', endDay: allDay ? lastDay : dayKey(en!), endTime: en ? hm(en) : '11:00',
       location: e.location || '', description: plainText(e.description), guests: (e.attendees || []).filter(a => !a.organizer && !a.self).map(a => a.email),
-      addMeet: false, useDefault: e.reminders?.useDefault !== false, reminders: e.reminders?.overrides || [], attachments: (e.attachments || []).map(a => ({ title: a.title, url: a.url })), notes: e.notes || '', repeat: '' };
+      addMeet: false, useDefault: e.reminders?.useDefault !== false, reminders: e.reminders?.overrides || [], attachments: (e.attachments || []).map(a => ({ title: a.title, url: a.url })), notes: e.notes || '', repeat: '', category: catOf(e) };
   }
   const day = at?.day || dayKey(new Date());
   const start = new Date(`${day}T00:00:00`); start.setHours(at?.hour ?? 10, at?.minute ?? 0);
   const end = new Date(+start + 3600000);
   return { title: '', allDay: false, day, time: hm(start), endDay: dayKey(end), endTime: hm(end), location: '', description: '', guests: [], addMeet: false,
-    useDefault: true, reminders: [], attachments: [], notes: '', repeat: '' };
+    useDefault: true, reminders: [], attachments: [], notes: '', repeat: '', category: 'meeting' };
 }
 
 export function EventEditor({ event, at, onClose, onSaved }: { event?: CalItem | null; at?: { day: string; hour?: number; minute?: number }; onClose: () => void; onSaved: (e: CalItem) => void }) {
@@ -151,7 +168,7 @@ export function EventEditor({ event, at, onClose, onSaved }: { event?: CalItem |
     setBusy(true); setErr(null);
     const times = f.allDay ? { start: f.day, end: f.endDay, allDay: true } : { start: iso(f.day, f.time), end: iso(f.endDay, f.endTime), allDay: false };
     const reminders = f.useDefault ? { useDefault: true } : { useDefault: false, overrides: f.reminders };
-    const full: any = { title: f.title, ...times, location: f.location, description: f.description, guests: f.guests, reminders, attachments: f.attachments, notes: f.notes, addMeet: f.addMeet };
+    const full: any = { title: f.title, ...times, location: f.location, description: f.description, guests: f.guests, reminders, attachments: f.attachments, notes: f.notes, addMeet: f.addMeet, ...(f.category !== 'meeting' ? { category: f.category } : {}) };
     try {
       let body = full;
       if (event) {
@@ -166,13 +183,14 @@ export function EventEditor({ event, at, onClose, onSaved }: { event?: CalItem |
         if (f.useDefault !== orig.useDefault || !same(f.reminders, orig.reminders)) body.reminders = reminders;
         if (!same(f.attachments, orig.attachments)) body.attachments = f.attachments;
         if (f.notes !== orig.notes) body.notes = f.notes;
+        if (f.category !== orig.category) body.category = f.category === 'meeting' ? null : f.category;
         if (f.addMeet) body.addMeet = true;
         if (!Object.keys(body).length) { onClose(); return; }
       } else if (f.repeat) body.repeat = f.repeat;
       const e = event ? await api<CalItem>(`/calendar/events/${encodeURIComponent(event.id)}`, { method: 'PATCH', body })
         : await api<CalItem>('/calendar/events', { body });
       toast(event ? 'Event updated' : f.guests.length ? 'Event added · invitations sent' : 'Added to your Google Calendar');
-      onSaved({ ...e, collection: 'google', source: 'google', category: 'meeting' } as CalItem); onClose();
+      onSaved({ ...e, collection: 'google', source: 'google', category: catOf(e) } as CalItem); onClose();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   const team = dir.users.filter(u => u.email && u.id !== me.user.id && !f.guests.includes(u.email.toLowerCase()));
@@ -201,6 +219,8 @@ export function EventEditor({ event, at, onClose, onSaved }: { event?: CalItem |
         <span className="evp-ic">{I.video}</span>
         <div>{event?.meet ? <span className="small">{event.meetLabel || 'Video call'} · <a href={event.meet} target="_blank" rel="noreferrer">{event.meet.replace(/^https:\/\//, '').slice(0, 40)}</a></span>
           : <label className="check"><input type="checkbox" checked={f.addMeet} onChange={e => set({ addMeet: e.target.checked })} />Add a Google Meet video call</label>}</div>
+        <span className="evp-ic"><span className="swatch" style={{ background: me.categories.find(x => x.id === f.category && x.id !== 'meeting')?.colour || '#86B8C4' }} /></span>
+        <div><CategorySelect value={f.category} onChange={v => set({ category: v || 'meeting' })} /></div>
         <span className="evp-ic">{I.pin}</span>
         <input className="input" placeholder="Add a location" value={f.location} onChange={e => set({ location: e.target.value })} aria-label="Location" />
         <span className="evp-ic">{I.users}</span>

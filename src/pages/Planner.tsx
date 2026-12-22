@@ -123,8 +123,8 @@ function CalendarHub() {
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
   });
 
-  const items = useMemo(() => (cal.data?.items || []).map(i => { const m = moves[i.collection + ':' + i.id]; const x = m ? { ...i, ...m } : i; return x.source === 'google' ? { ...x, colour: MEETING } : x; }), [cal.data, moves]);
-  const visible = (i: CalItem) => !hidden.includes(layerOf(i)) && (i.source === 'google' || !hiddenCats.includes(i.category))
+  const items = useMemo(() => (cal.data?.items || []).map(i => { const m = moves[i.collection + ':' + i.id]; const x = m ? { ...i, ...m } : i; return x.source === 'google' && x.category === 'meeting' ? { ...x, colour: MEETING } : x; }), [cal.data, moves]);
+  const visible = (i: CalItem) => !hidden.includes(layerOf(i)) && (i.category === 'meeting' || !hiddenCats.includes(i.category))
     && (!onlyMine || i.source === 'google' || !i.assignee || i.assignee === me.user.id) && matches(i, q);
   const counts = useMemo(() => { const c: Record<string, number> = {}; for (const i of items) c[layerOf(i)] = (c[layerOf(i)] || 0) + 1; return c; }, [items]);
   const shown = items.filter(visible);
@@ -251,7 +251,7 @@ function DaySheet({ day, items, loading, onDay, onClose, onItem, canEvent, canTa
   const allDay = items.filter(i => i.allDay || i.start.length <= 10);
   const timed = items.filter(i => !(i.allDay || i.start.length <= 10)).sort((a, b) => a.start.localeCompare(b.start));
   const kind = (i: CalItem) => i.source === 'google' ? 'Meeting' : i.kind === 'milestone' ? 'Milestone' : i.kind === 'deadline' ? 'Deadline' : sourceLabel(i.collection);
-  const tint = (i: CalItem) => i.source === 'google' ? MEETING : i.colour || colour(i.category);
+  const tint = (i: CalItem) => i.source === 'google' && i.category === 'meeting' ? MEETING : i.colour || colour(i.category);
   const end = (i: CalItem) => i.end && i.end.length > 10 ? new Date(i.end).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
   return <>
     <div className="ds-scrim" onClick={onClose} />
@@ -334,7 +334,7 @@ function TodayPanel({ cal, tasks, onTick, onItem }: { cal: CalItem[] | null; tas
     </div>}
     {!cal ? <Shimmer rows={3} /> : <>
       {sched.length ? <ul className="today-list">{sched.filter(i => i !== next).slice(0, 6).map(i => <li key={i.collection + i.id} onClick={() => onItem(i)}>
-        <span className="t-time">{itemTime(i)}</span><span className="t-bar" style={{ background: i.source === 'google' ? MEETING : colour(i.category) }} /><span className="pl-ell">{i.title}</span>
+        <span className="t-time">{itemTime(i)}</span><span className="t-bar" style={{ background: i.source === 'google' && i.category === 'meeting' ? MEETING : colour(i.category) }} /><span className="pl-ell">{i.title}</span>
         {i.meet && <span className="t-video" title="Video call">{I.video}</span>}</li>)}</ul>
         : !next && <p className="pl-quiet">No meetings today.</p>}
     </>}

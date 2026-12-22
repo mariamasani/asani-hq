@@ -40,6 +40,7 @@ export type GEvent = {
   attachments: { title: string; url: string; icon: string | null; mime: string | null }[];
   reminders: { useDefault: boolean; overrides: { method: 'popup' | 'email'; minutes: number }[] };
   notes: string | null; status: string;
+  category: string | null;   // your own calendar category for it (kept privately on your copy, like notes); none means Meetings
 };
 
 // a video call link: Google Meet first, then Zoom, Teams, Webex or Whereby links in the location or description
@@ -70,6 +71,7 @@ export function mapGoogleEvent(e: any): GEvent {
     attachments: (e.attachments || []).map((a: any) => ({ title: a.title || 'Attachment', url: a.fileUrl, icon: a.iconLink || null, mime: a.mimeType || null })),
     reminders: { useDefault: e.reminders?.useDefault !== false, overrides: (e.reminders?.overrides || []).map((r: any) => ({ method: r.method === 'email' ? 'email' : 'popup', minutes: +r.minutes || 0 })) },
     notes: e.extendedProperties?.private?.asaniNotes || null,
+    category: e.extendedProperties?.private?.asaniCategory || null,
     status: e.status || 'confirmed',
   };
 }
@@ -92,6 +94,7 @@ export type EventInput = {
   title?: string; start?: string; end?: string | null; allDay?: boolean; location?: string | null; description?: string | null;
   guests?: string[]; addMeet?: boolean; reminders?: { useDefault: boolean; overrides?: { method: string; minutes: number }[] } | null;
   attachments?: { title?: string; url: string }[]; notes?: string | null; response?: 'accepted' | 'declined' | 'tentative';
+  category?: string | null;   // checked against the calendar categories by the route
   repeat?: string | null;   // new events only: daily, weekdays, weekly, monthly or yearly
 };
 const RRULE: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY', monthly: 'RRULE:FREQ=MONTHLY', yearly: 'RRULE:FREQ=YEARLY' };
@@ -140,7 +143,11 @@ export function eventBody(input: EventInput, existing?: any): { body: any; error
     b.attachments = list.map(a => ({ fileUrl: a.url, title: String(a.title || 'Attachment').slice(0, 200) }));
   }
   if (input.repeat) { if (!RRULE[input.repeat]) return { body: b, error: 'Choose how it repeats.' }; b.recurrence = [RRULE[input.repeat]]; }
-  if (input.notes !== undefined) b.extendedProperties = { private: { asaniNotes: String(input.notes || '').slice(0, 8000) } };
+  // notes and category live side by side in the event's private properties: keep whichever isn't changing
+  if (input.notes !== undefined || input.category !== undefined) b.extendedProperties = { private: {
+    ...(existing?.extendedProperties?.private || {}),
+    ...(input.notes !== undefined ? { asaniNotes: String(input.notes || '').slice(0, 8000) } : {}),
+    ...(input.category !== undefined ? { asaniCategory: input.category || '' } : {}) } };
   if (input.response) {
     const me = (existing?.attendees || []).find((a: any) => a.self);
     if (!me) return { body: b, error: 'You’re not a guest on this event.' };
@@ -184,7 +191,7 @@ export async function updateCalendarEvent(env: Env, userId: string, id: string, 
   const existing = await gfetch(env, userId, '/' + enc(id));
   const mine = !!existing.organizer?.self || !!existing.guestsCanModify;
   // a guest can always reply and keep private notes; changing the event itself is the organiser's
-  const onlyPersonal = Object.keys(input).every(k => k === 'response' || k === 'notes' || k === 'reminders');
+  const onlyPersonal = Object.keys(input).every(k => k === 'response' || k === 'notes' || k === 'reminders' || k === 'category');
   if (!mine && !onlyPersonal) throw Object.assign(new Error('Only the organiser can change this event. You can reply, set reminders and keep notes.'), { status: 403 });
   const { body, error } = eventBody(input, existing);
   if (error) throw Object.assign(new Error(error), { status: 400 });

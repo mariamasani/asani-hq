@@ -1393,18 +1393,27 @@ app.get('/calendar', async c => {
     }
   }
   const g = await calendarEvents(c.env, u.id, from, to);
-  for (const e of g.events) items.push({ ...e, collection: 'google', source: 'google', category: 'meeting' });
+  // a category that has since been removed reads as Meetings again
+  const known = new Set(((await getSetting(c.env, 'categories', [])) as { id: string }[]).map(x => x.id));
+  for (const e of g.events) items.push({ ...e, collection: 'google', source: 'google', category: e.category && known.has(e.category) ? e.category : 'meeting' });
   items.sort((a, b) => String(a.start).localeCompare(String(b.start)));
   return c.json({ items, google: { connected: g.connected, available: g.available, error: (g as any).error || null } });
 });
 
 // Google Calendar events: created, read, changed and deleted in the person's own calendar (see _lib/gcal.ts)
+// an event's category: one of the calendar categories, or none (Meetings, the default)
+const eventCategory = async (env: Env, v: any): Promise<{ ok: true; value: string | null } | { ok: false }> => {
+  if (v == null || v === '' || v === 'meeting') return { ok: true, value: null };
+  const cats: { id: string }[] = await getSetting(env, 'categories', []);
+  return typeof v === 'string' && cats.some(x => x.id === v) ? { ok: true, value: v } : { ok: false };
+};
 const gcalError = (c: any, e: any) => c.json({ error: e.message }, (e.status === 404 || e.status === 410 ? 404 : e.status === 403 ? 403 : 400) as any);
 app.post('/calendar/events', async c => {
   const u = c.get('user');
   if (!may(c, 'planner', 'create')) return forbid(c);
   const body = await c.req.json<any>().catch(() => ({}));
   if (!body.title || !body.start) return c.json({ error: 'Add a title and a start time.' }, 400);
+  if (body.category !== undefined) { const k = await eventCategory(c.env, body.category); if (!k.ok) return c.json({ error: 'Choose one of the calendar categories.' }, 400); body.category = k.value || undefined; }
   try {
     const ev = await createCalendarEvent(c.env, u.id, body);
     await audit(c.env, u.id, 'create', 'calendar_event', ev.id, `Added Google Calendar event “${String(body.title).slice(0, 80)}”`, null, ip(c));
@@ -1419,13 +1428,14 @@ app.patch('/calendar/events/:id', async c => {
   const u = c.get('user');
   if (!may(c, 'planner', 'create')) return forbid(c);
   const body = await c.req.json<any>().catch(() => ({}));
-  const keys = ['title', 'start', 'end', 'allDay', 'location', 'description', 'guests', 'addMeet', 'reminders', 'attachments', 'notes', 'response'];
-  const input = Object.fromEntries(Object.entries(body).filter(([k]) => keys.includes(k)));
+  const keys = ['title', 'start', 'end', 'allDay', 'location', 'description', 'guests', 'addMeet', 'reminders', 'attachments', 'notes', 'response', 'category'];
+  const input: any = Object.fromEntries(Object.entries(body).filter(([k]) => keys.includes(k)));
   if (!Object.keys(input).length) return c.json({ error: 'Nothing to change.' }, 400);
+  if (input.category !== undefined) { const k = await eventCategory(c.env, input.category); if (!k.ok) return c.json({ error: 'Choose one of the calendar categories.' }, 400); input.category = k.value; }
   if (input.start !== undefined && input.allDay === undefined) return c.json({ error: 'Say whether it is all day.' }, 400);
   try {
     const ev = await updateCalendarEvent(c.env, u.id, c.req.param('id'), input);
-    const what = input.response ? `Replied “${input.response}” to` : input.start && Object.keys(input).length <= 3 ? 'Moved' : 'Changed';
+    const what = input.response ? `Replied “${input.response}” to` : input.start && Object.keys(input).length <= 3 ? 'Moved' : Object.keys(input).join() === 'category' ? 'Changed the category of' : 'Changed';
     await audit(c.env, u.id, 'update', 'calendar_event', ev.id, `${what} Google Calendar event “${ev.title.slice(0, 80)}”`, null, ip(c));
     return c.json(ev);
   } catch (e: any) { return gcalError(c, e); }

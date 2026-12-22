@@ -161,6 +161,38 @@ describe('the Planner API with Google Calendar connected', () => {
     expect(g.calls.at(-1)!.query.sendUpdates).toBe('none');                    // private notes tell nobody
   });
 
+  it('an event can be filed under a calendar category, kept privately beside your notes; removed categories read as Meetings', async () => {
+    // a guest's copy: their notes from the last test stay when the category is set, and the other way round
+    const set = await json('/calendar/events/theirs1', 'PATCH', { category: 'content' });
+    expect(set.status).toBe(200);
+    expect(set.body).toMatchObject({ category: 'content', notes: 'Ask for the PDF' });
+    expect(g.calls.at(-1)!.body).toEqual({ extendedProperties: { private: { asaniNotes: 'Ask for the PDF', asaniCategory: 'content' } } });
+    expect(g.calls.at(-1)!.query.sendUpdates).toBe('none');                    // nobody is told
+    expect((await json('/calendar/events/theirs1', 'PATCH', { notes: 'Bring samples' })).body).toMatchObject({ category: 'content', notes: 'Bring samples' });
+    // on the calendar it wears that category; an event without one is a meeting
+    const items = (await feed()).items;
+    expect(items.find((i: any) => i.id === 'theirs1').category).toBe('content');
+    expect(items.find((i: any) => i.id === 'mine1').category).toBe('meeting');
+    // only real categories; Meetings (or nothing) clears it
+    expect((await json('/calendar/events/theirs1', 'PATCH', { category: 'made-up' })).status).toBe(400);
+    expect((await json('/calendar/events/theirs1', 'PATCH', { category: 'meeting' })).body.category).toBe(null);
+    expect((await feed()).items.find((i: any) => i.id === 'theirs1').category).toBe('meeting');
+    // a new event can be filed straight away
+    const made = await json('/calendar/events', 'POST', { title: 'Wholesale lunch', start: `${day(4)}T12:00:00.000Z`, end: `${day(4)}T13:00:00.000Z`, allDay: false, category: 'campaign' });
+    expect(made.body.category).toBe('campaign');
+    expect((await json('/calendar/events', 'POST', { title: 'x', start: `${day(4)}T12:00:00.000Z`, allDay: false, category: 'nope' })).status).toBe(400);
+    // a category that's been removed since reads as Meetings
+    const cats = (await json('/me')).body.categories;
+    await json('/planner/categories', 'PUT', { categories: [...cats, { label: 'Wholesale', colour: '#9DBB9A' }] });
+    await json(`/calendar/events/${made.body.id}`, 'PATCH', { category: 'c-wholesale' });
+    expect((await feed()).items.find((i: any) => i.id === made.body.id).category).toBe('c-wholesale');
+    expect((await json('/planner/categories', 'PUT', { categories: cats })).status).toBe(200);
+    expect((await feed()).items.find((i: any) => i.id === made.body.id).category).toBe('meeting');
+    const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_type = 'calendar_event' AND summary LIKE 'Changed the category%' ORDER BY rowid LIMIT 1").first<any>();
+    expect(log.summary).toBe('Changed the category of Google Calendar event “Supplier call”');
+    await json(`/calendar/events/${made.body.id}`, 'DELETE');
+  });
+
   it('deletes in Google; a missing event says so; people without Planner access are turned away', async () => {
     const created = await json('/calendar/events', 'POST', { title: 'Temp', start: `${day(6)}T10:00:00.000Z`, allDay: false });
     expect((await json(`/calendar/events/${created.body.id}`, 'DELETE')).status).toBe(200);

@@ -265,7 +265,7 @@ export function Agenda({ items, onItem, empty = 'Nothing scheduled.', showDay }:
   if (!items.length) return <p className="muted small" style={{ margin: '6px 0' }}>{empty}</p>;
   return <div>{items.map(i => <div key={i.collection + i.id} className="list-item click" onClick={() => onItem(i)}>
     <div className="li-time">{showDay && <div>{new Date(i.start.length <= 10 ? i.start + 'T12:00:00' : i.start).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' })}</div>}<div className={showDay ? 'muted' : ''}>{itemTime(i)}</div></div>
-    <div className="li-bar" style={{ background: i.source === 'google' ? 'transparent' : colour(i.category), border: i.source === 'google' ? '1px solid #C9CED9' : 0 }} />
+    <div className="li-bar" style={{ background: i.source === 'google' && i.category === 'meeting' ? 'transparent' : colour(i.category), border: i.source === 'google' && i.category === 'meeting' ? '1px solid #C9CED9' : 0 }} />
     <div style={{ minWidth: 0, flex: 1 }}><div className="li-title" style={{ textDecoration: i.done ? 'line-through' : undefined }}>{i.title}</div>
       <div className="tiny muted">{sourceLabel(i.collection)}{i.status ? ` · ${i.status}` : ''}</div></div>
   </div>)}</div>;
