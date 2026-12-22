@@ -734,6 +734,28 @@ describe('Inbox', () => {
     } finally { await ctx.close(); state.threads = state.threads.filter(t => t.id !== 'th9'); }
   }, 30000);
 
+  it('the notifications list stays on screen: on a phone, a small phone and desktop', async () => {
+    for (const [width, height, mobile] of [[390, 844, true], [320, 640, true], [1440, 900, false]] as const) {
+      const ctx = await browser.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, storageState: await page.context().storageState() });
+      await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+      const p = await ctx.newPage();
+      try {
+        await p.goto(base + '/inbox?mailbox=all'); await p.waitForSelector('.ib-row');
+        await p.click('[aria-label="Notifications"]');
+        await p.waitForSelector('.pop.notes'); await p.waitForTimeout(250);   // past the opening animation
+        const box = (await p.locator('.pop.notes').boundingBox())!, bell = (await p.locator('[aria-label="Notifications"]').boundingBox())!;
+        expect(box.x, `left edge at ${width}px`).toBeGreaterThanOrEqual(10 - 0.5);
+        expect(box.x + box.width, `right edge at ${width}px`).toBeLessThanOrEqual(width - 10 + 0.5);
+        expect(box.y + box.height).toBeLessThanOrEqual(height);
+        expect(await p.isVisible('.notes-head h3:has-text("Notifications")')).toBe(true);
+        expect(await p.$eval('.pop.notes', e => getComputedStyle(e).backgroundColor)).toBe('rgb(255, 255, 255)');   // solid: nothing shows through
+        if (!mobile) { expect(Math.abs(box.x + box.width - (bell.x + bell.width))).toBeLessThan(1); expect(Math.abs(box.width - 380)).toBeLessThan(1); }   // desktop: under the bell, as before
+        else expect(Math.abs(box.width - Math.min(380, width - 20))).toBeLessThan(1);
+        if (width === 390) await p.screenshot({ path: `${shots}/notifications-phone.png` });
+      } finally { await ctx.close(); }
+    }
+  });
+
   it('on a phone: the list, then the email on its own screen', async () => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState(),
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });

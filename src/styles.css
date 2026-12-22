@@ -3031,3 +3031,5 @@ table.t th { color: var(--ink-3); }
 .pl-cat-head { display: flex; align-items: center; justify-content: space-between; }
 .cat-editor { width: min(440px, 94vw); max-height: 86vh; overflow: auto; }
 .cat-lock { color: var(--ink-3); cursor: help; }
+/* the notifications list is solid, so the page behind doesn't show through the words */
+.pop.notes { background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; }

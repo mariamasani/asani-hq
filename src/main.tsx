@@ -1,4 +1,4 @@
-import { Fragment, StrictMode, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, StrictMode, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 // iPhone and iPad zoom in when you tap a text box whose text is under 16px (Reply, search…). Telling them the page
@@ -116,10 +116,22 @@ function Bell() {
   const groups = noteGroups(data.items);
   const wrap = useRef<HTMLDivElement>(null);
   useDismiss(open, () => setOpen(false), wrap);
+  // the list hangs from the bell but always stays on screen: on a phone the bell isn't at the right edge
+  const [place, setPlace] = useState({ right: 0, width: 380, maxHeight: 480 });
+  useLayoutEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const r = wrap.current!.getBoundingClientRect(), vw = document.documentElement.clientWidth, gap = 10;
+      const width = Math.min(380, vw - gap * 2);
+      const boxRight = Math.min(Math.max(r.right, width + gap), vw - gap);
+      setPlace({ right: r.right - boxRight, width, maxHeight: Math.max(200, Math.min(480, innerHeight - r.bottom - 16)) });
+    };
+    fit(); addEventListener('resize', fit); return () => removeEventListener('resize', fit);
+  }, [open]);
   return <div style={{ position: 'relative' }} ref={wrap}>
     <button className="icon-btn" onClick={() => setOpen(o => !o)} aria-label="Notifications">{I.bell}{data.unread > 0 && <span className="dot-count">{data.unread > 9 ? '9+' : data.unread}</span>}</button>
     {open && <>
-      <div className="pop menu notes" style={{ right: 0, top: 40, width: 'min(380px, 88vw)', maxHeight: 480, overflowY: 'auto' }}>
+      <div className="pop menu notes" style={{ right: place.right, top: 40, width: place.width, maxHeight: place.maxHeight, overflowY: 'auto' }}>
         <div className="notes-head"><h3>Notifications</h3><span className="spacer" />
           {data.items.length > 0 && <><button className="notes-act" onClick={readAll} disabled={!data.unread}>Read all</button><button className="notes-act" onClick={clearAll}>Clear all</button></>}
           <Link className="notes-act" to="/settings?tab=profile" onClick={() => setOpen(false)} aria-label="Notification preferences" title="Preferences">{I.settings}</Link></div>
