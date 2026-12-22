@@ -533,8 +533,18 @@ export async function testIntegration(env: Env, provider: string, userId: string
     if (!googleConfigured(env)) throw new Error('Google keys are not set.');
     const t = await googleAccess(env, userId);
     if (!t) throw new Error('Google is set up, but your calendar isn’t connected. Use Settings > Profile > connect.');
-    const r = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1', { headers: { Authorization: `Bearer ${t}` } });
-    if (!r.ok) { const m = 'Google Calendar refused the request (' + r.status + ')'; await markSync(env, 'google', m); throw new Error(m); }
+    // one event from today: the same access the Planner uses (the calendar list needs a wider permission we don't ask for)
+    const from = new Date(), to = new Date(Date.now() + 86400000);
+    const q = new URLSearchParams({ maxResults: '1', singleEvents: 'true', timeMin: from.toISOString(), timeMax: to.toISOString() });
+    const r = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events?' + q, { headers: { Authorization: `Bearer ${t}` } });
+    if (!r.ok) {
+      const j: any = await r.json().catch(() => ({}));
+      const why = String(j.error?.message || '');
+      const m = /has not been used|is disabled/i.test(why) ? 'Turn on the Google Calendar API in console.cloud.google.com for this project.'
+        : /insufficient|scope/i.test(why) ? 'Google needs your permission again: Settings › Profile › Google Calendar › Reconnect.'
+        : `Google Calendar refused the request (${r.status}${why ? ': ' + why.slice(0, 200) : ''})`;
+      await markSync(env, 'google', m); throw new Error(m);
+    }
     await markSync(env, 'google');
     return 'Your Google Calendar is connected.';
   }

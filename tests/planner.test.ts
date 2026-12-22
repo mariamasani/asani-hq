@@ -97,6 +97,16 @@ describe('the Planner API with Google Calendar connected', () => {
   afterAll(async () => { g?.restore(); await dispose?.(); });
   const feed = async () => (await json(`/calendar?from=${day(-1)}T00:00:00Z&to=${day(30)}T00:00:00Z`)).body;
 
+  it('“Save and test” on Google checks the calendar with the permission the app has (events), not the calendar list', async () => {
+    const r = await json('/admin/integrations/google/test', 'POST');
+    expect(r.body.error).toBeUndefined();
+    expect(r.body.message).toBe('Your Google Calendar is connected.');
+    expect(g.calls.some(c => c.path === '/calendar/v3/calendars/primary/events' && c.query.maxResults === '1')).toBe(true);
+    const st = (await json('/admin/integrations')).body.find((i: any) => i.key === 'google');
+    expect(st.last_error ?? null).toBeNull();
+    expect(st.last_sync).toBeTruthy();
+  });
+
   it('Google events sit alongside tasks and project milestones, with their details', async () => {
     const t = await json('/records/tasks', 'POST', { title: 'Order boxes', status: 'not started', due: `${day(3)}T16:00:00.000Z`, subtasks: [{ text: 'Get quote' }, { text: 'Pay', done: true }] });
     const p = await json('/records/projects', 'POST', { name: 'Relaunch', status: 'active', deadline: day(20), milestones: [{ title: 'Photography', date: day(5) }, { title: 'Undated' }] });

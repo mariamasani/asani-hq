@@ -16,6 +16,8 @@ export function mockGoogleCalendar(state: { events: MockEvent[] }) {
   globalThis.fetch = (async (input: any, init?: any) => {
     const u = new URL(typeof input === 'string' ? input : input.url ?? input.href);
     if (u.hostname === 'oauth2.googleapis.com') return json({ access_token: 'ya29.fresh', expires_in: 3600 });
+    // like Google: the calendar list needs a wider permission than calendar.events, which is all the app asks for
+    if (u.hostname === 'www.googleapis.com' && u.pathname.startsWith('/calendar/v3/users/me/calendarList')) return json({ error: { code: 403, message: 'Request had insufficient authentication scopes.' } }, 403);
     if (u.hostname !== 'www.googleapis.com' || !u.pathname.startsWith('/calendar/v3/calendars/primary/events')) return real(input, init);
     const method = (init?.method || 'GET').toUpperCase();
     const id = decodeURIComponent(u.pathname.split('/events')[1]?.replace(/^\//, '') || '');
