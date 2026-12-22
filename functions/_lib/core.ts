@@ -7,6 +7,7 @@ export interface Env {
   APP_SECRET?: string;               // optional: encrypts keys saved in Settings > Integrations
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  GMAIL_PUSH_TOPIC?: string;         // Google Cloud Pub/Sub topic Gmail posts to when mail arrives (instant alerts)
   SHOPIFY_STORE_DOMAIN?: string;     // yourstore.myshopify.com
   SHOPIFY_ADMIN_TOKEN?: string;      // legacy custom app token (shpat_...)
   SHOPIFY_CLIENT_ID?: string;        // Dev Dashboard app

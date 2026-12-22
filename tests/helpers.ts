@@ -26,12 +26,16 @@ export async function makeUser(env: Env, role: string) {
   return { id, cookie: `asani_session=${token}` };
 }
 
+// work a request hands to waitUntil (it carries on after the answer, as on Cloudflare); settle() waits for it
+const background: Promise<any>[] = [];
+export async function settle() { while (background.length) await Promise.all(background.splice(0)); }
+
 export async function call(env: Env, path: string, init: RequestInit & { cookie?: string; csrf?: boolean } = {}) {
   const headers = new Headers(init.headers);
   if (init.cookie) headers.set('cookie', init.cookie);
   if (init.csrf !== false) headers.set('x-asani', '1');
   const request = new Request('https://hq.test/api' + path, { ...init, headers, redirect: 'manual' });
-  return onRequest({ request, env, waitUntil() {}, passThroughOnException() {}, next: async () => new Response(null), params: {}, data: {}, functionPath: '' } as any);
+  return onRequest({ request, env, waitUntil(p: Promise<any>) { background.push(p.catch(() => null)); }, passThroughOnException() {}, next: async () => new Response(null), params: {}, data: {}, functionPath: '' } as any);
 }
 
 export const PNG = (extra = 16) => {

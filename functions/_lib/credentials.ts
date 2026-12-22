@@ -36,6 +36,7 @@ export const PROVIDERS = {
     fields: [
       { key: 'GOOGLE_CLIENT_ID', label: 'OAuth client ID', placeholder: '….apps.googleusercontent.com', secret: false, required: true },
       { key: 'GOOGLE_CLIENT_SECRET', label: 'OAuth client secret', placeholder: '', secret: true, required: true },
+      { key: 'GMAIL_PUSH_TOPIC', label: 'Gmail alerts topic (optional, for instant new-mail alerts)', placeholder: 'projects/your-project-id/topics/gmail-asani', secret: false, required: false },
     ],
   },
   instagram: {

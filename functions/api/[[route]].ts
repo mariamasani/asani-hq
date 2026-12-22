@@ -14,6 +14,7 @@ import { LOGO_SLOTS, isLogoSlot, sniffImage, validateLogo, type BrandSettings } 
 import { THEME_COLOURS, THEME_SETTING, DEFAULT_THEME, cleanTheme, isHex } from '../../shared/theme';
 import * as ig from '../_lib/instagram';
 import * as gmail_ from '../_lib/gmail';
+import * as push from '../_lib/push';
 import { VIEWS, allTags, applyOverrides, overridesFor, type View } from '../../shared/inbox';
 import * as camp from '../_lib/campaigns';
 import { channelKind } from '../../shared/campaigns';
@@ -46,7 +47,8 @@ app.onError((err, c) => {
 
 // CSRF: every write must come from our own front end
 app.use('*', async (c, next) => {
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.req.header('x-asani') !== '1') {
+  // (Google's Pub/Sub posting a Gmail change is the one outside caller: it's checked by its own token below)
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) && c.req.header('x-asani') !== '1' && c.req.path !== '/api/gmail/push') {
     return c.json({ error: 'Bad request' }, 400);
   }
   await next();
@@ -198,6 +200,34 @@ app.get('/brand/logo/:slot', async c => {
   if (c.req.header('if-none-match') === etag) { obj.body.cancel(); return new Response(null, { status: 304, headers }); }
   return new Response(obj.body, { headers });
 });
+
+// ═════════════════════════ instant new-mail alerts ═════════════════════════
+// Gmail → Google Cloud Pub/Sub → here, the moment mail arrives. The address carries a random token only this app
+// and your Pub/Sub subscription know. Always answers quickly (Pub/Sub retries anything slow or failed).
+const sameText = (a: string, b: string) => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+app.post('/gmail/push', async c => {
+  if (!sameText(c.req.query('token') || '', await gmail_.pushToken(c.env))) return c.json({ error: 'Not allowed' }, 403);
+  const b = await c.req.json<any>().catch(() => null);
+  let data: any = null;
+  try { data = JSON.parse(atob(String(b?.message?.data || ''))); } catch { /* not a Gmail message: nothing to do */ }
+  const email = String(data?.emailAddress || '').toLowerCase();
+  if (!email) return c.body(null, 204);
+  const site = origin(c);
+  const work = Promise.all((await gmail_.watchersFor(c.env, email)).map(u => alertNewMail(c.env, u, site))).catch(e => console.error('gmail push', e));
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
+  return c.body(null, 204);
+});
+// new emails (from the last half hour, not yet alerted) go to the person's devices as 💌 alerts
+async function alertNewMail(env: Env, userId: string, site: string) {
+  const u = await env.DB.prepare("SELECT settings FROM users WHERE id = ? AND status != 'disabled'").bind(userId).first<{ settings: string | null }>();
+  if (!u || JSON.parse(u.settings || '{}').notify?.mail === false) return;
+  gmail_.watch(env, userId).catch(() => null);   // keeps Gmail's watch renewed
+  if (!(await push.devices(env, userId)).length) return;
+  const since = Date.now() - 30 * 60000;
+  const fresh = (await gmail_.newMail(env, userId, true)).filter(m => Date.parse(m.at) >= since).slice(0, 5);
+  for (const m of fresh) await push.sendOnce(env, userId, 'm' + m.id + ':' + m.msg,
+    { title: '💌 New email', body: `${m.from}: “${m.subject.slice(0, 120)}”`, link: '/inbox?t=' + encodeURIComponent(m.id) }, site);
+}
 
 // ═════════════════════════ everything below needs a session ═════════════════════════
 app.use('*', async (c, next) => {
@@ -567,6 +597,8 @@ app.get('/admin/integrations/keys', async c => {
   const saved = await readCredentials(c.env);
   return c.json({
     googleRedirect: origin(c) + '/api/auth/google/callback',
+    // where Google Cloud Pub/Sub posts Gmail's changes (for instant new-mail alerts); its token is the only key to it
+    gmailPushUrl: origin(c) + '/api/gmail/push?token=' + await gmail_.pushToken(c.env),
     instagramRedirect: origin(c) + '/api/instagram/callback',
     providers: Object.fromEntries(Object.entries(PROVIDERS).map(([p, def]) => [p, def.fields.map(f => {
       const v = saved[f.key] || (c.env as any)[f.key] || '';
@@ -590,6 +622,8 @@ app.put('/admin/integrations/:p/keys', async c => {
     if (v) saved[f.key] = v; else delete saved[f.key];
   }
   const merged: any = { ...c.env, ...saved };
+  if (p === 'google' && merged.GMAIL_PUSH_TOPIC && !gmail_.validTopic(merged.GMAIL_PUSH_TOPIC))
+    return c.json({ error: 'The Gmail alerts topic should look like projects/your-project-id/topics/gmail-asani' }, 400);
   if (p === 'shopify') {
     if (merged.SHOPIFY_STORE_DOMAIN && !validDomain(merged.SHOPIFY_STORE_DOMAIN)) return c.json({ error: 'The store address should look like yourstore.myshopify.com' }, 400);
     if (!merged.SHOPIFY_STORE_DOMAIN || !(merged.SHOPIFY_ADMIN_TOKEN || (merged.SHOPIFY_CLIENT_ID && merged.SHOPIFY_CLIENT_SECRET)))
@@ -898,7 +932,13 @@ async function notifyAssignee(c: any, def: any, id: string, before: any, after: 
   const u = c.get('user');
   for (const k of ['assignee', 'owner']) {
     if (after[k] && after[k] !== before?.[k] && after[k] !== u.id && def.fields.some((f: any) => f.key === k))
-      await notify(c.env, after[k], 'assigned', `${u.name || u.email} assigned you “${titleOf(def.key, after)}”`, def.key, id);
+    {
+      const title = `${u.name || u.email} assigned you “${titleOf(def.key, after)}”`;
+      await notify(c.env, after[k], 'assigned', title, def.key, id);
+      // and on their phone, if they've turned alerts on there
+      const sent = push.sendOnce(c.env, after[k], `a${def.key}:${id}:${Date.now()}`, { title: '🙋‍♀️ Assigned to you', body: title, link: def.key === 'tasks' ? '/planner/tasks' : '/' }, origin(c)).catch(() => 0);
+      try { c.executionCtx.waitUntil(sent); } catch { await sent; }
+    }
   }
 }
 
@@ -1366,6 +1406,8 @@ app.get('/inbox/status', async c => {
   let boxes: any[] = [];
   let senders: any[] = [];
   if (st.connected) try { [boxes, senders] = await Promise.all([gmail_.mailboxes(c.env, u.id), gmail_.sendAddresses(c.env, u.id)]); } catch { /* shown as not loaded */ }
+  // keeps Gmail telling us about new mail (instant alerts), renewing its weekly watch when it's due
+  if (st.connected && c.env.GMAIL_PUSH_TOPIC) { const w = gmail_.watch(c.env, u.id).catch(() => null); try { c.executionCtx.waitUntil(w); } catch { /* finishes on its own */ } }
   return c.json({ ...st, mailboxes: boxes, rules: p.rules, customMailboxes: !!p.mailboxes, canSend: may(c, 'inbox', 'create'), canDelete: may(c, 'inbox', 'delete'),
     senders: senders.map(x => ({ address: x.address, name: x.name, primary: x.primary, signature: !!x.signature })),
     tags: gmail_.orderTags(allTags(known, p.rules, used, p.colours), p.tagOrder), tagOrder: p.tagOrder, known: known.length });
@@ -1431,6 +1473,35 @@ app.post('/inbox/send', async c => {
     await audit(c.env, u.id, 'create', 'email', r.id, `${what} from ${r.from} to ${people.slice(0, 3).join(', ')}${people.length > 3 ? ` and ${people.length - 3} more` : ''}: “${r.subject.slice(0, 80)}”`, null, ip(c));
     return c.json({ ok: true, id: r.id, threadId: r.threadId });
   } catch (e) { return inboxError(c, e); }
+});
+// ── alerts on this device (Web Push) ──
+app.get('/push/key', async c => c.json({ publicKey: (await push.vapidKeys(c.env)).publicKey }));
+app.post('/push/subscribe', async c => {
+  const b = await c.req.json<any>().catch(() => ({}));
+  const s = { endpoint: b.endpoint, p256dh: b.keys?.p256dh, auth: b.keys?.auth };
+  if (!push.validSubscription(s)) return c.json({ error: 'This device’s alert address wasn’t recognised.' }, 400);
+  await push.subscribe(c.env, c.get('user').id, s, c.req.header('user-agent') || '');
+  // with a device to alert, make sure Gmail is telling us about new mail
+  if (may(c, 'inbox')) { const w = gmail_.watch(c.env, c.get('user').id).catch(() => null); try { c.executionCtx.waitUntil(w); } catch { await w; } }
+  return c.json({ ok: true });
+});
+app.post('/push/unsubscribe', async c => {
+  const b = await c.req.json<any>().catch(() => ({}));
+  await push.unsubscribe(c.env, c.get('user').id, String(b.endpoint || ''));
+  return c.json({ ok: true });
+});
+app.post('/push/test', async c => {
+  const n = await push.sendPush(c.env, c.get('user').id, { title: '🔔 Alerts are on', body: 'You’ll get a 💌 here when new mail arrives.', link: '/inbox', tag: 'test' }, origin(c));
+  return n ? c.json({ ok: true, sent: n }) : c.json({ error: 'No device took the alert. Turn alerts on again on this device.' }, 409);
+});
+// whether Gmail is telling us about new mail (Settings shows it; Start asks Gmail again)
+app.get('/inbox/alerts', async c => {
+  const u = c.get('user');
+  return c.json({ topic: c.env.GMAIL_PUSH_TOPIC || null, watch: await gmail_.watchState(c.env, u.id), devices: (await push.devices(c.env, u.id)).length });
+});
+app.post('/inbox/alerts/start', async c => {
+  if (!c.env.GMAIL_PUSH_TOPIC) return c.json({ error: 'Add the Gmail alerts topic in Settings › Integrations › Google first.' }, 400);
+  try { return c.json({ ok: true, watch: await gmail_.watch(c.env, c.get('user').id, true) }); } catch (e) { return inboxError(c, e); }
 });
 app.get('/inbox/contacts', async c => c.json(await gmail_.contacts(c.env, c.get('user').id)));
 // make someone a favourite (or not): their unread emails sit at the top of the Inbox as top priority

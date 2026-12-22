@@ -144,6 +144,44 @@ export function useStored<T>(key: string, initial: T | (() => T)) {
 // each kind of notification has its own emoji, in the bell and in alerts
 export const NOTE_EMOJI: Record<string, string> = { mail: '💌', assigned: '🙋‍♀️', due: '⏰', overdue: '🚨', compliance: '📋', stock: '📦', integration: '🔌' };
 export const noteEmoji = (kind: string) => NOTE_EMOJI[kind] || '🔔';
+
+// ── alerts on this device, even with the app closed (Web Push through public/sw.js) ──
+// iPhone and iPad only allow them for the app added to the Home Screen (iOS 16.4 or later).
+export const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+export const isHomeScreenApp = () => matchMedia?.('(display-mode: standalone)').matches || (navigator as any).standalone === true;
+export type PushState = 'on' | 'off' | 'blocked' | 'home-screen' | 'unsupported';
+const pushSupported = () => typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && typeof Notification !== 'undefined';
+export function swRegistration() {
+  if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+  return navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null);
+}
+export async function pushState(): Promise<PushState> {
+  if (!pushSupported()) return isIOS() && !isHomeScreenApp() ? 'home-screen' : 'unsupported';
+  if (Notification.permission === 'denied') return 'blocked';
+  const reg = await swRegistration();
+  const sub = await reg?.pushManager.getSubscription().catch(() => null);
+  return sub && Notification.permission === 'granted' ? 'on' : 'off';
+}
+const keyBytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+export async function enablePush(): Promise<PushState> {
+  if (!pushSupported()) return pushState();
+  if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return pushState();
+  const reg = await swRegistration();
+  if (!reg) throw new Error('This browser wouldn’t set up alerts.');
+  await navigator.serviceWorker.ready;
+  const { publicKey } = await api('/push/key');
+  let sub = await reg.pushManager.getSubscription();
+  // a device signed up with an older key signs up again
+  if (sub && sub.options?.applicationServerKey && btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') !== publicKey) { await sub.unsubscribe(); sub = null; }
+  sub = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+  await api('/push/subscribe', { body: sub.toJSON() });
+  return 'on';
+}
+export async function disablePush() {
+  const reg = await swRegistration();
+  const sub = await reg?.pushManager.getSubscription();
+  if (sub) { await api('/push/unsubscribe', { body: { endpoint: sub.endpoint } }).catch(() => null); await sub.unsubscribe().catch(() => null); }
+}
 export function noteGroups<T extends { at?: string | null }>(items: T[], today = new Date()): { label: string; items: T[] }[] {
   const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const t = iso(today), y = iso(new Date(today.getTime() - 86400000));

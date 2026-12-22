@@ -9,6 +9,8 @@ function noTapZoom(ua = navigator.userAgent, touch = navigator.maxTouchPoints) {
   if (ios && meta && !/maximum-scale/.test(meta.getAttribute('content') || '')) meta.setAttribute('content', meta.getAttribute('content') + ', maximum-scale=1');
 }
 noTapZoom();
+// the service worker that shows alerts while the app is closed
+swRegistration();
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import '@fontsource/montserrat/400.css';
 import '@fontsource/montserrat/500.css';
@@ -16,7 +18,7 @@ import '@fontsource/montserrat/600.css';
 import '@fontsource/montserrat/700.css';
 import './styles.css';
 import { SECTIONS, ROLE_LABEL, type Role } from '../shared/collections';
-import { ago, api, loadTheme, logoSrc, noteEmoji, noteGroups, useLogo, useSession, SessionProvider } from './lib';
+import { ago, api, enablePush, isHomeScreenApp, isIOS, swRegistration, loadTheme, logoSrc, noteEmoji, noteGroups, useLogo, useSession, SessionProvider } from './lib';
 import { ActionsProvider, useActions } from './actions';
 import { Avatar, I, useDismiss } from './ui';
 import { SUBPAGES, firstPage, redirectFor, sectionOf, type SubPage } from './nav';
@@ -93,7 +95,13 @@ function Bell() {
     return () => clearInterval(t);
   }, []);
   const [perm, setPerm] = useState(() => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
-  const allow = async () => { try { setPerm(await Notification.requestPermission()); } catch { /* fine */ } };
+  // alerts on this device: they arrive even with Aṣani HQ closed (phone or computer)
+  const allow = async () => {
+    try { const st = await enablePush(); setPerm(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission); if (st === 'on') toast('🔔 Alerts are on for this device'); }
+    catch { setPerm(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission); }   // alerts while open still work; Settings › Profile shows why the rest didn't
+  };
+  // a device that already allowed alerts stays signed up (also renews it if the browser changed its address)
+  useEffect(() => { if (perm === 'granted' && can('inbox', 'view')) enablePush().catch(() => null); }, []);
   const local = (fn: (i: any) => any, keep = (_: any) => true) => setData(d => { const items = d.items.filter(keep).map(fn); return { items, unread: items.filter(i => !i.read).length }; });
   const send = (path: string, keys?: string[]) => api(path, { method: 'POST', body: keys ? { keys } : {} }).catch((e: any) => { toast(e.message); load(); });
   // opening one marks just that one read
@@ -114,7 +122,8 @@ function Bell() {
         <div className="notes-head"><h3>Notifications</h3><span className="spacer" />
           {data.items.length > 0 && <><button className="notes-act" onClick={readAll} disabled={!data.unread}>Read all</button><button className="notes-act" onClick={clearAll}>Clear all</button></>}
           <Link className="notes-act" to="/settings?tab=profile" onClick={() => setOpen(false)} aria-label="Notification preferences" title="Preferences">{I.settings}</Link></div>
-        {perm === 'default' && can('inbox', 'view') && <button className="notes-allow small" onClick={allow}>{I.bell}Also alert me on this computer when new mail arrives</button>}
+        {perm === 'default' && can('inbox', 'view') && <button className="notes-allow small" onClick={allow}>{I.bell}Alert me on this device when new mail arrives, even when Aṣani HQ is closed</button>}
+        {perm === 'unsupported' && isIOS() && !isHomeScreenApp() && can('inbox', 'view') && <p className="notes-allow small" style={{ cursor: 'default' }}>{I.bell}For alerts on this iPhone: tap Share, then Add to Home Screen, and open Aṣani HQ from there.</p>}
         {!data.items.length ? <p className="small muted" style={{ padding: '4px 10px 10px' }}>All quiet. Nothing needs you right now.</p> :
           groups.map(g => <div key={g.label} className="notes-group"><div className="notes-day">{g.label}</div>
             {g.items.map(n => <button key={n.key} className={'note' + (n.read ? ' read' : ' unread')} data-key={n.key} onClick={() => go(n)}>

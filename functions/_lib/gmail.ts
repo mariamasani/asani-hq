@@ -1,4 +1,5 @@
-import { cached, type Env } from './core';
+import { b64url, cached, getSetting, setSetting, type Env } from './core';
+import { openSealed, seal } from './credentials';
 import { googleAccess, googleConfigured } from './gcal';
 import {
   RECORD_TAGS, withCustomerRule, cleanColours, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, inMailbox, parseAddrs, tagQuery,
@@ -39,6 +40,9 @@ export async function ensureTables(env: Env) {
   await env.DB.prepare('ALTER TABLE inbox_prefs ADD COLUMN fav_seeded INTEGER NOT NULL DEFAULT 0').run().catch(() => null);
   // the colour you've picked for each tag
   await env.DB.prepare("ALTER TABLE inbox_prefs ADD COLUMN tag_colours TEXT NOT NULL DEFAULT '{}'").run().catch(() => null);
+  // Gmail telling us the moment mail arrives (Pub/Sub): whose mailbox, and until when Gmail keeps telling us
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS gmail_watch (user_id TEXT PRIMARY KEY, email TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL,
+    expiration INTEGER NOT NULL DEFAULT 0, error TEXT, updated_at TEXT NOT NULL)`).run();
   ready.add(env.DB);
 }
 
@@ -506,4 +510,45 @@ export async function send(env: Env, user: { id: string; name: string }, input: 
   const raw = buildMime({ from: from.address, fromName: from.name || user.name || null, to, cc, bcc, subject, html, text, inReplyTo, references, attachments: files });
   const sent = await gget(t, '/messages/send', { method: 'POST', body: JSON.stringify({ raw: toBase64Url(raw), ...(threadId ? { threadId } : {}) }) });
   return { id: sent.id as string, threadId: (sent.threadId || threadId) as string, to, cc, bcc, subject, from: from.address };
+}
+
+// ── instant alerts: Gmail posts to a Google Cloud Pub/Sub topic when mail arrives, Pub/Sub posts to us ──────
+// The address Pub/Sub posts to carries a random token only this app knows, so nobody else can set off alerts.
+export async function pushToken(env: Env) {
+  const sealed = await getSetting<{ iv: string; data: string } | null>(env, 'gmail_push_token', null);
+  if (sealed) return openSealed<string>(env, sealed);
+  const made = b64url(crypto.getRandomValues(new Uint8Array(24)));
+  await setSetting(env, 'gmail_push_token', await seal(env, made));
+  return openSealed<string>(env, (await getSetting<any>(env, 'gmail_push_token', null))!);
+}
+export const validTopic = (t: string) => /^projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/topics\/[A-Za-z][\w.~+%-]{2,254}$/.test(t);
+export async function watchState(env: Env, userId: string) {
+  await ensureTables(env);
+  return env.DB.prepare('SELECT email, topic, expiration, error, updated_at FROM gmail_watch WHERE user_id = ?').bind(userId).first<{ email: string; topic: string; expiration: number; error: string | null; updated_at: string }>();
+}
+// Gmail's watch lasts 7 days: it's renewed whenever it has under two days left (on any alert, or opening the Inbox)
+export async function watch(env: Env, userId: string, force = false) {
+  const topic = env.GMAIL_PUSH_TOPIC;
+  if (!topic) return null;
+  const row = await watchState(env, userId);
+  if (!force && row && row.topic === topic && !row.error && row.expiration > Date.now() + 2 * 86400000) return row;
+  const save = (email: string, expiration: number, error: string | null) => env.DB.prepare(`INSERT INTO gmail_watch (user_id, email, topic, expiration, error, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, topic = excluded.topic, expiration = excluded.expiration, error = excluded.error, updated_at = excluded.updated_at`)
+    .bind(userId, email, topic, expiration, error, new Date().toISOString()).run();
+  try {
+    const t = await token(env, userId);
+    const [prof, w] = await Promise.all([gget(t, '/profile'), gget(t, '/watch', { method: 'POST', body: JSON.stringify({ topicName: topic, labelIds: ['INBOX'], labelFilterBehavior: 'INCLUDE' }) })]);
+    await save(String(prof.emailAddress || '').toLowerCase(), Number(w.expiration) || Date.now() + 7 * 86400000, null);
+  } catch (e: any) {
+    // Google's most common answer when the topic's permission step was missed
+    const msg = /not authorized|permission|forbidden/i.test(e?.message || '') ? 'Gmail isn’t allowed to post to that topic yet: give gmail-api-push@system.gserviceaccount.com the Pub/Sub Publisher role on it.'
+      : e?.status === 404 || /not found|invalid topic|no longer in gmail/i.test(e?.message || '') ? 'Google can’t find that topic. Check the topic name, and that it’s in the same Google Cloud project as your sign-in.' : String(e?.message || e).slice(0, 300);
+    await save(row?.email || '', 0, msg);
+    throw new GmailError(msg, e?.status || 400);
+  }
+  return watchState(env, userId);
+}
+export async function watchersFor(env: Env, email: string) {
+  await ensureTables(env);
+  return (await env.DB.prepare('SELECT user_id FROM gmail_watch WHERE email = ?').bind(email.toLowerCase()).all<any>()).results.map(r => String(r.user_id));
 }

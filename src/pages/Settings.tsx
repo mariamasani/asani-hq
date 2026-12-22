@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ACTIONS, ROLES, ROLE_HELP, ROLE_LABEL, SECTIONS, roleLevel, type Role } from '../../shared/collections';
-import { api, ago, bumpLogo, download, fmtDate, rememberTheme, toCsv, useApi, useSession } from '../lib';
+import { api, ago, bumpLogo, disablePush, enablePush, pushState, type PushState, download, fmtDate, rememberTheme, toCsv, useApi, useSession } from '../lib';
 import { DEFAULT_THEME, THEME_COLOURS, isHex } from '../../shared/theme';
 import { Avatar, Drawer, Empty, I, PageHead, Status, Tabs } from '../ui';
 import { settingsPages, useSettingsTab } from '../nav';
@@ -64,6 +64,7 @@ function Profile() {
       <div className="card"><div className="card-head"><h2>Notifications</h2></div>
         <p className="small muted" style={{ marginTop: 0 }}>What appears under the bell.</p>
         <div className="stack">{NOTIFY.map(([k, l]) => <label key={k} className="check"><input type="checkbox" checked={notify[k] !== false} onChange={e => setNotify({ ...notify, [k]: e.target.checked })} />{l}</label>)}</div>
+        <DeviceAlerts />
       </div>
       <div><button className="btn" onClick={save}>Save profile + preferences</button></div>
     </div>
@@ -252,7 +253,9 @@ const HOWTO: Record<string, string[]> = {
     'Copy the Client ID and Client secret from the app settings into the boxes below.'],
   klaviyo: ['In Klaviyo, go to Settings > API keys > Create private API key.', 'Give it read access to Campaigns, Flows and Metrics, then paste it below.'],
   google: ['In console.cloud.google.com, create a project, turn on the Google Calendar API and the Gmail API, and set up the OAuth consent screen (Internal if you use Google Workspace). Add the Gmail scope gmail.modify to the consent screen for the Inbox.',
-    'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile, and their Gmail from the Inbox.'],
+    'Create credentials > OAuth client ID > Web application, and add the redirect address shown below.', 'Paste the client ID and secret below. Each person then connects their own calendar in Settings > Profile, and their Gmail from the Inbox.',
+    'Optional, for instant new-email alerts: in the same project, turn on the Cloud Pub/Sub API. In Pub/Sub › Topics, create a topic (e.g. gmail-asani). On the topic’s Permissions, add the principal gmail-api-push@system.gserviceaccount.com with the role Pub/Sub Publisher.',
+    'On that topic, create a subscription: delivery type Push, endpoint the Gmail alerts address shown below. Then paste the topic’s full name (projects/…/topics/gmail-asani) below and save. Turn alerts on in Settings › Profile on each phone or computer.'],
   instagram: ['Your Instagram account needs to be a Business or Creator account (Instagram app > Settings > Account type and tools).',
     'In developers.facebook.com, open your app’s Instagram use case. New apps show “API setup with Unified login” (older apps may still show “API setup with Instagram login”: then use its Instagram app ID and secret, leave Configuration ID empty and skip the next step).',
     'Unified login: first open Use cases › your Instagram use case › Customise › Permissions and features, and press Add next to instagram_manage_insights (it should then say Ready for testing). Then go to Facebook Login for Business › Configurations and create a configuration (or press Edit on yours: the insights permission may only be offered there, not in the Unified login tab). Choose a System-user access token set to never expire, pick your business portfolio and the Instagram account, and tick only instagram_basic and instagram_manage_insights. Copy its Configuration ID.',
@@ -307,12 +310,12 @@ function Integrations() {
         {!i.linkOnly && keys.data?.providers?.[i.key] && <button className={'btn sm' + (i.configured ? ' ghost' : '')} onClick={() => setEditing(editing === i.key ? null : i.key)}>
           {editing === i.key ? 'Close' : i.configured ? 'Edit keys' : 'Connect'}</button>}
       </div>
-      {editing === i.key && keys.data && <KeyForm provider={i.key} name={i.name} fields={keys.data.providers[i.key]} redirect={i.key === 'instagram' ? keys.data.instagramRedirect : keys.data.googleRedirect} onSaved={() => saved(i.key)} />}
+      {editing === i.key && keys.data && <KeyForm provider={i.key} name={i.name} fields={keys.data.providers[i.key]} redirect={i.key === 'instagram' ? keys.data.instagramRedirect : keys.data.googleRedirect} pushUrl={i.key === 'google' ? keys.data.gmailPushUrl : undefined} onSaved={() => saved(i.key)} />}
     </div>)}</div>
   </div>;
 }
 
-function KeyForm({ provider, name, fields, redirect, onSaved }: { provider: string; name: string; fields: any[]; redirect: string; onSaved: () => void }) {
+function KeyForm({ provider, name, fields, redirect, pushUrl, onSaved }: { provider: string; name: string; fields: any[]; redirect: string; pushUrl?: string; onSaved: () => void }) {
   const { toast } = useSession();
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(fields.map(f => [f.key, f.secret ? '' : f.value])));
   const [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
@@ -329,6 +332,8 @@ function KeyForm({ provider, name, fields, redirect, onSaved }: { provider: stri
     <ol className="small soft">{HOWTO[provider]?.map((s, n) => <li key={n}>{s}</li>)}</ol>
     {(provider === 'google' || provider === 'instagram') && <div className="field">Redirect address to give {provider === 'google' ? 'Google' : 'Meta'}<div className="row nowrap"><input className="input" readOnly value={redirect} onFocus={e => e.target.select()} />
       <button type="button" className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(redirect); toast('Copied'); }}>Copy</button></div></div>}
+    {pushUrl && <div className="field">Gmail alerts address (the Pub/Sub push endpoint). Keep it private: it works like a password.<div className="row nowrap"><input className="input" type="password" readOnly value={pushUrl} onFocus={e => e.target.select()} aria-label="Gmail alerts address" />
+      <button type="button" className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(pushUrl); toast('Copied'); }}>Copy</button></div></div>}
     <div className="form-grid">{fields.map(f => <label key={f.key} className="field">{f.label}{f.required && ' *'}
       <input className="input" type={f.secret ? 'password' : 'text'} autoComplete="off" spellCheck={false} value={vals[f.key] || ''}
         placeholder={f.secret && f.set ? `Saved (${f.value}). Leave blank to keep it.` : f.placeholder} onChange={e => setVals(v => ({ ...v, [f.key]: e.target.value }))} />
@@ -338,6 +343,40 @@ function KeyForm({ provider, name, fields, redirect, onSaved }: { provider: stri
     {err && <div className="error" style={{ marginTop: 10 }}>{err}</div>}
     <div className="row" style={{ marginTop: 12 }}><button className="btn sm" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save and test'}</button>
       {fields.some(f => f.source === 'settings') && <button className="btn ghost sm" onClick={disconnect}>Disconnect</button>}</div>
+  </div>;
+}
+
+// alerts on this phone or computer, which arrive even when Aṣani HQ is closed
+const PUSH_TEXT: Record<PushState, string> = {
+  on: 'On for this device. 💌 New emails and 🙋‍♀️ things assigned to you arrive even when Aṣani HQ is closed.',
+  off: 'Off for this device.',
+  blocked: 'Blocked in this browser’s settings. Allow notifications for this site there, then come back.',
+  'home-screen': 'On iPhone, alerts only work in the Home Screen app: tap Share, then Add to Home Screen, then open Aṣani HQ from there and turn them on.',
+  unsupported: 'This browser can’t show alerts.',
+};
+function DeviceAlerts() {
+  const { toast, can } = useSession();
+  const [st, setSt] = useState<PushState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const gmail = useApi<any>(can('inbox', 'view') ? '/inbox/alerts' : null);
+  useEffect(() => { pushState().then(setSt); }, []);
+  const run = async (fn: () => Promise<any>) => { setBusy(true); try { await fn(); } catch (e: any) { toast(e.message); } finally { setBusy(false); setSt(await pushState()); gmail.reload(); } };
+  const w = gmail.data?.watch;
+  const watching = w && !w.error && w.expiration > Date.now();
+  return <div className="device-alerts" style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--line-2)' }}>
+    <h3 style={{ margin: '0 0 4px' }}>🔔 Alerts on this device</h3>
+    <p className="small muted" style={{ margin: '0 0 10px' }} data-push={st || ''}>{st ? PUSH_TEXT[st] : 'Checking…'}</p>
+    <div className="row" style={{ gap: 8 }}>
+      {(st === 'off') && <button className="btn sm" disabled={busy} onClick={() => run(async () => { if (await enablePush() === 'on') toast('🔔 Alerts are on for this device'); })}>Turn on alerts</button>}
+      {st === 'on' && <><button className="btn sm" disabled={busy} onClick={() => run(async () => { await api('/push/test', { method: 'POST' }); toast('Test alert sent'); })}>Send a test alert</button>
+        <button className="btn ghost sm" disabled={busy} onClick={() => run(async () => { await disablePush(); toast('Alerts are off for this device'); })}>Turn off</button></>}
+    </div>
+    {gmail.data && <p className="small" style={{ margin: '12px 0 0' }} data-gmail-alerts={watching ? 'on' : 'off'}>
+      {!gmail.data.topic ? <span className="muted">New-email alerts while the app is closed need the Gmail alerts topic in Settings › Integrations › Google (a super admin sets it once).</span>
+        : watching ? <><span className="badge good">Gmail is sending new mail instantly</span> <span className="muted tiny">renews by itself</span></>
+        : <><span className="badge warn">Gmail isn’t sending new mail yet</span>{w?.error && <span className="small muted"> {w.error}</span>}{' '}
+          <button className="btn ghost sm" disabled={busy} onClick={() => run(() => api('/inbox/alerts/start', { method: 'POST' }))}>Start</button></>}
+    </p>}
   </div>;
 }
 

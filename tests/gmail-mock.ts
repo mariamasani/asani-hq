@@ -9,7 +9,8 @@ export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string;
   // like Gmail: more than this many thread reads at once are turned away with 429 ("too many concurrent requests")
   maxConcurrent?: number;
   // thread ids Gmail keeps failing on (5xx), however often it's asked
-  broken?: string[] };
+  broken?: string[];
+  watchError?: string; watched?: string };
 
 const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -73,6 +74,12 @@ export function mockGmail(state: GmailState) {
     const body = init?.body ? JSON.parse(init.body) : null;
     calls.push({ method, path, query: Object.fromEntries(u.searchParams), body });
     if (path === '/settings/sendAs') return json({ sendAs: state.sendAs });
+    // Gmail's watch (instant alerts through Pub/Sub): fails like Google does when the topic's permission is missing
+    if (path === '/watch' && method === 'POST') {
+      if (state.watchError) return json({ error: { code: 403, message: state.watchError } }, 403);
+      state.watched = body?.topicName;
+      return json({ historyId: '1', expiration: String(Date.now() + 7 * 86400000) });
+    }
     // Gmail's change counter moves whenever the mailbox does
     if (path === '/profile') return json({ emailAddress: state.sendAs[0]?.sendAsEmail, historyId: String(hash(JSON.stringify(state.threads.map(t => [t.id, t.labels, t.messages.map(m => m.id)])))) });
     const read = /^\/threads\/[^/]+$/.test(path) && method === 'GET';
