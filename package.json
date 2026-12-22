@@ -29,8 +29,10 @@
   },
   "dependencies": {
     "@fontsource/montserrat": "^5.3.1",
+    "docx-preview": "^0.4.1",
     "hono": "^4.13.27",
     "jspdf": "^4.2.1",
+    "jszip": "^3.10.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7"

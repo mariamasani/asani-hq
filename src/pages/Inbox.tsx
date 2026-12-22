@@ -494,8 +494,22 @@ function MessageBody({ m }: { m: Message }) {
 
 type Att = Message['attachments'][number];
 const attUrl = (msg: string, a: Att) => `/api/inbox/messages/${msg}/attachments/${encodeURIComponent(a.id)}?name=${encodeURIComponent(a.name)}`;
-const attKind = (a: Att) => /^image\/(png|jpe?g|gif|webp|heic|heif)$/i.test(a.mime) || /\.(png|jpe?g|gif|webp|heic|heif)$/i.test(a.name) ? 'image'
-  : a.mime === 'application/pdf' || /\.pdf$/i.test(a.name) ? 'pdf' : 'file';
+// what kind of preview to try, from the name and Gmail's label; what's actually shown is checked again on the way in
+const attKind = (a: Att) => {
+  const n = a.name.toLowerCase(), m = (a.mime || '').toLowerCase();
+  if (/^image\//.test(m) || /\.(png|jpe?g|gif|webp|heic|heif)$/.test(n)) return 'image';
+  if (m === 'application/pdf' || n.endsWith('.pdf')) return 'pdf';
+  if (/^video\//.test(m) || /\.(mp4|mov|m4v|webm)$/.test(n)) return 'video';
+  if (/^audio\//.test(m) || /\.(mp3|m4a|wav|aac|ogg)$/.test(n)) return 'audio';
+  if (/\.docx?$/.test(n) || m.includes('wordprocessingml') || m === 'application/msword') return 'docx';
+  if (/\.xls[xm]?$/.test(n) || m.includes('spreadsheetml') || m === 'application/vnd.ms-excel') return 'xlsx';
+  if (/\.pptx?$/.test(n) || m.includes('presentationml') || m === 'application/vnd.ms-powerpoint') return 'pptx';
+  if (/\.(csv|tsv)$/.test(n) || m === 'text/csv') return 'csv';
+  if (/\.(txt|md|json|xml|log|ics|vcf|rtf|html?|eml)$/.test(n) || /^text\//.test(m)) return 'text';
+  return 'file';
+};
+const OfficePreview = React.lazy(() => import('../preview').then(m => ({ default: m.OfficePreview })));
+const OFFICE = new Set(['docx', 'xlsx', 'pptx', 'csv', 'text']);
 // An attachment opens here, over the email, with a close button: in the iPhone Home Screen app a plain link to a file
 // opens a viewer with no way back. Save or share hands the file to the phone's own sheet (Photos, Files, Instagram…).
 function AttachmentViewer({ url, att, onClose }: { url: string; att: Att; onClose: () => void }) {
@@ -510,6 +524,14 @@ function AttachmentViewer({ url, att, onClose }: { url: string; att: Att; onClos
     return () => { document.removeEventListener('keydown', key); document.body.style.overflow = before; };
   }, []);
   const canShare = typeof navigator !== 'undefined' && !!navigator.share && !!navigator.canShare;
+  // Office files and text are read here on the device
+  const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
+  useEffect(() => {
+    if (!OFFICE.has(kind)) return;
+    let live = true;
+    fetch(url, { credentials: 'same-origin' }).then(r => { if (!r.ok) throw new Error(); return r.arrayBuffer(); }).then(b => live && setBytes(b), () => live && setFailed(true));
+    return () => { live = false; };
+  }, [url]);
   const share = async () => {
     setBusy(true);
     try {
@@ -532,6 +554,9 @@ function AttachmentViewer({ url, att, onClose }: { url: string; att: Att; onClos
     <div className="att-stage" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       {kind === 'image' && !failed ? <img src={url + '&view=1'} alt={att.name} onError={() => setFailed(true)} />
         : kind === 'pdf' && !failed ? <iframe title={att.name} src={url + '&view=1'} />
+        : kind === 'video' && !failed ? <video src={url + '&view=1'} controls playsInline autoPlay onError={() => setFailed(true)} />
+        : kind === 'audio' && !failed ? <audio src={url + '&view=1'} controls autoPlay onError={() => setFailed(true)} />
+        : OFFICE.has(kind) && !failed ? <div className="att-doc">{bytes ? <React.Suspense fallback={<div className="pv-wait">Opening…</div>}><OfficePreview kind={kind as any} data={bytes} /></React.Suspense> : <div className="pv-wait">Opening…</div>}</div>
         : <div className="att-none">{I.clip}<b>{att.name}</b><span className="small muted">{size(att.size)} · {failed ? 'This file can’t be shown here.' : 'No preview for this kind of file.'}</span>
           {canShare ? <button className="btn sm" onClick={share} disabled={busy}>{busy ? 'Getting it…' : 'Save or share'}</button> : <a className="btn sm" href={url} download={att.name}>{I.download}Download</a>}</div>}
     </div>

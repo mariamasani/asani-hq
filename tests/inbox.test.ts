@@ -465,6 +465,19 @@ describe('the Inbox API with Gmail connected', () => {
       expect(fake.headers.get('content-disposition')).toMatch(/^attachment;/);
       expect((await get('zip', '&view=1')).headers.get('content-disposition')).toMatch(/^attachment;/);
       expect((await get('pic')).headers.get('content-disposition')).toMatch(/^attachment;/);
+      // video plays in the app, sent in pieces as iPhone asks for it
+      const mp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+      state.threads.find(t => t.id === 'tatt')!.messages[0].attachments!.push({ id: 'vid', name: 'Unboxing.mp4', mime: 'video/mp4', data: mp4 });
+      const whole = await get('vid', '&view=1');
+      expect(whole.headers.get('content-type')).toBe('video/mp4');
+      expect(whole.headers.get('accept-ranges')).toBe('bytes');
+      const part = await call(env, '/inbox/messages/matt/attachments/vid?name=x&view=1', { cookie: admin.cookie, headers: { range: 'bytes=0-1' } });
+      expect(part.status).toBe(206);
+      expect(part.headers.get('content-range')).toBe(`bytes 0-1/${mp4.length}`);
+      expect(new Uint8Array(await part.arrayBuffer())).toEqual(mp4.slice(0, 2));
+      const tail = await call(env, '/inbox/messages/matt/attachments/vid?name=x&view=1', { cookie: admin.cookie, headers: { range: 'bytes=20-' } });
+      expect(new Uint8Array(await tail.arrayBuffer())).toEqual(mp4.slice(20));
+      expect((await call(env, '/inbox/messages/matt/attachments/vid?name=x&view=1', { cookie: admin.cookie, headers: { range: 'bytes=999-' } })).status).toBe(416);
     } finally { state.threads = state.threads.filter(t => t.id !== 'tatt'); }
   });
 

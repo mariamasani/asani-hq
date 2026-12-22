@@ -3,6 +3,7 @@ import { mockGmail, type GmailState } from './gmail-mock';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { call } from './helpers';
+import { docx, pptx, xlsx } from './office-fixtures';
 import { adminCookie, adminId, base, browser, env, errors, ids, page, useScreens, visit } from './screens-setup';
 
 useScreens('dist');
@@ -529,6 +530,71 @@ describe('Inbox', () => {
       await ctx.close();
       state.threads = state.threads.filter(t => t.id !== 'th8');
     }
+  }, 40000);
+
+  it('on a phone: Word, Excel, PowerPoint, CSV and text attachments are previewed on the device', async () => {
+    state.threads.push({ id: 'th10', labels: ['INBOX'], messages: [{ id: 'ms10', from: 'Ana Lima <ana@petalform.test>', to: 'me@asani.test', subject: 'Launch pack', date: new Date(Date.now() - 3600000).toISOString(), text: 'Everything for the launch.',
+      attachments: [
+        { id: 'doc1', name: 'Brief.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: await docx() },
+        { id: 'xls1', name: 'Costs.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', data: await xlsx() },
+        { id: 'ppt1', name: 'Launch.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', data: await pptx() },
+        { id: 'csv1', name: 'Stockists.csv', mime: 'text/csv', data: 'Shop,City\n"Petal & Co, Ltd",Leeds\nBloom,York\n' },
+        { id: 'txt1', name: 'Notes.txt', mime: 'text/plain', data: 'Remember the ribbon.' },
+        { id: 'old1', name: 'Old.doc', mime: 'application/msword', data: '\u00d0\u00cf\u0011\u00e0 old word' },
+      ] }] });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, storageState: await page.context().storageState(),
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+    await ctx.route((u: URL) => !u.href.startsWith(base), (r: any) => r.abort());
+    const p = await ctx.newPage();
+    const pageErrors: string[] = []; p.on('pageerror', e => pageErrors.push(e.message));
+    const open = async (name: string) => { await p.tap(`.ib-file:has-text("${name}")`); await p.waitForSelector('.att-viewer'); };
+    const close = async () => { await p.tap('.att-close'); await p.waitForSelector('.att-viewer', { state: 'detached' }); };
+    try {
+      await p.goto(base + '/inbox?mailbox=all&t=th10'); await p.waitForSelector('.ib-file');
+      // Word: the document itself, in a locked-down frame, its link made harmless
+      await open('Brief.docx');
+      const frame = p.frameLocator('.pv-frame');
+      await frame.locator('text=Cloud Balm brief').waitFor();
+      expect(await frame.locator('body').innerText()).toContain('Launch in spring, with the new lifestyle photography.');
+      expect(await p.getAttribute('.pv-frame', 'sandbox')).toBe('allow-same-origin');
+      expect(await frame.locator('a[href]').count()).toBe(0);
+      await p.screenshot({ path: `${shots}/inbox-preview-word.png` });
+      await close();
+      // Excel: each sheet as a table, dates and percentages as Excel shows them
+      await open('Costs.xlsx');
+      await p.waitForSelector('.pv-grid');
+      const cells = await p.$$eval('.pv-grid tbody tr', r => r.map(x => Array.from(x.querySelectorAll('td')).map(td => td.textContent)));
+      expect(cells).toEqual([['Item', 'Cost', 'Due', 'Margin'], ['Amber jars', '1250.5', '1 Jan 2026', '42%']]);
+      expect(await p.$$eval('.pv-tabs button', b => b.map(x => x.textContent))).toEqual(['Costs', 'Notes']);
+      await p.screenshot({ path: `${shots}/inbox-preview-excel.png` });
+      await p.tap('.pv-tabs button:has-text("Notes")');
+      await p.waitForSelector('.pv-grid td:has-text("Ship by Friday")');
+      await close();
+      // PowerPoint: the slide, with its words and picture where they sit
+      await open('Launch.pptx');
+      await p.waitForSelector('.pv-slide');
+      expect(await p.textContent('.pv-slide')).toContain('Spring launch');
+      expect(await p.textContent('.pv-slide')).toContain('• Cloud Balm in three scents');
+      await p.waitForFunction(() => { const i = document.querySelector<HTMLImageElement>('.pv-slide img'); return !!i && i.complete && i.naturalWidth === 2; });
+      const slide = (await p.locator('.pv-slide').boundingBox())!;
+      expect(slide.width).toBeLessThanOrEqual(390); expect(Math.round(slide.width / slide.height * 100)).toBe(178);   // 16:9, fitted to the phone
+      expect(await p.textContent('.pv-slides figcaption')).toBe('1 / 1');
+      await p.screenshot({ path: `${shots}/inbox-preview-powerpoint.png` });
+      await close();
+      // CSV as a table (quotes and commas inside cells kept), text as it is
+      await open('Stockists.csv');
+      await p.waitForSelector('.pv-grid');
+      expect(await p.$$eval('.pv-grid tbody tr', r => r.map(x => Array.from(x.querySelectorAll('td')).map(td => td.textContent)))).toEqual([['Shop', 'City'], ['Petal & Co, Ltd', 'Leeds'], ['Bloom', 'York']]);
+      await close();
+      await open('Notes.txt');
+      expect(await p.textContent('.pv-text')).toBe('Remember the ribbon.');
+      await close();
+      // an older .doc can't be read here: it says so, and offers the file
+      await open('Old.doc');
+      await p.waitForSelector('.pv-fail:has-text("older Office file")');
+      await close();
+      expect(pageErrors).toEqual([]);
+    } finally { await ctx.close(); state.threads = state.threads.filter(t => t.id !== 'th10'); }
   }, 40000);
 
   it('on a phone: an attachment opens inside the app, shows the picture, and closes again', async () => {

@@ -1462,8 +1462,19 @@ const sniffAttachment = (b: Uint8Array) => {
   if (img) return img;
   if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
   if (b.length >= 5 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46 && b[4] === 0x2d) return 'application/pdf';
-  // HEIC/HEIF (iPhone photos): an "ftyp" box naming a HEIF brand
-  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && /^(heic|heix|mif1|msf1|heim|heis)$/.test(String.fromCharCode(b[8], b[9], b[10], b[11]))) return 'image/heic';
+  const at = (i: number, ...x: number[]) => b.length >= i + x.length && x.every((v, k) => b[i + k] === v);
+  // an "ftyp" box: HEIC/HEIF (iPhone photos), or MP4 / MOV / M4A video and sound
+  if (at(4, 0x66, 0x74, 0x79, 0x70) && b.length >= 12) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+    if (/^(heic|heix|mif1|msf1|heim|heis)$/.test(brand)) return 'image/heic';
+    if (brand === 'qt  ') return 'video/quicktime';
+    if (/^M4A |^M4B /.test(brand)) return 'audio/mp4';
+    return 'video/mp4';
+  }
+  if (at(0, 0x1a, 0x45, 0xdf, 0xa3)) return 'video/webm';
+  if (at(0, 0x49, 0x44, 0x33) || (b.length > 1 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x41, 0x56, 0x45)) return 'audio/wav';
+  if (at(0, 0x4f, 0x67, 0x67, 0x53)) return 'audio/ogg';
   return null;
 };
 app.get('/inbox/messages/:msg/attachments/:att', async c => {
@@ -1477,7 +1488,17 @@ app.get('/inbox/messages/:msg/attachments/:att', async c => {
     const headers: Record<string, string> = { 'Content-Type': kind || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
       'Content-Disposition': `${view ? 'inline' : 'attachment'}; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}` };
     // a picture can't run anything; a PDF opens in the browser's own reader
-    if (view && kind !== 'application/pdf') headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox";
+    if (view && kind !== 'application/pdf') headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox";
+    // video and sound are asked for in pieces (iPhone plays nothing otherwise)
+    headers['Accept-Ranges'] = 'bytes';
+    const range = /^bytes=(\d*)-(\d*)$/.exec(c.req.header('range') || '');
+    if (view && range && (range[1] || range[2])) {
+      const size = bytes.length;
+      let start = range[1] ? +range[1] : Math.max(0, size - +range[2]);
+      let end = range[1] && range[2] ? Math.min(+range[2], size - 1) : size - 1;
+      if (start >= size || start > end) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+      return new Response(bytes.slice(start, end + 1), { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': String(end - start + 1) } });
+    }
     return new Response(bytes, { headers });
   } catch (e) { return inboxError(c, e); }
 });
