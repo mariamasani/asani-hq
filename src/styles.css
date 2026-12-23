@@ -3085,3 +3085,10 @@ table.t th { color: var(--ink-3); }
 .pl-today.cards .today-list li.is-next:hover { background: linear-gradient(135deg, var(--powder-100) 0%, #fff 90%); }
 .pl-today.cards li.is-next .next-when { color: var(--accent); font-weight: 600; }
 .pl-today.cards li.is-next .t-bar { background: var(--accent) !important; }
+/* a narrow Today (the desktop rail): the title keeps the card's width, Join sits underneath */
+.pl-today { container-type: inline-size; }
+@container (max-width: 340px) {
+  .pl-today.cards .today-list li { flex-wrap: wrap; row-gap: 6px; }
+  .pl-today.cards .today-list li .t-main { flex: 1 1 calc(100% - 70px); }
+  .pl-today.cards .today-list li > .join { margin-left: 58px; }
+}

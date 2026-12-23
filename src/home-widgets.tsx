@@ -164,7 +164,7 @@ function Agenda({ d }: { d: any }) {
 function Tasks({ d, reload }: { d: any; reload: () => void }) {
   if (!d) return <Wait />;
   const rows = [...d.tasks.overdue, ...d.tasks.today];
-  return <div className="hw-tasks"><QuickCapture onDone={reload} />
+  return <div className="hw-tasks"><QuickCapture onDone={reload} defaults={{ due: dayKey(new Date()) }} />
     <TaskList rows={rows} projects={[]} onChanged={reload} showProject={false} empty={<p className="small muted hw-empty">Nothing due today.</p>} /></div>;
 }
 

@@ -180,7 +180,7 @@ function CalendarHub() {
         if (phone) { setPicked(dayKey(d)); requestAnimationFrame(() => { const b = todayBox.current?.getBoundingClientRect(); if (b && (b.top < 60 || b.top > innerHeight * .6)) todayBox.current!.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }
         else if (view === 'agenda') setView('day'); }} marks={useMemo(() => new Set(items.map(i => itemDay(i.start))), [items])} />
       <div ref={todayBox} className="pl-today-box">{phone
-        ? <TodayPanel cards day={picked} onToday={() => { setPicked(dayKey(new Date())); setAnchor(new Date()); }}
+        ? <TodayPanel day={picked} onToday={() => { setPicked(dayKey(new Date())); setAnchor(new Date()); }}
           cal={(pickedIsToday ? todayCal.data?.items : pickedCal.data?.items) || null} tasks={tasks.rows} onTick={refresh} onItem={openItem} />
         : <TodayPanel day={dayKey(new Date())} cal={todayCal.data?.items || null} tasks={tasks.rows} onTick={refresh} onItem={openItem} />}</div>
       <section className="pl-card" aria-label="To schedule">
@@ -278,9 +278,9 @@ export function MiniMonth({ anchor, onPick, marks }: { anchor: Date; onPick: (d:
 
 // Today, inside the calendar: the next meeting with its Join button, today's schedule, and what's due
 // Today (or, on a phone, the day picked in the mini calendar): the next meeting, the day's schedule and the tasks due.
-// On a phone each item is a card of its own, like the next meeting.
-function TodayPanel({ cal, tasks, onTick, onItem, day, onToday, cards }: { cal: CalItem[] | null; tasks: Rec[] | null; onTick: () => void; onItem: (i: CalItem) => void;
-  day: string; onToday?: () => void; cards?: boolean }) {
+// One list in time order, each item a card of its own; the next meeting is the blue card in its place.
+function TodayPanel({ cal, tasks, onTick, onItem, day, onToday }: { cal: CalItem[] | null; tasks: Rec[] | null; onTick: () => void; onItem: (i: CalItem) => void;
+  day: string; onToday?: () => void }) {
   const { me, toast } = useSession();
   const colour = useColour();
   const [, tick] = useState(0);
@@ -297,38 +297,14 @@ function TodayPanel({ cal, tasks, onTick, onItem, day, onToday, cards }: { cal: 
   const done = async (t: Rec) => { try { const r = await api(`/records/tasks/${t.id}`, { method: 'PATCH', body: { status: 'completed' } }); toast(r._automation || 'Done'); onTick(); } catch (e: any) { toast(e.message); } };
   const tint = (i: CalItem) => i.source === 'google' && i.category === 'meeting' ? MEETING : i.colour || colour(i.category);
   const kind = (i: CalItem) => { const k = i.source === 'google' ? 'Meeting' : i.kind === 'milestone' ? 'Milestone' : i.kind === 'deadline' ? 'Deadline' : sourceLabel(i.collection) || ''; return k.charAt(0).toUpperCase() + k.slice(1); };
-  const max = cards ? 40 : 6;
-  return <section className={'pl-card pl-today' + (cards ? ' cards' : '')} aria-label={isToday ? 'Today' : 'Day'} data-day={day}>
+  return <section className="pl-card pl-today cards" aria-label={isToday ? 'Today' : 'Day'} data-day={day}>
     <header><h3>{isToday ? 'Today' : d.toLocaleDateString('en-GB', { weekday: 'long' })}</h3>
       <span className="tiny muted">{d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
       {!isToday && onToday && <button className="btn link tiny pl-back-today" onClick={onToday}>Back to today</button>}</header>
-    {cards ? <DayCards sched={sched} next={next} tasks={tasks ? [...overdue, ...due] : null} loading={!cal} isToday={isToday} now={now}
+    <DayCards sched={sched} next={next} tasks={tasks ? [...overdue, ...due] : null} loading={!cal} isToday={isToday} now={now}
       tint={tint} kind={kind} isAllDay={isAllDay} onItem={onItem} onDone={done} />
-    : <>    {next && <div className="next-meet" onClick={() => onItem(next)} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && onItem(next)}>
-      <div className="tiny next-when">{untilText(next.start, next.end) || 'Next'} · {itemTime(next)}</div>
-      <div className="strong pl-ell">{next.title}</div>
-      {next.meet && <a className="btn join sm" href={next.meet} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>{I.video} Join</a>}
-    </div>}
-    {!cal ? <Shimmer rows={3} /> : <>
-      {sched.length ? <ul className="today-list">{sched.filter(i => i !== next).slice(0, max).map(i => <li key={i.collection + i.id} onClick={() => onItem(i)} data-id={i.collection + ':' + i.id}
-        className={(i.done ? 'done ' : '') + (isToday && !isAllDay(i) && +new Date(i.end || i.start) < now ? 'past' : '')} style={{ ['--c' as any]: tint(i) }}>
-        <span className="t-time">{itemTime(i)}</span><span className="t-bar" style={{ background: tint(i) }} />
-        {cards ? <span className="t-main"><span className="pl-ell t-title">{i.title}</span><span className="pl-ell t-kind">{[kind(i), i.location].filter(Boolean).join(' · ')}</span></span>
-          : <span className="pl-ell">{i.title}</span>}
-        {i.meet && (cards ? <a className="btn join sm" href={i.meet} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>{I.video} Join</a>
-          : <span className="t-video" title="Video call">{I.video}</span>)}</li>)}</ul>
-        : !next && <p className="pl-quiet">{isToday ? 'No meetings today.' : 'Nothing planned on this day.'}</p>}
-    </>}
-    {(overdue.length > 0 || due.length > 0) && <ul className="today-tasks">{[...overdue, ...due].slice(0, max).map(t => <li key={t.id} data-id={'tasks:' + t.id} style={{ ['--c' as any]: catColour(me, t.category) }}>
-      <button className="tk-check sm" aria-label={`Complete ${t.title}`} onClick={() => done(t)} />
-      {cards ? <span className="t-main" onClick={() => onItem({ id: t.id, collection: 'tasks', source: 'hq' } as CalItem)}><span className="pl-ell t-title">{t.title}</span>
-        <span className="pl-ell t-kind">Task{t.due.length > 10 ? ' · due ' + new Date(t.due).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : ''}</span></span>
-        : <span className="pl-ell" onClick={() => onItem({ id: t.id, collection: 'tasks', source: 'hq' } as CalItem)}>{t.title}</span>}
-      {bucketOf(t) === 'overdue' && <span className="late tiny">late</span>}</li>)}</ul>}
-    {tasks && !overdue.length && !due.length && <p className="pl-quiet">{isToday ? 'Nothing due today.' : 'No tasks due on this day.'}</p>}
-    </>}
     <QuickCapture onDone={onTick} placeholder={isToday ? 'Add a task…' : `Add a task for ${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}…`}
-      defaults={isToday ? undefined : { due: day }} />
+      defaults={{ due: day }} />
   </section>;
 }
 

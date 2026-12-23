@@ -211,6 +211,13 @@ describe('Commerce with Shopify connected', () => {
     // the week strip, today's tasks with a quick add, launches and campaigns
     expect(await page.locator('[data-widget=agenda] .hw-day').count()).toBe(7);
     expect(await page.$('[data-widget=tasks] input')).not.toBeNull();
+    // a task added here is due today and shows straight away in the widget
+    await page.fill('[data-widget=tasks] .capture input', 'Reply to the stockist');
+    await page.press('[data-widget=tasks] .capture input', 'Enter');
+    await page.waitForSelector('[data-widget=tasks] :text("Reply to the stockist")');
+    const hwTask = (await env.DB.prepare("SELECT id, data FROM records WHERE collection='tasks' AND json_extract(data,'$.title')='Reply to the stockist'").first()) as any;
+    { const n = new Date(); expect(JSON.parse(hwTask.data).due?.slice(0, 10)).toBe(`${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`); }
+    await env.DB.prepare('UPDATE records SET archived = 1 WHERE id = ?').bind(hwTask.id).run();   // keep the later tests' counts as they were
     expect(await page.textContent('[data-widget=launches] h3')).toBe('Launches and campaigns');
     const hero = await page.locator('.hero-globe').boundingBox(), band = await page.locator('.home-band').boundingBox(), perf = await page.locator('.home-perf').boundingBox();
     expect(Math.abs(hero!.width - hero!.height)).toBeLessThan(2);                     // square
@@ -458,9 +465,24 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     expect(await page.locator('.tg .allday .ev[data-id="google:allday1"]').count()).toBe(1);
     expect(await page.textContent(`.tg .allday .ev.milestone[data-id="projects:${rec.project.id}~${rec.project.milestones[0].id}"]`)).toContain('Packaging signed off');
     // today, inside the calendar: the next meeting with Join, what's due (late first) and quick add
-    expect(await page.textContent('.pl-today .next-meet')).toContain('Packaging call with Ana');
-    expect(await page.getAttribute('.pl-today .next-meet a.join', 'href')).toBe('https://meet.google.com/abc-defg-hij');
-    expect(await page.$$eval('.pl-today .today-tasks li .pl-ell', l => l.map(x => x.textContent))).toEqual(['Send supplier invoice', 'Approve label copy']);
+    // one list in time order on a computer too: late first, the next meeting in its place, then later tasks
+    expect(await page.textContent('.pl-today li.is-next')).toContain('Packaging call with Ana');
+    expect(await page.getAttribute('.pl-today li.is-next a.join', 'href')).toBe('https://meet.google.com/abc-defg-hij');
+    expect(await page.$('.pl-today .next-meet')).toBeNull();
+    { const t = (await page.locator('.pl-today li.is-next .t-title').boundingBox())!, card = (await page.locator('.pl-today li.is-next').boundingBox())!;
+      expect(t.width).toBeGreaterThan(card.width * 0.55); }                              // the meeting's name has room, not squeezed by Join
+    const desk = await page.$$eval('.pl-today .today-list li', l => l.map(x => ({ t: x.querySelector('.t-title')?.textContent, at: x.getAttribute('data-at'), task: x.classList.contains('task') })));
+    expect(desk.filter(r => r.task).map(r => r.t)).toEqual(['Send supplier invoice', 'Approve label copy']);
+    expect(desk[0].t).toBe('Send supplier invoice');
+    const dt = desk.filter(r => r.at).map(r => +new Date(r.at!)); expect(dt).toEqual([...dt].sort((a, b) => a - b));
+    // a task typed into Today is due today, not left without a date
+    await page.fill('.pl-today .capture input', 'Call the printer');
+    await page.press('.pl-today .capture input', 'Enter');
+    await page.waitForSelector('.pl-today .today-list li.task:has-text("Call the printer")');
+    const typed = (await env.DB.prepare("SELECT data FROM records WHERE collection='tasks' AND json_extract(data,'$.title')='Call the printer'").first()) as any;
+    const now = new Date(), todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    expect(JSON.parse(typed.data).due?.slice(0, 10)).toBe(todayKey);
+    expect(await page.$$eval('.pl-drag-list li', l => l.map(x => x.textContent?.trim()))).not.toContain('Call the printer');
     // the task with no date waits in "To schedule"
     expect(await page.$$eval('.pl-drag-list li', l => l.map(x => x.textContent?.trim()))).toEqual(['Choose ribbon colour']);
     await page.screenshot({ path: `${shots}/planner-week.png` });
