@@ -172,7 +172,7 @@ h3 { font-size: 14px; font-weight: 600; }
 .btn.link:hover { color: var(--ink); text-decoration: underline; }
 .btn.sm { height: 28px; padding: 0 11px; font-size: 11.5px; border-radius: 9px; }
 .btn:disabled { opacity: .45; cursor: default; }
-.icon-btn { position: relative; border: 0; background: transparent; cursor: pointer; width: 34px; height: 34px; display: inline-grid; place-items: center; border-radius: 11px; color: var(--ink-2); }
+.icon-btn { position: relative; border: 0; background: transparent; cursor: pointer; width: 34px; height: 34px; display: inline-grid; place-items: center; justify-content: center; align-items: center; border-radius: 11px; color: var(--ink-2); }
 .icon-btn:hover { background: var(--sunken); color: var(--ink); }
 .dot-count { position: absolute; top: 4px; right: 4px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; background: var(--accent); color: #fff; font-size: 9.5px; font-weight: 700; display: grid; place-items: center; }
 

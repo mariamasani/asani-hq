@@ -1200,6 +1200,10 @@ describe('On a phone', () => {
       expect(Math.abs(b.y - menu.y), path).toBeLessThan(2);                          // in the top bar, in line with the menu
       expect(b.x, path).toBeGreaterThan(menu.x); expect(b.x, path).toBeLessThan(menu.x + menu.width + 20);
       expect(b.width, path).toBeGreaterThanOrEqual(32);                              // an easy tap
+      // the house sits in the middle of its box
+      const off = await btn.evaluate(x => { const o = x.getBoundingClientRect(), i = x.querySelector('svg')!.getBoundingClientRect();
+        return [Math.abs((o.left + o.right) / 2 - (i.left + i.right) / 2), Math.abs((o.top + o.bottom) / 2 - (i.top + i.bottom) / 2)]; });
+      expect(off[0], path).toBeLessThan(1); expect(off[1], path).toBeLessThan(1);
       expect(await p.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(390);
     }
     await p.screenshot({ path: `${shots}/phone-home-btn.png` });
