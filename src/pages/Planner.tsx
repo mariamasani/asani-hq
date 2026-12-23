@@ -296,13 +296,15 @@ function TodayPanel({ cal, tasks, onTick, onItem, day, onToday, cards }: { cal: 
   const due = isToday ? mine.filter(t => bucketOf(t) === 'today') : mine.filter(t => itemDay(t.due) === day);
   const done = async (t: Rec) => { try { const r = await api(`/records/tasks/${t.id}`, { method: 'PATCH', body: { status: 'completed' } }); toast(r._automation || 'Done'); onTick(); } catch (e: any) { toast(e.message); } };
   const tint = (i: CalItem) => i.source === 'google' && i.category === 'meeting' ? MEETING : i.colour || colour(i.category);
-  const kind = (i: CalItem) => i.source === 'google' ? 'Meeting' : i.kind === 'milestone' ? 'Milestone' : i.kind === 'deadline' ? 'Deadline' : sourceLabel(i.collection);
+  const kind = (i: CalItem) => { const k = i.source === 'google' ? 'Meeting' : i.kind === 'milestone' ? 'Milestone' : i.kind === 'deadline' ? 'Deadline' : sourceLabel(i.collection) || ''; return k.charAt(0).toUpperCase() + k.slice(1); };
   const max = cards ? 40 : 6;
   return <section className={'pl-card pl-today' + (cards ? ' cards' : '')} aria-label={isToday ? 'Today' : 'Day'} data-day={day}>
     <header><h3>{isToday ? 'Today' : d.toLocaleDateString('en-GB', { weekday: 'long' })}</h3>
       <span className="tiny muted">{d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</span>
       {!isToday && onToday && <button className="btn link tiny pl-back-today" onClick={onToday}>Back to today</button>}</header>
-    {next && <div className="next-meet" onClick={() => onItem(next)} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && onItem(next)}>
+    {cards ? <DayCards sched={sched} next={next} tasks={tasks ? [...overdue, ...due] : null} loading={!cal} isToday={isToday} now={now}
+      tint={tint} kind={kind} isAllDay={isAllDay} onItem={onItem} onDone={done} />
+    : <>    {next && <div className="next-meet" onClick={() => onItem(next)} role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && onItem(next)}>
       <div className="tiny next-when">{untilText(next.start, next.end) || 'Next'} · {itemTime(next)}</div>
       <div className="strong pl-ell">{next.title}</div>
       {next.meet && <a className="btn join sm" href={next.meet} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>{I.video} Join</a>}
@@ -324,9 +326,45 @@ function TodayPanel({ cal, tasks, onTick, onItem, day, onToday, cards }: { cal: 
         : <span className="pl-ell" onClick={() => onItem({ id: t.id, collection: 'tasks', source: 'hq' } as CalItem)}>{t.title}</span>}
       {bucketOf(t) === 'overdue' && <span className="late tiny">late</span>}</li>)}</ul>}
     {tasks && !overdue.length && !due.length && <p className="pl-quiet">{isToday ? 'Nothing due today.' : 'No tasks due on this day.'}</p>}
+    </>}
     <QuickCapture onDone={onTick} placeholder={isToday ? 'Add a task…' : `Add a task for ${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}…`}
       defaults={isToday ? undefined : { due: day }} />
   </section>;
+}
+
+// The day on a phone: one list in time order. All-day items, late tasks and tasks with no time first, then
+// meetings, posts and tasks with a time, earliest first. The next meeting keeps its highlight and Join button in its place.
+function DayCards({ sched, next, tasks, loading, isToday, now, tint, kind, isAllDay, onItem, onDone }: { sched: CalItem[]; next?: CalItem; tasks: Rec[] | null; loading: boolean;
+  isToday: boolean; now: number; tint: (i: CalItem) => string; kind: (i: CalItem) => string; isAllDay: (i: CalItem) => boolean; onItem: (i: CalItem) => void; onDone: (t: Rec) => void }) {
+  const { me } = useSession();
+  if (loading) return <Shimmer rows={3} />;
+  const hhmm = (v: string) => new Date(v).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  type Row = { key: string; at: number; rank: number; el: ReactNode };
+  const rows: Row[] = [];
+  sched.forEach((i, n) => {
+    const allDay = isAllDay(i), isNext = i === next, past = isToday && !allDay && +new Date(i.end || i.start) < now;
+    rows.push({ key: i.collection + i.id, rank: allDay ? 0 : 3, at: allDay ? n : +new Date(i.start),
+      el: <li key={i.collection + i.id} onClick={() => onItem(i)} data-id={i.collection + ':' + i.id} data-at={allDay ? undefined : i.start} style={{ ['--c' as any]: tint(i) }}
+        className={[isNext && 'is-next', i.done && 'done', past && 'past'].filter(Boolean).join(' ')}>
+        <span className="t-time">{itemTime(i)}</span><span className="t-bar" style={{ background: tint(i) }} />
+        <span className="t-main">{isNext && <span className="next-when tiny">{untilText(i.start, i.end) || 'Next'}</span>}
+          <span className="pl-ell t-title">{i.title}</span><span className="pl-ell t-kind">{[kind(i), i.location].filter(Boolean).join(' · ')}</span></span>
+        {i.meet && <a className="btn join sm" href={i.meet} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>{I.video} Join</a>}</li> });
+  });
+  (tasks || []).forEach((t, n) => {
+    const late = bucketOf(t) === 'overdue', timed = !late && t.due.length > 10;
+    rows.push({ key: 'tasks:' + t.id, rank: late ? 1 : timed ? 3 : 2, at: timed ? +new Date(t.due) : n,
+      el: <li key={'t' + t.id} className="task" data-id={'tasks:' + t.id} data-at={timed ? t.due : undefined} style={{ ['--c' as any]: catColour(me, t.category) }}>
+        <button className="tk-check sm" aria-label={`Complete ${t.title}`} onClick={() => onDone(t)} />
+        <span className="t-main" onClick={() => onItem({ id: t.id, collection: 'tasks', source: 'hq' } as CalItem)}><span className="pl-ell t-title">{t.title}</span>
+          <span className="pl-ell t-kind">Task{t.due.length > 10 ? ' · due ' + hhmm(t.due) : ''}</span></span>
+        {late && <span className="late tiny">late</span>}</li> });
+  });
+  rows.sort((a, b) => a.rank - b.rank || a.at - b.at);
+  return <>
+    {rows.length ? <ul className="today-list">{rows.slice(0, 60).map(r => r.el)}</ul>
+      : <p className="pl-quiet">{isToday ? 'Nothing on today.' : 'Nothing planned on this day.'}</p>}
+  </>;
 }
 
 function AgendaView({ items, from, onItem, q }: { items: CalItem[]; from: Date; onItem: (i: CalItem) => void; q: string }) {

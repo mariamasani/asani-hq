@@ -3080,3 +3080,8 @@ table.t th { color: var(--ink-3); }
 @media (max-width: 900px) { .topbar { gap: 8px; } .topbar .search-trigger { min-width: 0; } }
 @media (max-width: 900px) { .topbar .search-trigger { padding: 0 10px; gap: 6px; } .topbar .search-trigger svg { flex: none; } .topbar .search-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
 @media (max-width: 900px) { .topbar > .spacer { display: none; } }
+/* the next meeting, in its place in the day: the blue card with the countdown */
+.pl-today.cards .today-list li.is-next { background: linear-gradient(135deg, var(--powder-100) 0%, #fff 90%); border-color: rgba(151, 194, 204, .45); }
+.pl-today.cards .today-list li.is-next:hover { background: linear-gradient(135deg, var(--powder-100) 0%, #fff 90%); }
+.pl-today.cards li.is-next .next-when { color: var(--accent); font-weight: 600; }
+.pl-today.cards li.is-next .t-bar { background: var(--accent) !important; }

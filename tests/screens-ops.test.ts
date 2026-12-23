@@ -464,6 +464,24 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     // the task with no date waits in "To schedule"
     expect(await page.$$eval('.pl-drag-list li', l => l.map(x => x.textContent?.trim()))).toEqual(['Choose ribbon colour']);
     await page.screenshot({ path: `${shots}/planner-week.png` });
+    // phone width: one list in time order, the next meeting keeps its blue card and Join in its place, late tasks at the top
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    try {
+      await visit('/planner/calendar', '.pl-today.cards li.is-next');
+      const next = page.locator('.pl-today .today-list li.is-next');
+      expect(await next.textContent()).toContain('Packaging call with Ana');
+      expect(await next.locator('.next-when').textContent()).toMatch(/^In /);
+      expect(await next.locator('a.join').getAttribute('href')).toBe('https://meet.google.com/abc-defg-hij');
+      expect(await page.$('.pl-today .next-meet')).toBeNull();                         // not pinned above the list
+      const rows = await page.$$eval('.pl-today .today-list li', l => l.map(x => ({ t: x.querySelector('.t-title')?.textContent, at: x.getAttribute('data-at') })));
+      expect(rows[0].t).toBe('Send supplier invoice');                                  // late, so first
+      const timed = rows.filter(r => r.at).map(r => +new Date(r.at!));
+      expect(timed.length).toBeGreaterThan(1);
+      expect(timed).toEqual([...timed].sort((a, b) => a - b));                          // by the clock
+      expect(rows.findIndex(r => r.at)).toBe(rows.length - timed.length);              // untimed before timed
+      await page.screenshot({ path: `${shots}/planner-phone-today.png`, fullPage: true });
+    } finally { await page.setViewportSize(size); }
     expect(errors).toEqual([]);
   });
 
@@ -1225,10 +1243,10 @@ describe('On a phone', () => {
     expect(await overflow()).toEqual([]);
     const today = '.pl-today';
     // today: the task due in an hour is a card of its own, like the next meeting
-    await p.waitForSelector(`${today} .today-tasks li:has-text("Send Anne final feedback")`);
+    await p.waitForSelector(`${today} .today-list li.task:has-text("Send Anne final feedback")`);
     expect(await p.textContent(`${today} h3`)).toBe('Today');
     const card = async (sel: string) => p.locator(sel).first().evaluate(x => { const c = getComputedStyle(x); return { radius: parseFloat(c.borderRadius), border: c.borderTopWidth, bg: c.backgroundImage }; });
-    for (const c of [await card(`${today} .today-tasks li`)]) { expect(c.radius).toBeGreaterThanOrEqual(12); expect(c.border).toBe('1px'); expect(c.bg).toContain('gradient'); }
+    for (const c of [await card(`${today} .today-list li.task`)]) { expect(c.radius).toBeGreaterThanOrEqual(12); expect(c.border).toBe('1px'); expect(c.bg).toContain('gradient'); }
     // a picked date: no sheet, the same card now shows that day
     await p.click(`.mini-day[data-day="${dk(4)}"]`);
     await p.waitForSelector(`${today}[data-day="${dk(4)}"] .today-list li:has-text("Samples approved")`);
@@ -1238,23 +1256,38 @@ describe('On a phone', () => {
     expect(await p.textContent(`${today} .today-list li:has-text("Samples approved") .t-kind`)).toContain('Milestone');
     expect((await p.locator(`${today} .today-list li:has-text("Samples approved") .t-time`).boundingBox())!.height).toBeLessThan(20);   // "All day" on one line
     const c = await card(`${today} .today-list li`); expect(c.radius).toBeGreaterThanOrEqual(12); expect(c.border).toBe('1px');
-    expect(await p.isVisible(`${today} .today-tasks li:has-text("Send Anne final feedback")`)).toBe(false);   // only that day's tasks
+    expect(await p.isVisible(`${today} .today-list li.task:has-text("Send Anne final feedback")`)).toBe(false);   // only that day's tasks
     expect(await overflow()).toEqual([]);
     await p.screenshot({ path: `${shots}/phone-day.png`, fullPage: true });
     // a day with a task due
     if (!(await p.$(`.mini-day[data-day="${dk(12)}"]`))) await p.click('.pl-rail [aria-label="Next month"]');
     await p.click(`.mini-day[data-day="${dk(12)}"]`);
-    await p.waitForSelector(`${today}[data-day="${dk(12)}"] .today-tasks li:has-text("Buy clothes for the shoot")`);
-    expect(await p.textContent(`${today} .today-tasks li .t-kind`)).toMatch(/^Task · due \d\d:\d\d$/);
+    await p.waitForSelector(`${today}[data-day="${dk(12)}"] .today-list li.task:has-text("Buy clothes for the shoot")`);
+    expect(await p.textContent(`${today} .today-list li.task .t-kind`)).toMatch(/^Task · due \d\d:\d\d$/);
     // a task added here is due on the picked day
     await p.fill(`${today} .capture input`, 'Steam the samples');
     await p.press(`${today} .capture input`, 'Enter');
-    await p.waitForSelector(`${today} .today-tasks li:has-text("Steam the samples")`);
+    await p.waitForSelector(`${today} .today-list li.task:has-text("Steam the samples")`);
     const added = (await env.DB.prepare("SELECT data FROM records WHERE collection='tasks' AND json_extract(data,'$.title')='Steam the samples'").first()) as any;
     expect(JSON.parse(added.data).due.slice(0, 10)).toBe(dk(12));
+    // one list in time order: a task with no time first, then posts and tasks by the clock
+    const at = (h: number, m = 0) => { const d = new Date(dk(20) + 'T00:00:00'); d.setHours(h, m); return d.toISOString(); };
+    const mk = (col: string, body: any) => call(env, `/records/${col}`, { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    await mk('posts', { title: 'Evening reel', status: 'planned', date: at(18), platform: ['instagram'] });
+    await mk('tasks', { title: 'Morning call notes', status: 'not started', due: at(9) });
+    await mk('posts', { title: 'Early teaser', status: 'planned', date: at(7, 30), platform: ['instagram'] });
+    await mk('tasks', { title: 'Any time task', status: 'not started', due: dk(20) });
+    await p.reload(); await p.waitForSelector('.pl-rail .mini-grid');
+    if (!(await p.$(`.mini-day[data-day="${dk(20)}"]`))) await p.click('.pl-rail [aria-label="Next month"]');
+    await p.click(`.mini-day[data-day="${dk(20)}"]`);
+    await p.waitForSelector(`${today}[data-day="${dk(20)}"] .today-list li:has-text("Evening reel")`);
+    await p.waitForSelector(`${today} .today-list li:has-text("Any time task")`);
+    expect(await p.$$eval(`${today} .today-list li .t-title`, l => l.map(x => x.textContent))).toEqual(['Any time task', 'Early teaser', 'Morning call notes', 'Evening reel']);
+    expect(await p.textContent(`${today} .today-list li:has-text("Early teaser") .t-kind`)).toBe('Post');
+    await p.screenshot({ path: `${shots}/phone-day-order.png`, fullPage: true });
     // and back to today
     await p.click(`${today} .pl-back-today`);
-    await p.waitForSelector(`${today}[data-day="${dk(0)}"] .today-tasks li:has-text("Send Anne final feedback")`);
+    await p.waitForSelector(`${today}[data-day="${dk(0)}"] .today-list li.task:has-text("Send Anne final feedback")`);
     expect(await p.$(`${today} .pl-back-today`)).toBeNull();
   });
   it('Tasks: the day strip steps forward a week at a time, and a day shows just its tasks', async () => {
