@@ -164,3 +164,14 @@ describe('brand colours', () => {
     expect(v('blur')).toBe('blur(18px) saturate(160%)');
   });
 });
+
+describe('the app’s name', () => {
+  it('is Aṣani HQ wherever a person sees it: the browser tab, the home-screen app and its icon label', () => {
+    const html = src('index.html'), manifest = JSON.parse(src('public/manifest.webmanifest'));
+    expect(html.match(/<title>([^<]*)<\/title>/)?.[1]).toBe('Aṣani HQ');
+    expect(html).toContain('<meta name="apple-mobile-web-app-title" content="Aṣani HQ" />');
+    expect(manifest.name).toBe('Aṣani HQ'); expect(manifest.short_name).toBe('Aṣani HQ');
+    // the old name never shows: only Cloudflare's internal project names keep it
+    for (const f of ['index.html', 'public/manifest.webmanifest']) expect(src(f).toLowerCase(), f).not.toContain('house');
+  });
+});
