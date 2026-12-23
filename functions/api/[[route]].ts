@@ -1573,6 +1573,42 @@ app.post('/inbox/send', async c => {
     return c.json({ ok: true, id: r.id, threadId: r.threadId });
   } catch (e) { return inboxError(c, e); }
 });
+// drafts: saved into Gmail's Drafts as you write (a new draft, then the same one updated), opened again to carry on,
+// discarded to Deleted. Saving isn't logged (it happens every few seconds); discarding is.
+app.put('/inbox/drafts', async c => {
+  if (!may(c, 'inbox', 'create')) return forbid(c, 'Your role can read the Inbox but not write from it.');
+  const b = await c.req.json<any>().catch(() => ({}));
+  try { return c.json(await gmail_.saveDraft(c.env, { id: c.get('user').id, name: c.get('user').name }, b)); } catch (e) { return inboxError(c, e); }
+});
+app.get('/inbox/drafts/:id', async c => {
+  if (!may(c, 'inbox', 'create')) return forbid(c, 'Your role can read the Inbox but not write from it.');
+  const u = c.get('user');
+  try {
+    const d = await gmail_.getDraft(c.env, u.id, c.req.param('id'));
+    // attachments on a draft written in Gmail come along as your uploads, so they stay on it when it's saved from here
+    const files = [...d.files];
+    for (const a of d.gmailFiles.slice(0, 20)) {
+      const bytes = await gmail_.draftAttachment(c.env, u.id, d.messageId, a.id);
+      const id = await storeFile(c, new File([bytes], a.name, { type: a.mime || 'application/octet-stream' }));
+      files.push({ id, name: a.name, size: bytes.length });
+    }
+    const { gmailFiles: _, ...rest } = d;
+    return c.json({ ...rest, files });
+  } catch (e) { return inboxError(c, e); }
+});
+app.get('/inbox/threads/:id/draft', async c => {
+  if (!may(c, 'inbox', 'create')) return forbid(c, 'Your role can read the Inbox but not write from it.');
+  try { return c.json({ draftId: await gmail_.draftInThread(c.env, c.get('user').id, c.req.param('id')) }); } catch (e) { return inboxError(c, e); }
+});
+app.delete('/inbox/drafts/:id', async c => {
+  if (!may(c, 'inbox', 'create')) return forbid(c, 'Your role can read the Inbox but not write from it.');
+  const u = c.get('user');
+  try {
+    const r = await gmail_.discardDraft(c.env, u.id, c.req.param('id'));
+    await audit(c.env, u.id, 'delete', 'email', c.req.param('id'), `Discarded a draft (moved to Deleted): “${(r.subject || '(no subject)').slice(0, 80)}”`, null, ip(c));
+    return c.json({ ok: true });
+  } catch (e) { return inboxError(c, e); }
+});
 // ── alerts on this device (Web Push) ──
 app.get('/push/key', async c => c.json({ publicKey: (await push.vapidKeys(c.env)).publicKey }));
 app.post('/push/subscribe', async c => {

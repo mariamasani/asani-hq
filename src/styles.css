@@ -3099,3 +3099,10 @@ table.t th { color: var(--ink-3); }
   background: color-mix(in srgb, var(--powder-100) 88%, #fff); border: 2px dashed var(--accent); color: var(--accent); }
 .ib-drop svg { width: 22px; height: 22px; }
 .ib-drop b { font-size: 14px; color: var(--ink); }
+/* drafts: marked as in Gmail, a card in the conversation to carry on with, and the saving note beside Discard */
+.ib-draft-tag { color: #C0392B; font-weight: 600; margin-right: 6px; font-size: 12px; }
+.ib-draft-card { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 12px; border: 1px dashed color-mix(in srgb, #C0392B 40%, var(--line)); border-radius: 12px; background: #FFF8F7; }
+.ib-draft-card .small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.ib-draft-card .btn { flex: none; }
+.ib-csave { margin-right: 10px; white-space: nowrap; }
+.ib-csave.down { color: #B3261E; }

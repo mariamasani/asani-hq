@@ -27,9 +27,9 @@ export const CUSTOMER_TAG = 'Customer';
 // from a supplier or creator you already know. Edit the list under Tags & mailboxes; clear it to stop tagging customers.
 export const CUSTOMER_WORDS = ['order', 'delivery', 'delivered', 'parcel', 'tracking', 'shipping', 'refund', 'return', 'exchange', 'damaged',
   'wrong item', 'missing item', 'cancel my', 'discount code', 'my purchase', 'checkout', 'out of stock', 'restock', 'back in stock'];
-export const VIEWS = ['inbox', 'starred', 'sent', 'all', 'trash'] as const;
+export const VIEWS = ['inbox', 'starred', 'sent', 'drafts', 'all', 'trash'] as const;
 export type View = typeof VIEWS[number];
-export const VIEW_LABEL: Record<View, string> = { inbox: 'Inbox', starred: 'Favourites', sent: 'Sent', all: 'All mail', trash: 'Deleted' };
+export const VIEW_LABEL: Record<View, string> = { inbox: 'Inbox', starred: 'Favourites', sent: 'Sent', drafts: 'Drafts', all: 'All mail', trash: 'Deleted' };
 
 // public mail services: sharing one of these isn't a reason to tag someone as a supplier's colleague
 const FREEMAIL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'yahoo.com', 'yahoo.co.uk',
@@ -298,7 +298,7 @@ export function replyRecipients(messages: { from: Addr | null; to: Addr[]; cc: A
 // ── an email in the format Gmail sends (RFC 5322 / MIME) ────────────────────
 export type OutFile = { name: string; mime: string; bytes: Uint8Array };
 export type Outgoing = { from: string; fromName?: string | null; to: string[]; cc?: string[]; bcc?: string[]; subject: string; html: string; text: string;
-  inReplyTo?: string | null; references?: string | null; attachments?: OutFile[]; boundary?: string };
+  inReplyTo?: string | null; references?: string | null; attachments?: OutFile[]; boundary?: string; headers?: Record<string, string> };
 
 const b64 = (bytes: Uint8Array) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
 const b64Lines = (bytes: Uint8Array) => b64(bytes).replace(/.{76}/g, '$&\r\n');
@@ -319,6 +319,8 @@ export function buildMime(m: Outgoing): string {
     ...(m.bcc?.length ? [`Bcc: ${m.bcc.join(', ')}`] : []),
     `Subject: ${encodeWord(safeHeader(m.subject))}`,
     ...(m.inReplyTo ? [`In-Reply-To: ${safeHeader(m.inReplyTo)}`, `References: ${safeHeader([m.references, m.inReplyTo].filter(Boolean).join(' '))}`] : []),
+    // extra headers (a draft's own copy of what was written), long values folded over lines as MIME allows
+    ...Object.entries(m.headers || {}).map(([k, v]) => `${k.replace(/[^\w-]/g, '')}: ${safeHeader(v).replace(/(.{900})/g, '$1\r\n ').trimEnd()}`),
     'MIME-Version: 1.0',
   ];
   const body = [`--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64Lines(utf8(m.text)),
@@ -331,3 +333,24 @@ export function buildMime(m: Outgoing): string {
   return [...headers, `Content-Type: multipart/mixed; boundary="${mix}"`, '', `--${mix}`, `Content-Type: multipart/alternative; boundary="${alt}"`, '', ...body, ...parts, `--${mix}--`, ''].join('\r\n');
 }
 export const toBase64Url = (s: string) => b64(utf8(s)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// ── drafts: what you wrote, kept inside the Gmail draft so it opens again exactly as you left it ─────────
+export const DRAFT_HEADER = 'X-Asani-Draft';
+export type DraftSource = { v: 1; mode: 'new' | 'reply' | 'all' | 'forward'; from: string; to: string[]; cc: string[]; bcc: string[]; subject: string; body: string;
+  files: { id: string; name: string; size: number }[]; replyTo: string | null; forward: string | null };
+const b64u = (s: string) => b64(utf8(s)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+export const packDraft = (d: DraftSource) => b64u(JSON.stringify(d));
+export function unpackDraft(v: string | null | undefined): DraftSource | null {
+  if (!v) return null;
+  try {
+    const bin = atob(v.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/'));
+    const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+    const arr = (x: any) => Array.isArray(x) ? x.map(String).slice(0, 100) : [];
+    if (!d || d.v !== 1) return null;
+    return { v: 1, mode: ['new', 'reply', 'all', 'forward'].includes(d.mode) ? d.mode : 'new', from: String(d.from || ''), to: arr(d.to), cc: arr(d.cc), bcc: arr(d.bcc),
+      subject: String(d.subject || ''), body: String(d.body || ''), replyTo: d.replyTo ? String(d.replyTo) : null, forward: d.forward ? String(d.forward) : null,
+      files: (Array.isArray(d.files) ? d.files : []).filter((f: any) => f && f.id).map((f: any) => ({ id: String(f.id), name: String(f.name || 'file'), size: +f.size || 0 })).slice(0, 20) };
+  } catch { return null; }
+}
+// a draft written in Gmail itself: your words are the part above the quoted email
+export const ownWords = (text: string) => text.split(/\r?\n(?:On .{4,200} wrote:|-{5,} Forwarded message -{5,})\r?\n/)[0].replace(/\r?\n-- \r?\n[\s\S]*$/, '').trimEnd();

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, useApi, useSession } from '../lib';
 import { useActions } from '../actions';
-import { Composer, type ComposeMode, type Sender } from '../compose';
+import { Composer, type ComposeMode, type SavedDraft, type Sender } from '../compose';
 import { Drawer, Empty, I, Loading, NotConnected, PageHead } from '../ui';
 import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, BRAND_PINK, TAG_SWATCHES, replyRecipients, domainOf, hasRemoteImages, safeEmailHtml, splitQuoted, textToHtml, type Addr, type Mailbox, type TagRule, type View } from '../../shared/inbox';
 
@@ -13,7 +13,7 @@ import { VIEWS, VIEW_LABEL, CUSTOMER_TAG, BRAND_PINK, TAG_SWATCHES, replyRecipie
 type Tag = { tag: string; colour: string; source: 'records' | 'rule' | 'manual' | 'mailbox' };
 type Status = { available: boolean; connected: boolean; mailboxes: Mailbox[]; rules: TagRule[]; tags: Tag[]; customMailboxes: boolean; known: number; senders: Sender[]; canSend: boolean; canDelete?: boolean };
 type Thread = { id: string; subject: string; snippet: string; date: string; unread: boolean; starred: boolean; trashed?: boolean; count: number; from: Addr[]; to: Addr[]; mailbox: string | null; tags: string[]; auto: string[]; attachments: boolean; priority?: boolean };
-type Message = { id: string; from: Addr | null; to: Addr[]; cc: Addr[]; date: string; html: string | null; text: string | null; snippet: string; attachments: { id: string; name: string; mime: string; size: number }[] };
+type Message = { id: string; from: Addr | null; to: Addr[]; cc: Addr[]; date: string; html: string | null; text: string | null; snippet: string; draft?: boolean; attachments: { id: string; name: string; mime: string; size: number }[] };
 type FullThread = Thread & { messages: Message[]; records: { email: string; name: string; tag: string; collection: string; id: string }[] };
 type Contact = { email: string; name: string; tags: string[]; last: string | null; threads: number; mailbox: string | null; record: { collection: string; id: string } | null; favourite?: boolean };
 
@@ -155,7 +155,27 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
   useEffect(() => setSearch(q), [q]);
   const [settings, setSettings] = useState(false);
   const [railMore, setRailMore] = useState(false);
-  const [writing, setWriting] = useState<{ to?: string[] } | null>(null);
+  const [writing, setWriting] = useState<{ to?: string[]; draft?: SavedDraft } | null>(null);
+  // a reply draft opened from Drafts: its conversation opens with the reply ready to carry on
+  const [carryOn, setCarryOn] = useState<string | null>(null);
+  const openDraft = async (t: Thread) => {
+    try {
+      const { draftId } = await api(`/inbox/threads/${t.id}/draft`);
+      if (!draftId) { toast('That draft isn’t in Gmail any more.'); list.reload(); return; }
+      const d: SavedDraft = await api(`/inbox/drafts/${encodeURIComponent(draftId)}`);
+      if (d.mode === 'new') setWriting({ draft: d });
+      else { setCarryOn(t.id); set({ t: t.id }, true); }
+    } catch (e: any) { toast(e.message); }
+  };
+  const discardDraft = async (t: Thread) => {
+    try {
+      const { draftId } = await api(`/inbox/threads/${t.id}/draft`);
+      if (draftId) await api(`/inbox/drafts/${encodeURIComponent(draftId)}`, { method: 'DELETE' });
+      cache.delete('/inbox/threads/' + t.id);
+      list.setData(x => x && { ...x, threads: x.threads.filter(y => y.id !== t.id) }); setMore(m => m.filter(y => y.id !== t.id));
+      toast('Draft discarded. It’s in Deleted for 30 days.');
+    } catch (e: any) { toast(e.message); }
+  };
   const self = [...new Set([...status.mailboxes.map(m => m.address), ...status.senders.map(x => x.address)])];
   const colour = (t: string) => status.tags.find(x => x.tag.toLowerCase() === t.toLowerCase())?.colour || BRAND_PINK;
   const loadMore = async () => {
@@ -239,12 +259,12 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
             : !threads.length ? <div className="ib-empty"><p className="small muted">{tag ? `Nothing tagged ${tag} here yet.` : q ? 'No emails match that search.' : 'Nothing here.'}</p></div>
             : <ul className="ib-threads">{threads.map(t => {
               const others = [...t.from, ...t.to].filter(a => !status.mailboxes.some(m => m.address === a.email));
-              const people = view === 'sent' ? t.to.filter(a => !status.mailboxes.some(m => m.address === a.email)) : t.from.filter(a => !status.mailboxes.some(m => m.address === a.email));
+              const people = view === 'sent' || view === 'drafts' ? t.to.filter(a => !status.mailboxes.some(m => m.address === a.email)) : t.from.filter(a => !status.mailboxes.some(m => m.address === a.email));
               const names = (people.length ? people : others.length ? others : t.from).slice(0, 3).map(who).join(', ');
               return <li key={t.id} className={'ib-row' + (t.unread ? ' unread' : '') + (t.priority ? ' priority' : '') + (open === t.id ? ' on' : '')} data-thread={t.id} onMouseEnter={() => warm(t.id)} onMouseLeave={() => clearTimeout(hoverTimer.current)}>
                 <button className={'ib-star' + (t.starred ? ' on' : '')} onClick={() => star(t)} aria-label={t.starred ? 'Remove from favourites' : 'Add to favourites'} title={t.starred ? 'Favourite person' : 'Make the sender a favourite: their new emails go to the top'} aria-pressed={t.starred}>{I.star}</button>
-                <button className="ib-row-main" onClick={() => set({ t: t.id }, true)}>
-                  <span className="ib-row-top"><span className="ib-from">{names}{t.count > 1 && <span className="ib-count">{t.count}</span>}</span>
+                <button className="ib-row-main" onClick={() => view === 'drafts' && status.canSend ? openDraft(t) : set({ t: t.id }, true)}>
+                  <span className="ib-row-top"><span className="ib-from">{view === 'drafts' && <span className="ib-draft-tag">Draft</span>}{names || (view === 'drafts' ? 'No one yet' : '')}{t.count > 1 && <span className="ib-count">{t.count}</span>}</span>
                     {!mailbox && aliases && t.mailbox && !status.mailboxes.find(m => m.address === t.mailbox)?.primary && <span className="ib-to">{boxLabel(t.mailbox)}</span>}
                     {t.priority && <span className="ib-priority">Top priority</span>}
                     {t.attachments && <span className="ib-clip" aria-label="Has attachments">{I.clip}</span>}
@@ -253,7 +273,8 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
                   <span className="ib-snippet">{t.snippet}</span>
                   {!!t.tags.length && <span className="ib-tags">{t.tags.map(x => <span key={x} className="ib-tag" style={tagStyle(colour(x))}>{x}</span>)}</span>}
                 </button>
-                {canDelete && (view === 'trash'
+                {view === 'drafts' ? status.canSend && <button className="ib-trash" onClick={() => discardDraft(t)} aria-label="Discard draft" title="Discard draft">{I.trash}</button>
+                  : canDelete && (view === 'trash'
                   ? <button className="ib-trash ib-restore" onClick={() => remove(t, true)} aria-label="Restore" title="Restore">{I.restore}</button>
                   : <button className="ib-trash" onClick={() => remove(t)} aria-label="Delete" title="Delete">{I.trash}</button>)}
               </li>;
@@ -261,21 +282,23 @@ function Mail({ status, reload }: { status: Status; reload: () => void }) {
           {next && <button className="btn ghost sm ib-more" onClick={loadMore}>Load more</button>}
         </section>}
 
-      {open && panel !== 'contacts' ? <Reader id={open} tick={tick} summary={threads.find(t => t.id === open)} status={status} colour={colour} close={() => set({ t: null })}
+      {open && panel !== 'contacts' ? <Reader key={open} id={open} tick={tick} carryOn={carryOn === open} onCarriedOn={() => setCarryOn(null)} onDraftsChanged={() => view === 'drafts' && list.reload()} summary={threads.find(t => t.id === open)} status={status} colour={colour} close={() => set({ t: null })}
         onChange={(ch) => patch(open, ch)} onRulesChanged={reload} self={self} onSent={() => list.reload()}
         onDelete={canDelete ? (t, restore) => remove(t, restore) : undefined} />
         : panel !== 'contacts' && <section className="ib-read ib-read-empty"><p className="small muted">Choose an email to read it.</p></section>}
     </div>
-    {writing && <Drawer title="New email" onClose={() => setWriting(null)}>
-      <Composer mode="new" senders={status.senders} self={self} to={writing.to} onClose={() => setWriting(null)}
-        onSent={r => { setWriting(null); list.reload(); set({ t: r.threadId }, true); }} />
+    {writing && <Drawer title={writing.draft ? 'Draft' : 'New email'} onClose={() => { setWriting(null); if (view === 'drafts') setTimeout(() => list.reload(), 400); }}>
+      <Composer mode="new" senders={status.senders} self={self} to={writing.to} draft={writing.draft} onClose={() => { setWriting(null); if (view === 'drafts') list.reload(); }}
+        onSaved={() => { forget('/inbox/threads/'); if (view === 'drafts') list.reload(); }}
+        onSent={r => { cache.delete('/inbox/threads/' + r.threadId); setWriting(null); list.reload(); set({ t: r.threadId }, true); }} />
     </Drawer>}
     {settings && <InboxSettings status={status} close={() => setSettings(false)} saved={() => { reload(); list.reload(); }} />}
   </>;
 }
 
-function Reader({ id, tick, summary, status, colour, close, onChange, onRulesChanged, self, onSent, onDelete }: { id: string; tick?: number; summary?: Thread; status: Status; colour: (t: string) => string; close: () => void;
-  onChange: (ch: Partial<Thread>) => void; onRulesChanged: () => void; self: string[]; onSent: () => void; onDelete?: (t: Thread, restore: boolean) => void }) {
+function Reader({ id, tick, summary, status, colour, close, onChange, onRulesChanged, self, onSent, onDelete, carryOn, onCarriedOn, onDraftsChanged }: { id: string; tick?: number; summary?: Thread; status: Status; colour: (t: string) => string; close: () => void;
+  onChange: (ch: Partial<Thread>) => void; onRulesChanged: () => void; self: string[]; onSent: () => void; onDelete?: (t: Thread, restore: boolean) => void;
+  carryOn?: boolean; onCarriedOn?: () => void; onDraftsChanged?: () => void }) {
   // an email already opened (or loaded as you pointed at it) shows at once
   const t = useCached<FullThread>('/inbox/threads/' + id, false);
   // a new reply arriving while it's open shows up with the next sync
@@ -290,7 +313,20 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
     const kept = (['reply', 'all', 'forward'] as const).find(m => { try { return !!localStorage.getItem(`asani:draft:${m}:${id}`); } catch { return false; } });
     setReply(kept || null); setTarget(null);
   }, [id]);
-  const startReply = (m: ComposeMode, msg: string | null = null) => { setReply(m); setTarget(msg); setTimeout(() => replyBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50); };
+  // a draft reply saved in Gmail (here or in Gmail itself): carried on from where it was left
+  const [draft, setDraft] = useState<SavedDraft | null>(null);
+  const continueDraft = async () => {
+    try {
+      const { draftId } = await api(`/inbox/threads/${id}/draft`);
+      if (!draftId) { toast('That draft isn’t in Gmail any more.'); t.reload(); return; }
+      const d: SavedDraft = await api(`/inbox/drafts/${encodeURIComponent(draftId)}`);
+      try { for (const m of ['reply', 'all', 'forward']) localStorage.removeItem(`asani:draft:${m}:${id}`); } catch { /* fine */ }
+      setDraft(d); setReply(d.mode === 'new' ? 'reply' : d.mode); setTarget(null);
+      setTimeout(() => replyBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50);
+    } catch (e: any) { toast(e.message); }
+  };
+  useEffect(() => { if (carryOn && status.canSend) { onCarriedOn?.(); continueDraft(); } }, [carryOn]);
+  const startReply = (m: ComposeMode, msg: string | null = null) => { setDraft(null); setReply(m); setTarget(msg); setTimeout(() => replyBox.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50); };
   const { toast } = useSession();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [adding, setAdding] = useState(''); const [suggest, setSuggest] = useState<string | null>(null);
@@ -313,7 +349,10 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
       {!!summary.tags.length && <div className="ib-read-tags">{summary.tags.map(x => <span key={x} className="ib-tag" style={tagStyle(colour(x))}>{x}</span>)}</div>}</header>}
     <Loading what="the email" /></section>;
   const th = t.data;
-  const msgs = th.messages;
+  // a draft in the conversation isn't an email that was sent: it shows as a card to carry on with
+  const msgs = th.messages.filter(m => !m.draft);
+  const hasDraft = th.messages.some(m => m.draft);
+  const sentOnly = { ...th, messages: msgs };
   const saveTags = async (tags: string[]) => {
     try {
       const r = await api(`/inbox/threads/${id}/tags`, { method: 'PUT', body: { tags, auto: th.auto } });
@@ -345,8 +384,9 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
   };
   const gmail = `https://mail.google.com/mail/u/0/#all/${th.id}`;
   const composer = reply && <div className="ib-replies" ref={replyBox}>
-    <Composer key={reply + id + (target || '')} mode={reply} thread={th} message={target} senders={status.senders} self={self} onClose={() => { setReply(null); setTarget(null); }}
-      onSent={() => { setReply(null); setTarget(null); t.reload(); onSent(); }} />
+    <Composer key={reply + id + (target || '') + (draft?.draftId || '')} mode={reply} thread={sentOnly} message={target} draft={draft} senders={status.senders} self={self}
+      onClose={() => { setReply(null); setTarget(null); setDraft(null); setTimeout(() => { t.reload(); onDraftsChanged?.(); }, 600); }} onSaved={onDraftsChanged}
+      onSent={() => { setReply(null); setTarget(null); setDraft(null); t.reload(); onSent(); onDraftsChanged?.(); }} />
   </div>;
   return <section className="ib-read" aria-label="Email">
     <button className="link-btn small ib-back" onClick={close}>{I.left} Back</button>
@@ -378,6 +418,9 @@ function Reader({ id, tick, summary, status, colour, close, onChange, onRulesCha
         <button className="btn sm" onClick={learn}>Always</button><button className="link-btn tiny" onClick={() => setSuggest(null)}>Just this one</button></div>}
       {!!th.records.length && <div className="ib-records tiny">{th.records.map(r => <RecordLink key={r.id} r={r}>{r.name} · {r.tag}</RecordLink>)}</div>}
     </header>
+    {status.canSend && hasDraft && !reply && <div className="ib-draft-card">
+      <span className="ib-draft-tag">Draft</span><span className="small">{(() => { const m = th.messages.filter(x => x.draft).at(-1)!; return m.snippet || 'A reply you started'; })()}</span>
+      <button className="btn sm" onClick={continueDraft}>{I.edit} Continue</button></div>}
     {status.canSend && reply && !target && composer}
     {/* as in Gmail: earlier emails folded at the top (the middle of a long conversation behind a count), the newest open */}
     <div className="ib-msgs">{msgs.map((m, i) => {

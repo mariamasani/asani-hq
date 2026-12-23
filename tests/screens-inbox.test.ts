@@ -392,6 +392,81 @@ describe('Inbox', () => {
     await page.waitForSelector('.drawer', { state: 'detached' });
   });
 
+  const liveDrafts = () => (state.drafts || []).filter(d => state.threads.some(t => t.messages.some(m => m.id === d.messageId && !(m.labels || []).includes('TRASH'))));
+  const draftMsg = (id: string) => { const d = state.drafts!.find(x => x.id === id)!; return state.threads.flatMap(t => t.messages).find(m => m.id === d.messageId)!; };
+
+  it('drafts: what you write is saved to Gmail’s Drafts as you go, opens again from Drafts, and sends as that draft', async () => {
+    const before = liveDrafts().length, sentBefore = state.sent?.length || 0;
+    await visit('/inbox?mailbox=all', '.ib-row');
+    await page.click('.ib-write');
+    await page.waitForSelector('.drawer .ib-compose');
+    await page.fill('.drawer input[aria-label="To"]', 'lee@northstudio.test,');
+    await page.fill('.drawer input[aria-label="Subject"]', 'Shoot day plan');
+    await page.fill('.drawer textarea', 'Call time 9am');
+    await page.waitForSelector('.drawer .ib-csave:has-text("Draft saved")');
+    expect(liveDrafts().length).toBe(before + 1);
+    const id = liveDrafts().at(-1)!.id;
+    expect(draftMsg(id)).toMatchObject({ subject: 'Shoot day plan', to: 'lee@northstudio.test' });
+    expect(draftMsg(id).text).toContain('Call time 9am');
+    expect(state.sent?.length || 0).toBe(sentBefore);                                  // saved, not sent
+    // closed and opened again from Drafts, as it was
+    await page.click('.drawer [aria-label="Close"]');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+    await page.click('.ib-item:not(.ib-rail-more):has-text("Drafts")');
+    const row = '.ib-row:has-text("Shoot day plan")';
+    await page.waitForSelector(row);
+    expect(await page.textContent(`${row} .ib-draft-tag`)).toBe('Draft');
+    expect(await page.textContent(`${row} .ib-from`)).toContain('lee');                       // who it's to
+    await page.screenshot({ path: `${shots}/inbox-drafts.png` });
+    await page.click(`${row} .ib-row-main`);
+    await page.waitForSelector('.drawer .ib-compose');
+    expect(await page.textContent('.drawer header h2')).toBe('Draft');
+    expect(await page.inputValue('.drawer input[aria-label="Subject"]')).toBe('Shoot day plan');
+    expect(await page.inputValue('.drawer textarea')).toBe('Call time 9am');
+    expect(await page.$$eval('.drawer .ib-chip', c => c.map(x => x.getAttribute('title')))).toEqual(['lee@northstudio.test']);
+    expect(await page.textContent('.drawer .ib-csave')).toBe('Draft saved');
+    // changed: the same draft is updated
+    await page.fill('.drawer textarea', 'Call time 9am, wrap at 5pm');
+    await expect.poll(() => draftMsg(id).text || '', { timeout: 10000 }).toContain('wrap at 5pm');
+    expect(liveDrafts().length).toBe(before + 1);
+    await page.screenshot({ path: `${shots}/inbox-draft-open.png` });
+    // sent: it goes as that draft, and leaves Drafts
+    await page.click('.drawer .ib-cbar button:has-text("Send")');
+    await page.waitForSelector('.drawer', { state: 'detached' });
+    expect((state.sent!.at(-1) as any).draft).toBe(id);
+    expect(state.sent!.at(-1)!.headers.Subject).toBe('Shoot day plan');
+    expect(liveDrafts().length).toBe(before);
+    await page.click('.ib-item:not(.ib-rail-more):has-text("Drafts")');
+    await page.waitForSelector('.ib-empty, .ib-threads');
+    expect(await page.$(row)).toBeNull();
+  });
+
+  it('a reply draft (here started in Gmail) shows in its conversation: Continue carries on, Discard moves it to Deleted', async () => {
+    const th = state.threads.find(t => t.id === 'th4')!;
+    th.messages.push({ id: 'gdr1', labels: ['DRAFT'], from: 'Mariam <me@asani.test>', to: 'Jo <jo@glowmag.test>', subject: 'Re: Feature in the spring issue?', date: ago(0.2),
+      text: 'Thank you Jo, we would love that.\n\nOn Tue, Jo <jo@glowmag.test> wrote:\n> We’d love to include the Body Glaze.', extra: { 'In-Reply-To': '<ms5@mail.test>' } });
+    (state.drafts ||= []).push({ id: 'gmailr1', messageId: 'gdr1' });
+    await visit('/inbox?mailbox=all&t=th4', '.ib-read-head h2');
+    await page.waitForSelector('.ib-draft-card:has-text("Thank you Jo")');
+    expect(await page.locator('.ib-msg').count()).toBe(1);                              // the draft isn't shown as a sent email
+    // it's in Drafts too, and opening it there opens the conversation with the reply ready
+    await page.click('.ib-item:not(.ib-rail-more):has-text("Drafts")');
+    await page.waitForSelector('.ib-row:has-text("Feature in the spring issue")');
+    await page.click('.ib-row:has-text("Feature in the spring issue") .ib-row-main');
+    await page.waitForSelector('.ib-replies .ib-compose textarea');
+    expect(await page.inputValue('.ib-replies textarea')).toBe('Thank you Jo, we would love that.');
+    expect(await page.$$eval('.ib-replies .ib-chip', c => c.map(x => x.getAttribute('title')))).toEqual(['jo@glowmag.test']);
+    expect(await page.$('.ib-draft-card')).toBeNull();
+    await page.screenshot({ path: `${shots}/inbox-draft-reply.png` });
+    // discarded: to Deleted (kept 30 days), gone from Drafts
+    await page.click('.ib-replies button:has-text("Discard")');
+    await page.waitForSelector('.toast:has-text("Draft discarded")');
+    expect(draftMsg('gmailr1').labels).toContain('TRASH');
+    expect(liveDrafts().some(d => d.id === 'gmailr1')).toBe(false);
+    expect(th.messages.filter(m => m.id !== 'gdr1').every(m => !(m.labels || []).includes('TRASH'))).toBe(true);   // the conversation itself is untouched
+    th.messages = th.messages.filter(m => m.id !== 'gdr1');                           // tidy up: later tests count what's in Deleted
+  });
+
   it('delete from the list with the bin that shows on hover, then restore it from Deleted', async () => {
     await visit('/inbox?mailbox=all', '.ib-row[data-thread="th5"]');
     const bin = '.ib-row[data-thread="th5"] .ib-trash';

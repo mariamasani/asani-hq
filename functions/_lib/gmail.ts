@@ -2,6 +2,7 @@ import { b64url, cached, getSetting, setSetting, type Env } from './core';
 import { openSealed, seal } from './credentials';
 import { googleAccess, googleConfigured } from './gcal';
 import {
+  DRAFT_HEADER, packDraft, unpackDraft, ownWords, type DraftSource,
   RECORD_TAGS, withCustomerRule, cleanColours, buildMime, forwardSubject, htmlToText, isEmail, replySubject, richToHtml, richToText, toBase64Url, textToHtml, type OutFile, applyOverrides, autoTags, bodyOf, cleanMailboxes, cleanRules, emailsIn, header, mailboxOf, mailboxQuery, inMailbox, parseAddrs, tagQuery,
   type Addr, type KnownContact, type Mailbox, type TagRule, type View,
 } from '../../shared/inbox';
@@ -156,7 +157,7 @@ export type ThreadSummary = {
 // already leaves Spam and the Bin out of a search unless asked (includeSpamTrash), so no minus is needed.
 // Starred conversations are always part of the Inbox, so Favourites never has anything the Inbox lacks.
 const receivedQ = (boxes: Mailbox[]) => `{${boxes.flatMap(b => [`deliveredto:${b.address}`, `to:${b.address}`, `cc:${b.address}`]).join(' ')} is:starred}`;
-const VIEW_Q: Record<View, string> = { inbox: '', starred: 'is:starred', sent: 'in:sent', all: '', trash: 'in:trash' };
+const VIEW_Q: Record<View, string> = { inbox: '', starred: 'is:starred', sent: 'in:sent', drafts: 'in:drafts', all: '', trash: 'in:trash' };
 
 async function overrides(env: Env, userId: string, ids: string[]) {
   if (!ids.length) return new Map<string, { added: string[]; removed: string[] }>();
@@ -194,7 +195,7 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   const view: View = o.view in VIEW_Q ? o.view : 'inbox';
   // the Inbox sends Gmail no search words at all (nothing for Gmail to read differently): mail that's only things you
   // sent is sorted out here, below
-  const parts = [VIEW_Q[view], mailboxQuery(o.mailbox, boxes)];
+  const parts = [VIEW_Q[view], view === 'drafts' ? '' : mailboxQuery(o.mailbox, boxes)];
   let manual: string[] = [];
   if (o.tag) {
     const tq = tagQuery(o.tag, known, rules, boxes);
@@ -209,7 +210,7 @@ export async function listThreads(env: Env, userId: string, o: { view: View; mai
   const q = parts.filter(Boolean).join(' ');
   const meta = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Delivered-To';
   // Main is sorted out here, not by Gmail: up to three pages of your mail are looked through to fill a page of Main
-  const box = boxes.find(b => b.address === o.mailbox);
+  const box = view === 'drafts' ? undefined : boxes.find(b => b.address === o.mailbox);
   const sorting = !!box?.primary && boxes.some(b => !b.primary);
   const self = boxes.map(b => b.address);
   // "from:me" in Gmail is your main address; mail you sent from an alias is left out here too
@@ -374,7 +375,7 @@ export async function getThread(env: Env, userId: string, id: string) {
     return {
       id: m.id, from: parseAddrs(header(m, 'From'))[0] || null, to: parseAddrs(header(m, 'To')), cc: parseAddrs(header(m, 'Cc')),
       date: new Date(+m.internalDate || Date.now()).toISOString(), html: b.html, text: b.text, attachments: b.attachments,
-      unread: (m.labelIds || []).includes('UNREAD'), snippet: decodeEntities(m.snippet || ''),
+      unread: (m.labelIds || []).includes('UNREAD'), draft: (m.labelIds || []).includes('DRAFT'), snippet: decodeEntities(m.snippet || ''),
     };
   });
   const people = [...sum.from, ...sum.to].map(a => known.find(k => k.email === a.email)).filter(Boolean) as KnownContact[];
@@ -488,12 +489,14 @@ export type SendInput = { from?: string; to?: any; cc?: any; bcc?: any; subject?
 const MAX_BYTES = 24 * 1024 * 1024;   // Gmail's limit is 25 MB for the whole email
 const list = (v: any) => [...new Set((Array.isArray(v) ? v : String(v || '').split(/[,;\n]+/)).map((x: any) => String(x).trim().toLowerCase()).filter(Boolean))];
 
-export async function send(env: Env, user: { id: string; name: string }, input: SendInput) {
-  const t = await token(env, user.id);
-  const to = list(input.to), cc = list(input.cc), bcc = list(input.bcc);
-  const bad = [...to, ...cc, ...bcc].filter(a => !isEmail(a));
-  if (bad.length) throw new GmailError(`Check ${bad.length === 1 ? 'this address' : 'these addresses'}: ${bad.join(', ')}`, 400);
-  if (!to.length && !cc.length && !bcc.length) throw new GmailError('Add who it’s to.', 400);
+// the email as Gmail will hold it, for sending or as a draft. A draft can be half-written: nobody to send to yet,
+// addresses still being typed (kept in the draft's own copy, left out of its headers), no subject.
+async function prepare(env: Env, user: { id: string; name: string }, input: SendInput, t: string, draft: DraftSource | null = null) {
+  const all = { to: list(input.to), cc: list(input.cc), bcc: list(input.bcc) };
+  const bad = [...all.to, ...all.cc, ...all.bcc].filter(a => !isEmail(a));
+  if (bad.length && !draft) throw new GmailError(`Check ${bad.length === 1 ? 'this address' : 'these addresses'}: ${bad.join(', ')}`, 400);
+  const to = all.to.filter(isEmail), cc = all.cc.filter(isEmail), bcc = all.bcc.filter(isEmail);
+  if (!to.length && !cc.length && !bcc.length && !draft) throw new GmailError('Add who it’s to.', 400);
   if (to.length + cc.length + bcc.length > 100) throw new GmailError('That’s more than 100 people. Use Klaviyo for newsletters.', 400);
   const senders = await sendAddresses(env, user.id, t, true);
   const from = senders.find(s => s.address === String(input.from || '').toLowerCase()) || senders.find(s => s.primary) || senders[0];
@@ -534,7 +537,7 @@ export async function send(env: Env, user: { id: string; name: string }, input: 
       }
     }
   }
-  if (!subject) subject = '(no subject)';
+  if (!subject && !draft) subject = '(no subject)';
   // files you attached: only your own uploads
   for (const id of (input.files || []).slice(0, 20)) {
     const f = await env.DB.prepare('SELECT * FROM files WHERE id = ? AND uploaded_by = ?').bind(String(id), user.id).first<any>();
@@ -544,9 +547,89 @@ export async function send(env: Env, user: { id: string; name: string }, input: 
   }
   if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_BYTES) throw new GmailError('Attachments add up to more than 24 MB, Gmail’s limit. Share bigger files with a Drive link.', 400);
 
-  const raw = buildMime({ from: from.address, fromName: from.name || user.name || null, to, cc, bcc, subject, html, text, inReplyTo, references, attachments: files });
-  const sent = await gget(t, '/messages/send', { method: 'POST', body: JSON.stringify({ raw: toBase64Url(raw), ...(threadId ? { threadId } : {}) }) });
-  return { id: sent.id as string, threadId: (sent.threadId || threadId) as string, to, cc, bcc, subject, from: from.address };
+  const raw = buildMime({ from: from.address, fromName: from.name || user.name || null, to, cc, bcc, subject, html, text, inReplyTo, references, attachments: files,
+    ...(draft ? { headers: { [DRAFT_HEADER]: packDraft({ ...draft, from: from.address }) } } : {}) });
+  return { message: { raw: toBase64Url(raw), ...(threadId ? { threadId } : {}) }, threadId, to, cc, bcc, subject, from: from.address };
+}
+
+export async function send(env: Env, user: { id: string; name: string }, input: SendInput & { draftId?: string | null }) {
+  const t = await token(env, user.id);
+  const p = await prepare(env, user, input, t);
+  let sent: any = null;
+  // written as a draft: the draft becomes the sent email, as in Gmail (and leaves Drafts)
+  if (input.draftId) {
+    const id = encodeURIComponent(String(input.draftId));
+    try {
+      await gget(t, `/drafts/${id}`, { method: 'PUT', body: JSON.stringify({ id: String(input.draftId), message: p.message }) });
+      sent = await gget(t, '/drafts/send', { method: 'POST', body: JSON.stringify({ id: String(input.draftId) }) });
+    } catch (e) { if (!(e instanceof GmailError && e.status === 404)) throw e; }   // the draft went elsewhere (sent or deleted in Gmail): send it as new
+  }
+  sent ||= await gget(t, '/messages/send', { method: 'POST', body: JSON.stringify(p.message) });
+  return { id: sent.id as string, threadId: (sent.threadId || p.threadId) as string, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject || '(no subject)', from: p.from };
+}
+
+// ── drafts, kept in Gmail's Drafts (so they're in Gmail on every device too) ─────────────────────────────
+export type DraftInput = SendInput & { draftId?: string | null; mode?: DraftSource['mode']; files?: string[]; fileInfo?: { id: string; name: string; size: number }[] };
+export async function saveDraft(env: Env, user: { id: string; name: string }, input: DraftInput) {
+  const t = await token(env, user.id);
+  const src: DraftSource = { v: 1, mode: (['new', 'reply', 'all', 'forward'] as const).includes(input.mode as any) ? input.mode! : input.forward ? 'forward' : input.replyTo ? 'reply' : 'new',
+    from: String(input.from || ''), to: list(input.to), cc: list(input.cc), bcc: list(input.bcc), subject: String(input.subject || '').slice(0, 500), body: String(input.body || '').slice(0, 100_000),
+    files: (input.fileInfo || []).filter(f => (input.files || []).includes(f.id)).slice(0, 20).map(f => ({ id: String(f.id), name: String(f.name).slice(0, 200), size: +f.size || 0 })),
+    replyTo: input.replyTo || null, forward: input.forward || null };
+  const p = await prepare(env, user, input, t, src);
+  let d: any = null;
+  if (input.draftId) {
+    try { d = await gget(t, `/drafts/${encodeURIComponent(String(input.draftId))}`, { method: 'PUT', body: JSON.stringify({ id: String(input.draftId), message: p.message }) }); }
+    catch (e) { if (!(e instanceof GmailError && e.status === 404)) throw e; }     // sent or deleted in Gmail meanwhile: a new draft
+  }
+  const created = !d;
+  d ||= await gget(t, '/drafts', { method: 'POST', body: JSON.stringify({ message: p.message }) });
+  return { draftId: d.id as string, messageId: d.message?.id as string, threadId: (d.message?.threadId || p.threadId || null) as string | null, created, subject: p.subject };
+}
+
+// a draft, ready to carry on writing: from the copy kept inside it, or (written in Gmail) from the email itself
+export async function getDraft(env: Env, userId: string, draftId: string) {
+  const t = await token(env, userId);
+  const d = await gget(t, `/drafts/${encodeURIComponent(draftId)}?format=full`);
+  const m = d.message || {};
+  const src = unpackDraft(header(m, DRAFT_HEADER));
+  if (src) return { draftId: d.id as string, messageId: m.id as string, threadId: (m.threadId || null) as string | null, ...src, gmailFiles: [] as { id: string; name: string; mime: string }[] };
+  const b = bodyOf(m.payload);
+  // a reply written in Gmail: find the email it answers in the conversation
+  let replyTo: string | null = null;
+  const irt = header(m, 'In-Reply-To');
+  if (irt && m.threadId) {
+    const th = await gget(t, `/threads/${encodeURIComponent(m.threadId)}?format=metadata&metadataHeaders=Message-ID`).catch(() => null);
+    replyTo = (th?.messages || []).find((x: any) => x.id !== m.id && header(x, 'Message-ID') === irt)?.id || null;
+  }
+  const addrs = (h: string) => parseAddrs(header(m, h)).map(a => a.email);
+  return { draftId: d.id as string, messageId: m.id as string, threadId: (m.threadId || null) as string | null, v: 1 as const, mode: (replyTo ? 'reply' : 'new') as DraftSource['mode'],
+    from: parseAddrs(header(m, 'From'))[0]?.email || '', to: addrs('To'), cc: addrs('Cc'), bcc: addrs('Bcc'), subject: header(m, 'Subject'),
+    body: ownWords(b.text || htmlToText(b.html || '')), replyTo, forward: null, files: [] as DraftSource['files'], gmailFiles: b.attachments.map(a => ({ id: a.id, name: a.name, mime: a.mime })) };
+}
+export async function draftAttachment(env: Env, userId: string, messageId: string, attId: string) {
+  const t = await token(env, userId);
+  const j = await gget(t, `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attId)}`);
+  const bin = atob(String(j.data || '').replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bin, c => c.charCodeAt(0));
+}
+// the newest draft in a conversation (opening it from Drafts, or a reply you started)
+export async function draftInThread(env: Env, userId: string, threadId: string) {
+  const t = await token(env, userId);
+  for (let page: string | null = null, n = 0; n < 5; n++) {
+    const l: any = await gget(t, '/drafts?' + new URLSearchParams({ maxResults: '100', ...(page ? { pageToken: page } : {}) }));
+    const hit = (l.drafts || []).filter((x: any) => x.message?.threadId === threadId).at(-1);
+    if (hit) return hit.id as string;
+    if (!(page = l.nextPageToken || null)) break;
+  }
+  return null;
+}
+// discarding a draft moves it to Deleted, where it stays for 30 days, like any email deleted here
+export async function discardDraft(env: Env, userId: string, draftId: string) {
+  const t = await token(env, userId);
+  const d = await gget(t, `/drafts/${encodeURIComponent(draftId)}?format=metadata&metadataHeaders=Subject`);
+  await gget(t, `/messages/${encodeURIComponent(d.message.id)}/trash`, { method: 'POST' });
+  return { ok: true, subject: header(d.message, 'Subject') };
 }
 
 // ── instant alerts: Gmail posts to a Google Cloud Pub/Sub topic when mail arrives, Pub/Sub posts to us ──────

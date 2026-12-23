@@ -4,7 +4,7 @@ import {
   applyOverrides, autoTags, bodyOf, splitQuoted, cleanRules, withCustomerRule, CUSTOMER_WORDS, mailboxOf, mailboxQuery, inMailbox, overridesFor, parseAddrs, safeEmailHtml, tagQuery, allTags,
   type KnownContact, type Mailbox,
 } from '../shared/inbox';
-import type { Env } from '../functions/_lib/core';
+import { setSetting, type Env } from '../functions/_lib/core';
 import { call, makeUser, startEnv } from './helpers';
 import { mockGmail, type GmailState } from './gmail-mock';
 
@@ -649,6 +649,113 @@ describe('the Inbox API with Gmail connected', () => {
       const writes = g.calls.filter(c => c.method !== 'GET');
       expect(writes.every(c => /\/threads\/[^/]+\/(modify|trash|untrash)$/.test(c.path) || c.path === '/messages/send')).toBe(true);
       expect(g.calls.some(c => /delete|batchModify/.test(c.path) || c.method === 'DELETE')).toBe(false);
+    });
+
+    describe('drafts, kept in Gmail’s Drafts', () => {
+      const draftsNow = () => (state.drafts || []).filter(d => state.threads.some(t => t.messages.some(m => m.id === d.messageId && !(m.labels || []).includes('TRASH'))));
+      const msgOf = (id: string) => state.threads.flatMap(t => t.messages).find(m => m.id === id)!;
+      let first = '';
+
+      it('saves a half-written email as a Gmail draft, then updates the same draft; nothing is sent', async () => {
+        const before = state.sent!.length;
+        const save = (extra: any) => json('/inbox/drafts', 'PUT', { mode: 'new', from: 'hello@asani.test', to: ['ana@lumilabs.test', 'ana@lumi'], cc: [], bcc: [], subject: 'Restock plan', body: 'Hi Ana,\n\n**2,000** units', ...extra });
+        const r = await save({});
+        expect(r.status).toBe(200);
+        expect(r.body).toMatchObject({ created: true, draftId: expect.any(String), threadId: expect.any(String) });
+        first = r.body.draftId;
+        const m = msgOf(r.body.messageId);
+        expect(m.labels).toEqual(['DRAFT']);
+        expect(m.to).toBe('ana@lumilabs.test');                       // the half-typed address stays out of Gmail's To...
+        expect(m.html).toContain('<b>2,000</b> units');
+        expect(m.html).toContain('gmail_signature');                   // looks in Gmail as it will when sent
+        // ...and is kept in the draft's own copy, so it opens again exactly as it was
+        const back = (await json(`/inbox/drafts/${first}`)).body;
+        expect(back).toMatchObject({ draftId: first, mode: 'new', from: 'hello@asani.test', to: ['ana@lumilabs.test', 'ana@lumi'], subject: 'Restock plan', body: 'Hi Ana,\n\n**2,000** units', files: [], replyTo: null });
+        // saving again updates that draft, not a second one
+        const again = await save({ draftId: first, body: 'Hi Ana,\n\n**3,000** units please' });
+        expect(again.body).toMatchObject({ draftId: first, created: false });
+        expect(draftsNow().length).toBe(1);
+        expect((await json(`/inbox/drafts/${first}`)).body.body).toBe('Hi Ana,\n\n**3,000** units please');
+        expect(state.sent!.length).toBe(before);
+        // it's in Drafts (whichever mailbox is picked), not the Inbox; saving isn't logged
+        expect((await json('/inbox/threads?view=drafts')).body.threads.map((t: any) => t.subject)).toEqual(['Restock plan']);
+        expect((await json('/inbox/threads?view=drafts&mailbox=me@asani.test')).body.threads).toHaveLength(1);
+        expect((await json('/inbox/threads')).body.threads.map((t: any) => t.subject)).not.toContain('Restock plan');
+        expect((await env.DB.prepare("SELECT COUNT(*) n FROM audit_log WHERE summary LIKE '%draft%'").first<any>()).n).toBe(0);
+        // a draft with nobody to send to yet is fine too
+        const blank = await json('/inbox/drafts', 'PUT', { mode: 'new', to: [], subject: '', body: 'Idea for the newsletter' });
+        expect(blank.status).toBe(200);
+        await json(`/inbox/drafts/${blank.body.draftId}`, 'DELETE');
+      });
+
+      it('sending a draft sends that draft (it leaves Drafts and lands in Sent)', async () => {
+        const r = await json('/inbox/send', 'POST', { draftId: first, from: 'hello@asani.test', to: ['ana@lumilabs.test'], subject: 'Restock plan', body: 'Final words' });
+        expect(r.status).toBe(200);
+        const m = sent() as any;
+        expect(m.draft).toBe(first);
+        expect(decode(m.raw)).toContain('Final words');
+        expect(m.raw).not.toContain('X-Asani-Draft');                // the draft's own copy isn't in the email that goes out
+        expect(draftsNow().length).toBe(0);
+        expect((await json(`/inbox/drafts/${first}`)).status).toBe(404);
+        expect((await json('/inbox/threads?view=sent')).body.threads.map((t: any) => t.id)).toContain(r.body.threadId);
+      });
+
+      it('a reply draft sits in its conversation, marked as a draft, and is found from there', async () => {
+        const r = await json('/inbox/drafts', 'PUT', { mode: 'reply', from: 'hello@asani.test', to: ['shopper@gmail.com'], body: 'Let me check with the courier', replyTo: 'm2' });
+        expect(r.body.threadId).toBe('t2');
+        expect((await json('/inbox/threads/t2/draft')).body.draftId).toBe(r.body.draftId);
+        expect((await json('/inbox/threads/t1/draft')).body.draftId).toBeNull();
+        const th = (await json('/inbox/threads/t2')).body;
+        expect(th.messages.at(-1)).toMatchObject({ draft: true });
+        expect(th.messages.slice(0, -1).every((m: any) => !m.draft)).toBe(true);
+        expect((await json(`/inbox/drafts/${r.body.draftId}`)).body).toMatchObject({ mode: 'reply', replyTo: 'm2', body: 'Let me check with the courier' });
+        const head = msgOf(r.body.messageId).extra!;
+        expect(head['In-Reply-To']).toBe('<m2@mail.test>');
+        // sent in the end: a reply in the same conversation
+        const s2 = await json('/inbox/send', 'POST', { draftId: r.body.draftId, from: 'hello@asani.test', to: ['shopper@gmail.com'], body: 'On its way', replyTo: 'm2' });
+        expect(s2.body.threadId).toBe('t2');
+      });
+
+      it('discarding a draft moves it to Deleted for 30 days (never deleted for good), and is logged', async () => {
+        const r = await json('/inbox/drafts', 'PUT', { mode: 'new', from: 'me@asani.test', to: ['lee@studio.test'], subject: 'Spare idea', body: 'Maybe later' });
+        const d = await json(`/inbox/drafts/${r.body.draftId}`, 'DELETE');
+        expect(d.status).toBe(200);
+        expect(msgOf(r.body.messageId).labels).toContain('TRASH');
+        expect((await json('/inbox/threads?view=drafts')).body.threads.map((t: any) => t.subject)).not.toContain('Spare idea');
+        expect((await json('/inbox/threads?view=trash')).body.threads.map((t: any) => t.subject)).toContain('Spare idea');
+        const log = await env.DB.prepare("SELECT summary FROM audit_log WHERE entity_type = 'email' ORDER BY rowid DESC LIMIT 1").first<any>();
+        expect(log.summary).toBe('Discarded a draft (moved to Deleted): “Spare idea”');
+        expect(g.calls.some(c => c.method === 'DELETE')).toBe(false);
+      });
+
+      it('a draft written in Gmail opens here: your words, who it’s to, the email it answers, and its attachments', async () => {
+        const t3 = state.threads.find(t => t.id === 't3')!;
+        t3.messages.push({ id: 'gd1', labels: ['DRAFT'], from: 'me@asani.test', to: 'Lee <lee@studio.test>', subject: 'Re: Artwork round 2', date: ago(1),
+          text: 'Round 3 looks perfect.\n\nOn Mon, Lee <lee@studio.test> wrote:\n> See attached.', extra: { 'In-Reply-To': '<m3@mail.test>' },
+          attachments: [{ id: 'gda1', name: 'notes.txt', mime: 'text/plain', data: 'tweak the kerning' }] });
+        (state.drafts ||= []).push({ id: 'gmail1', messageId: 'gd1' });
+        const r = (await json('/inbox/drafts/gmail1')).body;
+        expect(r).toMatchObject({ mode: 'reply', replyTo: 'm3', to: ['lee@studio.test'], subject: 'Re: Artwork round 2', body: 'Round 3 looks perfect.', threadId: 't3' });
+        // its attachment comes along as your upload, so it stays on the draft when it's saved from here
+        expect(r.files).toEqual([{ id: expect.any(String), name: 'notes.txt', size: 17 }]);
+        const f = await env.DB.prepare('SELECT name, uploaded_by FROM files WHERE id = ?').bind(r.files[0].id).first<any>();
+        expect(f).toEqual({ name: 'notes.txt', uploaded_by: admin.id });
+        const saved = await json('/inbox/drafts', 'PUT', { ...r, files: r.files.map((x: any) => x.id), fileInfo: r.files });
+        expect(saved.body.created).toBe(false);
+        expect(msgOf(saved.body.messageId).attachments!.map(a => a.name)).toEqual(['notes.txt']);
+      });
+
+      it('only people who can write from the Inbox can keep drafts', async () => {
+        await env.DB.prepare("INSERT OR REPLACE INTO oauth_tokens (user_id, provider, refresh_token, access_token, expires_at, scope) VALUES (?, 'google', 'r1', 'ya29.ok', ?, ?)")
+          .bind(other.id, Math.floor(Date.now() / 1000) + 3600, 'openid email https://www.googleapis.com/auth/gmail.modify').run();
+        // a role allowed to read the Inbox but not write from it
+        await setSetting(env, 'permissions', { viewer: { inbox: ['view'] } });
+        try {
+          expect((await json('/inbox/drafts', 'PUT', { to: ['a@b.test'], body: 'x' }, other.cookie)).status).toBe(403);
+          expect((await json('/inbox/drafts/gmail1', 'GET', undefined, other.cookie)).status).toBe(403);
+          expect((await json('/inbox/drafts/gmail1', 'DELETE', undefined, other.cookie)).status).toBe(403);
+        } finally { await env.DB.prepare("DELETE FROM oauth_tokens WHERE user_id = ?").bind(other.id).run(); await setSetting(env, 'permissions', null); }
+      });
     });
   });
 });

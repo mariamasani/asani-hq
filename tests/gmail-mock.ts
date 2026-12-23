@@ -2,7 +2,7 @@
 // (send-as addresses, thread search, thread reads, star / mark read, attachments) the way Gmail does,
 // including the search operators it relies on: in:, is:, from:, to:, cc:, deliveredto:, subject:, -negation and {OR groups}.
 export type MockMsg = { id: string; labels?: string[]; from: string; to: string; cc?: string; deliveredTo?: string; subject: string; date: string; html?: string; text?: string;
-  attachments?: { id: string; name: string; mime: string; data: string | Uint8Array }[] };
+  attachments?: { id: string; name: string; mime: string; data: string | Uint8Array }[]; extra?: Record<string, string> };
 export type MockThread = { id: string; labels: string[]; messages: MockMsg[] };
 export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string; isPrimary?: boolean; displayName?: string; signature?: string; verificationStatus?: string }[];
   sent?: { raw: string; threadId?: string; headers: Record<string, string> }[];
@@ -10,8 +10,28 @@ export type GmailState = { threads: MockThread[]; sendAs: { sendAsEmail: string;
   maxConcurrent?: number;
   // thread ids Gmail keeps failing on (5xx), however often it's asked
   broken?: string[];
-  watchError?: string; watched?: string };
+  watchError?: string; watched?: string;
+  // Gmail's Drafts: each draft points at a message (labelled DRAFT) in a thread
+  drafts?: { id: string; messageId: string }[] };
 
+// a MIME message as the app builds it: headers (folded lines joined), the text and HTML parts and any attachments
+export function parseRaw(raw: string) {
+  const [head, ...rest] = raw.split('\r\n\r\n');
+  const headers: Record<string, string> = {};
+  for (const line of head.replace(/\r\n[ \t]/g, '').split('\r\n')) { const i = line.indexOf(':'); if (i > 0) headers[line.slice(0, i)] = line.slice(i + 1).trim(); }
+  const body = rest.join('\r\n\r\n');
+  const parts = body.split(/\r\n--[^\r\n]+/).map(p => p.replace(/^--[^\r\n]+\r\n/, ''));
+  let text = '', html = ''; const attachments: { name: string; mime: string; data: Uint8Array }[] = [];
+  for (const p of parts) {
+    const i = p.indexOf('\r\n\r\n'); if (i < 0) continue;
+    const ph = p.slice(0, i), data = Buffer.from(p.slice(i + 4).replace(/\s+/g, ''), 'base64');
+    const name = ph.match(/filename="([^"]*)"/)?.[1];
+    if (name) attachments.push({ name, mime: ph.match(/Content-Type: ([^;\r\n]+)/)?.[1] || 'application/octet-stream', data: new Uint8Array(data) });
+    else if (/text\/plain/.test(ph)) text = data.toString('utf8');
+    else if (/text\/html/.test(ph)) html = data.toString('utf8');
+  }
+  return { headers, text, html, attachments };
+}
 const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 function tokens(q: string): string[] {
@@ -41,7 +61,7 @@ function matches(t: MockThread, tok: string, me = '', self: string[] = []): bool
   if (!rest.length) { const w = tok.toLowerCase().replace(/^"|"$/g, ''); return t.messages.some(m => (m.subject + ' ' + (m.text || m.html || '')).toLowerCase().includes(w)); }
   switch (op) {
     // labels belong to each message (a message can be in the Bin on its own); a thread without its own per-message labels shares the thread's
-    case 'in': return has(val === 'inbox' ? 'INBOX' : val === 'sent' ? 'SENT' : val.toUpperCase());
+    case 'in': return has(val === 'inbox' ? 'INBOX' : val === 'sent' ? 'SENT' : val === 'drafts' ? 'DRAFT' : val.toUpperCase());
     case 'is': return val === 'starred' ? has('STARRED') : val === 'unread' ? has('UNREAD') : val === 'important' ? has('IMPORTANT') : false;
     case 'from': return any(m => m.from);
     case 'to': return any(m => m.to);
@@ -58,7 +78,7 @@ export function mockGmail(state: GmailState) {
   const json = (data: any, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const msgJson = (t: MockThread, m: MockMsg, full: boolean) => {
     const headers = [['From', m.from], ['To', m.to], ['Subject', m.subject], ['Date', m.date], ...(m.cc ? [['Cc', m.cc]] : []), ...(m.deliveredTo ? [['Delivered-To', m.deliveredTo]] : []), ['Message-ID', `<${m.id}@mail.test>`]]
-      .map(([name, value]) => ({ name, value }));
+      .concat(Object.entries(m.extra || {})).map(([name, value]) => ({ name, value }));
     const parts: any[] = [];
     if (m.text) parts.push({ mimeType: 'text/plain', body: full ? { data: b64url(m.text), size: m.text.length } : { size: m.text.length } });
     if (m.html) parts.push({ mimeType: 'text/html', body: full ? { data: b64url(m.html), size: m.html.length } : { size: m.html.length } });
@@ -131,6 +151,59 @@ export function mockGmail(state: GmailState) {
       if (t) { t.messages.push(msg); if (!t.labels.includes('SENT')) t.labels.push('SENT'); }
       else state.threads.push({ id: 'thr_' + id, labels: ['SENT'], messages: [msg] });
       return json({ id, threadId: t ? t.id : 'thr_' + id, labelIds: ['SENT'] });
+    }
+    // ── drafts ──
+    const drafts = (state.drafts ||= []);
+    const msgOf = (id: string) => { for (const t of state.threads) { const mm = t.messages.find(x => x.id === id); if (mm) return { t, m: mm }; } return null; };
+    const live = (d: { messageId: string }) => { const f = msgOf(d.messageId); return f && !(f.m.labels || []).includes('TRASH') ? f : null; };
+    const fromRaw = (id: string, b64: string): MockMsg => {
+      const rawText = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+      const p = parseRaw(rawText);
+      const extra: Record<string, string> = {};
+      for (const k of ['X-Asani-Draft', 'In-Reply-To', 'Bcc']) if (p.headers[k]) extra[k] = p.headers[k];
+      return { id, labels: ['DRAFT'], from: p.headers.From, to: p.headers.To || '', cc: p.headers.Cc, subject: p.headers.Subject || '', date: new Date().toISOString(), text: p.text, html: p.html, extra,
+        attachments: p.attachments.map((a, i) => ({ id: `${id}_a${i}`, name: a.name, mime: a.mime, data: a.data })), raw: rawText } as MockMsg;
+    };
+    let dn = 0; for (const d of drafts) dn = Math.max(dn, +d.id.replace(/\D/g, '') || 0);
+    if (path === '/drafts' && method === 'POST') {
+      const id = 'r' + (dn + 1), msg = fromRaw('dm' + (dn + 1) + '_' + Date.now(), body.message.raw);
+      const t = body.message.threadId && state.threads.find(x => x.id === body.message.threadId);
+      if (t) t.messages.push(msg); else state.threads.push({ id: 'thr_' + id, labels: ['DRAFT'], messages: [msg] });
+      drafts.push({ id, messageId: msg.id });
+      return json({ id, message: { id: msg.id, threadId: t ? t.id : 'thr_' + id, labelIds: ['DRAFT'] } });
+    }
+    if (path === '/drafts' && method === 'GET')
+      return json({ drafts: drafts.filter(live).map(d => { const f = live(d)!; return { id: d.id, message: { id: f.m.id, threadId: f.t.id } }; }), resultSizeEstimate: drafts.length });
+    if (path === '/drafts/send' && method === 'POST') {
+      const d = drafts.find(x => x.id === body.id), f = d && live(d);
+      if (!d || !f) return json({ error: { code: 404, message: 'Requested entity was not found.' } }, 404);
+      const raw = (f.m as any).raw as string;
+      const p = parseRaw(raw);
+      (state.sent ||= []).push({ raw, threadId: f.t.id, headers: p.headers, draft: d.id } as any);
+      f.m.labels = ['SENT']; delete f.m.extra; f.m.text = '(sent)';
+      if (!f.t.labels.includes('SENT')) f.t.labels.push('SENT');
+      f.t.labels = f.t.labels.filter(l => l !== 'DRAFT');
+      drafts.splice(drafts.indexOf(d), 1);
+      return json({ id: f.m.id, threadId: f.t.id, labelIds: ['SENT'] });
+    }
+    const dm = path.match(/^\/drafts\/([^/]+)$/);
+    if (dm) {
+      const d = drafts.find(x => x.id === decodeURIComponent(dm[1])), f = d && live(d);
+      if (!d || !f) return json({ error: { code: 404, message: 'Requested entity was not found.' } }, 404);
+      if (method === 'PUT') {
+        // Gmail gives the updated draft a new message
+        const msg = fromRaw('dm' + d.id.slice(1) + '_' + Date.now() + Math.random().toString(36).slice(2, 5), body.message.raw);
+        f.t.messages[f.t.messages.indexOf(f.m)] = msg; d.messageId = msg.id;
+        return json({ id: d.id, message: { id: msg.id, threadId: f.t.id, labelIds: ['DRAFT'] } });
+      }
+      return json({ id: d.id, message: msgJson(f.t, f.m, u.searchParams.get('format') === 'full') });
+    }
+    const tm = path.match(/^\/messages\/([^/]+)\/trash$/);
+    if (tm && method === 'POST') {
+      const f = msgOf(decodeURIComponent(tm[1]));
+      if (!f) return json({ error: { code: 404, message: 'Not found' } }, 404);
+      f.m.labels = [...(f.m.labels || f.t.labels).filter(l => l !== 'TRASH'), 'TRASH'];
+      return json({ id: f.m.id, labelIds: f.m.labels });
     }
     const one = path.match(/^\/messages\/([^/]+)$/);
     if (one) {
