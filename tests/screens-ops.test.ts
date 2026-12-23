@@ -913,8 +913,9 @@ describe('Products', () => {
     await expect.poll(async () => (await data(balm)).dev_stage).toBe('approved');
     expect((await data(balm)).status).toBe('sampling');
     expect(await page.textContent('.pd-steps li.on')).toBe('Approved');
-    // one timeline, in date order, with versions, the manufacturer and the links between entries
-    expect(await page.$$eval('.dl-entry', l => l.map(x => x.getAttribute('data-kind')))).toEqual(['conversation', 'sample requested', 'sample received', 'sample review']);
+    // one timeline, newest first, with versions, the manufacturer and the links between entries
+    expect(await page.$$eval('.dl-entry', l => l.map(x => x.getAttribute('data-kind')))).toEqual(['sample review', 'sample received', 'sample requested', 'conversation']);
+    expect(await page.textContent('.dl-filters button.link')).toBe('Newest first');
     expect(await page.textContent('.dl-entry[data-kind="conversation"] .dl-maker')).toBe('Lumi Labs');
     expect(await page.getAttribute('.dl-entry[data-kind="conversation"] .dl-maker', 'href')).toBe(`/products/manufacturers/${lab}`);
     expect(await page.textContent('.dl-entry[data-kind="sample received"]')).toContain('Requested 20 Jan');
@@ -939,7 +940,9 @@ describe('Products', () => {
     const rec = log.find((e: any) => e.kind === 'sample received'), rev = log.find((e: any) => e.kind === 'sample review');
     expect(rec).toMatchObject({ version: 'V2', maker: lab, reference: 'LUMI-114', files: [expect.objectContaining({ name: 'shades.png' })] });
     expect(rev).toMatchObject({ sample: rec.id, version: 'V2', verdict: 'approved', changes: 'A touch less wax', criteria: { texture: { rating: 4, note: 'Silky, no drag' }, scent: { rating: 5 } } });
-    // newest first on request, and a filter by kind
+    // oldest first on request, and a filter by kind
+    await page.click('.dl-filters button:has-text("Newest first")');
+    expect(await page.getAttribute('.dl-entry >> nth=0', 'data-kind')).toBe('conversation');
     await page.click('.dl-filters button:has-text("Oldest first")');
     expect(await page.getAttribute('.dl-entry >> nth=0', 'data-kind')).toBe('sample review');
     await page.click('.dl-filters .chip:has-text("Received")');
@@ -1188,23 +1191,43 @@ describe('On a phone', () => {
     expect(name.height).toBeLessThan(50);                                             // a line or two, not a word a line
     expect(figs.y).toBeGreaterThan(name.y + name.height);                             // the figures sit underneath
   });
-  it('Calendar: no big calendar; a date picked in the mini calendar opens that day', async () => {
+  it('Calendar: no big calendar; a date picked in the mini calendar fills the Today card, no pop-up', async () => {
     await go('/planner/calendar', '.pl-rail .mini-grid');
     expect(await p.isVisible('.pl-main')).toBe(false);
     expect(await overflow()).toEqual([]);
+    const today = '.pl-today';
+    // today: the task due in an hour is a card of its own, like the next meeting
+    await p.waitForSelector(`${today} .today-tasks li:has-text("Send Anne final feedback")`);
+    expect(await p.textContent(`${today} h3`)).toBe('Today');
+    const card = async (sel: string) => p.locator(sel).first().evaluate(x => { const c = getComputedStyle(x); return { radius: parseFloat(c.borderRadius), border: c.borderTopWidth, bg: c.backgroundImage }; });
+    for (const c of [await card(`${today} .today-tasks li`)]) { expect(c.radius).toBeGreaterThanOrEqual(12); expect(c.border).toBe('1px'); expect(c.bg).toContain('gradient'); }
+    // a picked date: no sheet, the same card now shows that day
     await p.click(`.mini-day[data-day="${dk(4)}"]`);
-    await p.waitForSelector('.day-sheet');
-    await p.waitForSelector('.day-sheet .ds-chip:has-text("Samples approved")');
-    expect(await p.textContent('.day-sheet .ds-title b')).toBe(new Date(dk(4) + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }));
-    await p.screenshot({ path: `${shots}/phone-day.png` });
-    await p.click('.day-sheet [aria-label="Previous day"]');
-    await p.waitForFunction(t => document.querySelector('.day-sheet .ds-title b')?.textContent === t, new Date(dk(3) + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }));
-    await p.click('.day-sheet .ds-close');
-    expect(await p.$('.day-sheet')).toBeNull();
-    // today: the task due in an hour is listed in time order
-    await p.click(`.mini-day[data-day="${dk(0)}"]`);
-    await p.waitForSelector('.day-sheet .ds-list li:has-text("Send Anne final feedback")');
-    await p.click('.day-sheet .ds-close');
+    await p.waitForSelector(`${today}[data-day="${dk(4)}"] .today-list li:has-text("Samples approved")`);
+    expect(await p.$('.day-sheet, .ds-scrim, [role=dialog]')).toBeNull();
+    expect(await p.textContent(`${today} h3`)).toBe(new Date(dk(4) + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long' }));
+    expect(await p.textContent(`${today} header .tiny`)).toBe(new Date(dk(4) + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }));
+    expect(await p.textContent(`${today} .today-list li:has-text("Samples approved") .t-kind`)).toContain('Milestone');
+    expect((await p.locator(`${today} .today-list li:has-text("Samples approved") .t-time`).boundingBox())!.height).toBeLessThan(20);   // "All day" on one line
+    const c = await card(`${today} .today-list li`); expect(c.radius).toBeGreaterThanOrEqual(12); expect(c.border).toBe('1px');
+    expect(await p.isVisible(`${today} .today-tasks li:has-text("Send Anne final feedback")`)).toBe(false);   // only that day's tasks
+    expect(await overflow()).toEqual([]);
+    await p.screenshot({ path: `${shots}/phone-day.png`, fullPage: true });
+    // a day with a task due
+    if (!(await p.$(`.mini-day[data-day="${dk(12)}"]`))) await p.click('.pl-rail [aria-label="Next month"]');
+    await p.click(`.mini-day[data-day="${dk(12)}"]`);
+    await p.waitForSelector(`${today}[data-day="${dk(12)}"] .today-tasks li:has-text("Buy clothes for the shoot")`);
+    expect(await p.textContent(`${today} .today-tasks li .t-kind`)).toMatch(/^Task · due \d\d:\d\d$/);
+    // a task added here is due on the picked day
+    await p.fill(`${today} .capture input`, 'Steam the samples');
+    await p.press(`${today} .capture input`, 'Enter');
+    await p.waitForSelector(`${today} .today-tasks li:has-text("Steam the samples")`);
+    const added = (await env.DB.prepare("SELECT data FROM records WHERE collection='tasks' AND json_extract(data,'$.title')='Steam the samples'").first()) as any;
+    expect(JSON.parse(added.data).due.slice(0, 10)).toBe(dk(12));
+    // and back to today
+    await p.click(`${today} .pl-back-today`);
+    await p.waitForSelector(`${today}[data-day="${dk(0)}"] .today-tasks li:has-text("Send Anne final feedback")`);
+    expect(await p.$(`${today} .pl-back-today`)).toBeNull();
   });
   it('Tasks: the day strip steps forward a week at a time, and a day shows just its tasks', async () => {
     await go('/planner/tasks', '.week-strip');
@@ -1230,6 +1253,45 @@ describe('On a phone', () => {
     const hero = (await p.locator('.pj-hero').boundingBox())!;
     for (const b of await p.locator('.pj-body .pl-panel').all()) expect(Math.abs((await b.boundingBox())!.width - hero.width)).toBeLessThan(2);
     await p.screenshot({ path: `${shots}/phone-project.png`, fullPage: true });
+  });
+  it('Sales: everything fits the screen; the live orders heading sits on one line above its note', async () => {
+    await go('/commerce/sales', '.rev-hero');
+    await p.screenshot({ path: `${shots}/phone-sales.png`, fullPage: true });
+    expect(await overflow()).toEqual([]);
+    expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    // with nothing to compare, the figures sit at the card's right edge, in line with each other
+    const stats = await p.$$eval('.rev-stat', r => r.map(x => { const v = x.querySelector('.pm-value')!.getBoundingClientRect(), b = x.getBoundingClientRect(); return { gap: Math.round(b.right - v.right), right: Math.round(v.right) }; }));
+    expect(stats).toHaveLength(3); for (const t of stats) { expect(t.gap).toBeLessThan(8); expect(t.right).toBe(stats[0].right); }
+    // headings on one line each, with the note, range and button within the card
+    for (const sel of ['.com-live', '.ch-card', '.com-recent']) {
+      const h = (await p.locator(`${sel} .card-head h2`).boundingBox())!, card = (await p.locator(sel).boundingBox())!;
+      expect(h.height, sel).toBeLessThan(30);
+      for (const el of await p.locator(`${sel} .card-head > *`).all()) { const r = await el.boundingBox(); if (r) expect(r.x + r.width, sel).toBeLessThanOrEqual(card.x + card.width); }
+    }
+    const note = (await p.locator('.com-live .live-note').boundingBox())!;
+    expect(note.height).toBeLessThan(22);                                               // the "checked every 30 seconds" note on one line
+  });
+  it('a product’s development: the timeline and the review form fit the screen', async () => {
+    const prod = await (await call(env, '/records/products', { method: 'POST', cookie: adminCookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Phone balm', status: 'development', dev_stage: 'reviewing samples',
+      dev_log: [{ id: 'r1', kind: 'sample received', date: dk(-5), text: 'V1 arrived', version: 'V1', maker: null },
+        { id: 'v1', kind: 'sample review', date: dk(-2), sample: 'r1', version: 'V1', verdict: 'needs another round', changes: 'Less wax', criteria: { texture: { rating: 3, note: 'A little draggy on the lips, needs more slip' } } }] }) })).json() as any;
+    await go(`/products/products/${prod.id}/development`, '.dl-timeline');
+    expect(await p.getAttribute('.dl-entry >> nth=0', 'data-kind')).toBe('sample review');             // newest first
+    // the card's details read across it, not a word a line; the verdict sits underneath
+    const sub = (await p.locator('.dl-entry >> nth=0 >> .dl-sub').boundingBox())!, verdict = (await p.locator('.dl-entry >> nth=0 >> .dl-verdict').boundingBox())!;
+    expect(sub.height).toBeLessThan(40);
+    expect(verdict.y).toBeGreaterThan(sub.y + sub.height - 1);
+    expect(await overflow()).toEqual([]);
+    await p.click('.dl-add button:has-text("Sample review")');
+    await p.waitForSelector('.dl-form');
+    await p.screenshot({ path: `${shots}/phone-product-dev.png`, fullPage: true });
+    expect(await overflow()).toEqual([]);
+    expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    // every verdict is on screen, and the fields take the form's width
+    for (const b of await p.locator('.dl-verdicts button').all()) { const r = (await b.boundingBox())!; expect(r.x + r.width).toBeLessThanOrEqual(390); }
+    const form = (await p.locator('.dl-form').boundingBox())!, sample = (await p.locator('.dl-form select').first().boundingBox())!;
+    expect(sample.x + sample.width).toBeLessThanOrEqual(form.x + form.width);
+    expect(sample.width).toBeGreaterThan(form.width * 0.8);
   });
   it('Expenses: the brand name is spelt Aṣani', async () => {
     await go('/finance/expenses', 'h1');

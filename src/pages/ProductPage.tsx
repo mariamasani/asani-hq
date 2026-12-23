@@ -158,7 +158,7 @@ function DevelopmentTab({ w, p, canEdit, patch }: PCtx) {
   const log: LogEntry[] = (Array.isArray(p.dev_log) ? p.dev_log : []).map((e: LogEntry) => ({ ...e, kind: logKind(e.kind) }));
   const [kind, setKind] = useState('all');
   const [version, setVersion] = useState('');
-  const [newest, setNewest] = useState(false);
+  const [newest, setNewest] = useState(true);   // the latest first; the button flips it
   const [entry, setEntry] = useState<LogEntry | null>(null);
   const maker = w.suppliers.find(s => s.id === p.manufacturer);
   const makers = w.suppliers.filter(s => !s.kind || s.kind === 'manufacturer');

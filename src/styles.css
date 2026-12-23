@@ -2281,7 +2281,7 @@ table.t th { color: var(--ink-3); }
 .pd-group legend { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 10px; padding: 0; }
 
 @media (max-width: 900px) {
-  .pd-split { grid-template-columns: 1fr; gap: 28px; }
+  .pd-split { grid-template-columns: minmax(0, 1fr); gap: 28px; }
   .pc-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 22px 14px; }
   .cm-rows li > button { grid-template-columns: 44px 1fr auto; } .cm-rows .pd-bar { display: none; }
   .ln-rows li > button { grid-template-columns: 44px 1fr; } .ln-rows .cm-thumb, .ln-rows .ln-prog { display: none; }
@@ -3033,3 +3033,45 @@ table.t th { color: var(--ink-3); }
 .cat-lock { color: var(--ink-3); cursor: help; }
 /* the notifications list is solid, so the page behind doesn't show through the words */
 .pop.notes { background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* a product's development on a phone: the form keeps to the screen, fields stack, verdicts wrap */
+.dl-form .form-grid > * { min-width: 0; }
+@media (max-width: 640px) {
+  .dl-form { padding: 12px; }
+  .dl-form .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .dl-verdicts { flex-wrap: wrap; overflow: visible; }
+  /* a timeline card: title and its details across the card, the verdict on a line of its own below */
+  .dl-head { flex-wrap: wrap; row-gap: 6px; }
+  .dl-head-main { flex: 1 1 calc(100% - 44px); }
+  .dl-head .dl-verdict { order: 3; }
+  .dl-card { padding: 12px 14px 14px; }
+}
+/* Sales: with nothing to compare against, the figures sit at the right edge (no empty column for a change) */
+.rev-stats:not(:has(.rev-stat-c .chg)) .rev-stat { grid-template-columns: minmax(0, 1fr) auto; }
+.rev-stats:not(:has(.rev-stat-c .chg)) .rev-stat-c { display: none; }
+/* Sales on a phone: headings stay on one line; notes and controls go underneath when they don't fit */
+@media (max-width: 700px) {
+  .com-live .card-head, .ch-card .card-head, .com-recent .card-head { flex-wrap: wrap; row-gap: 8px; }
+  .com-live .card-head h2, .com-recent .card-head h2 { flex: none; white-space: nowrap; }
+  .com-live .card-head .live-note { order: 5; flex: 1 0 100%; }
+  .ch-card .card-head > div:first-child { flex: 1 0 100%; }
+  .ch-card .card-head .spacer { display: none; }
+  .ch-card .com-range { flex: 1 0 100%; flex-wrap: wrap; }
+  .ch-card .com-range .select { width: 100%; }
+}
+/* Today on a phone: each meeting, item and task its own card, like the next meeting; a picked date fills the same card */
+.pl-today header .pl-back-today { margin-left: auto; }
+.pl-today.cards .today-list, .pl-today.cards .today-tasks { display: flex; flex-direction: column; gap: 8px; }
+.pl-today.cards .today-tasks { border-top: 0; margin-top: 8px; padding-top: 0; }
+.pl-today.cards .today-list li, .pl-today.cards .today-tasks li { display: flex; align-items: center; gap: 10px; padding: 10px 11px; border-radius: 14px; font-size: 13px; cursor: pointer;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--c, var(--powder-100)) 14%, #fff) 0%, #fff 90%); border: 1px solid color-mix(in srgb, var(--c, #97C2CC) 32%, transparent); transition: box-shadow .18s; }
+.pl-today.cards .today-list li:hover, .pl-today.cards .today-tasks li:hover { background: linear-gradient(135deg, color-mix(in srgb, var(--c, var(--powder-100)) 14%, #fff) 0%, #fff 90%); box-shadow: 0 6px 18px -12px color-mix(in srgb, var(--c, #2B7489) 60%, transparent); }
+.pl-today.cards .t-time { width: 46px; white-space: nowrap; font-size: 12px; color: var(--ink-2); font-weight: 600; }
+.pl-today.cards .t-bar { height: 28px; }
+.pl-today.cards .t-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pl-today.cards .t-title { font-weight: 600; color: var(--ink); }
+.pl-today.cards .t-kind { font-size: 11.5px; color: var(--ink-3); }
+.pl-today.cards li.past { opacity: .6; }
+.pl-today.cards li.done .t-title { text-decoration: line-through; color: var(--ink-3); }
+.pl-today.cards .today-tasks .tk-check { flex: none; }
+.pl-today.cards .late { flex: none; }

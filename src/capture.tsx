@@ -37,7 +37,7 @@ export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task…',
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!p.title) return;
     try {
-      await api('/records/tasks', { body: { ...defaults, title: p.title, status: 'not started', due: p.due, priority: p.priority || 'normal', category: p.category || (p.reminder ? 'reminder' : null) || defaults?.category || null, reminder: p.reminder, assignee: me.user.id } });
+      await api('/records/tasks', { body: { ...defaults, title: p.title, status: 'not started', due: p.due || defaults?.due || null, priority: p.priority || 'normal', category: p.category || (p.reminder ? 'reminder' : null) || defaults?.category || null, reminder: p.reminder, assignee: me.user.id } });
       setText(''); toast(p.due ? `Added for ${fmtDate(p.due, p.hasTime)}` : 'Added to your tasks'); onDone?.();
     } catch (err: any) { toast(err.message); }
   };
