@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent as RDragEvent, type ReactNode } from 'react';
 import { api, useApi, useSession } from './lib';
 import { I } from './ui';
 import { RichArea } from './rich';
@@ -60,6 +60,21 @@ export function Composer({ mode, thread, message, senders, self, to: presetTo, o
       catch (e: any) { toast(e.message); } finally { setUploading(n => n - 1); }
     }
   };
+  // files dragged in from the computer attach like the paperclip; a drop that misses the box doesn't open the file over the app
+  const [dragging, setDragging] = useState(false);
+  const depth = useRef(0);
+  const hasFiles = (e: RDragEvent | DragEvent) => Array.from(e.dataTransfer?.types || []).includes('Files');
+  useEffect(() => {
+    const stop = (e: DragEvent) => { if (hasFiles(e)) e.preventDefault(); };
+    window.addEventListener('dragover', stop); window.addEventListener('drop', stop);
+    return () => { window.removeEventListener('dragover', stop); window.removeEventListener('drop', stop); };
+  }, []);
+  const drop = {
+    onDragEnter: (e: RDragEvent) => { if (!hasFiles(e)) return; e.preventDefault(); depth.current++; setDragging(true); },
+    onDragOver: (e: RDragEvent) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; },
+    onDragLeave: (e: RDragEvent) => { if (!hasFiles(e)) return; depth.current = Math.max(0, depth.current - 1); if (!depth.current) setDragging(false); },
+    onDrop: (e: RDragEvent) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); depth.current = 0; setDragging(false); attach(e.dataTransfer.files); },
+  };
   const send = async () => {
     if (busy || uploading) return;
     if (!d.to.length && !d.cc.length && !d.bcc.length) { toast('Add who it’s to.'); return; }
@@ -77,8 +92,9 @@ export function Composer({ mode, thread, message, senders, self, to: presetTo, o
   const title = mode === 'new' ? 'New email' : mode === 'forward' ? 'Forward' : mode === 'all' ? 'Reply all' : 'Reply';
 
   // a real form with autofill off, and fields iPhone can't take for your own contact card (no "AutoFill Contact", no suggesting your address)
-  return <form className={'ib-compose' + (mode === 'new' ? ' ib-compose-new' : '')} aria-label={title} autoComplete="off" onSubmit={e => e.preventDefault()}
+  return <form className={'ib-compose' + (mode === 'new' ? ' ib-compose-new' : '') + (dragging ? ' dragging' : '')} aria-label={title} autoComplete="off" onSubmit={e => e.preventDefault()} {...drop}
     onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); send(); } }}>
+    {dragging && <div className="ib-drop" aria-hidden="true">{I.clip}<b>Drop to attach</b><span className="tiny">Up to 24 MB each</span></div>}
     {mode !== 'new' && <div className="ib-compose-title">{mode === 'forward' ? I.send : I.left}<span>{title}</span></div>}
     <div className="ib-cf">
       <span className="ib-cf-lab">From</span>

@@ -350,6 +350,25 @@ describe('Inbox', () => {
     await page.fill('.drawer textarea', 'Hi both,\n- Samples by 10 Jan\n- Artwork by 14 Jan');
     await page.setInputFiles('.drawer input[type=file]', { name: 'timeline.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 plan') });
     await page.waitForSelector('.drawer .ib-cfile:has-text("timeline.pdf")');
+    // or drag files in from the computer: the box shows where to drop, and each file attaches
+    const dt = await page.evaluateHandle(() => { const d = new DataTransfer(); d.items.add(new File(['moodboard'], 'moodboard.png', { type: 'image/png' })); d.items.add(new File(['brief'], 'brief.txt', { type: 'text/plain' })); return d; });
+    const box = page.locator('.drawer .ib-compose');
+    await box.dispatchEvent('dragenter', { dataTransfer: dt });
+    await box.dispatchEvent('dragover', { dataTransfer: dt });
+    await page.waitForSelector('.drawer .ib-compose.dragging .ib-drop:has-text("Drop to attach")');
+    await page.screenshot({ path: `${shots}/inbox-compose-drop.png` });
+    await page.locator('.drawer .ib-subject, .drawer input[aria-label="Subject"]').first().dispatchEvent('drop', { dataTransfer: dt });   // dropped anywhere on the email
+    await page.waitForSelector('.drawer .ib-cfile:has-text("moodboard.png")');
+    await page.waitForSelector('.drawer .ib-cfile:has-text("brief.txt")');
+    expect(await page.$('.drawer .ib-drop')).toBeNull();
+    expect(await page.$$eval('.drawer .ib-cfile > span', l => l.map(x => x.textContent))).toEqual(['timeline.pdf', 'moodboard.png', 'brief.txt']);
+    // a drop that misses the box doesn't open the file over the app
+    expect(await page.evaluate(() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'x.png', { type: 'image/png' }));
+      const e = new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }); document.body.dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
+    // dragging plain text (not files) is left alone
+    const txt = await page.evaluateHandle(() => { const d = new DataTransfer(); d.setData('text/plain', 'hello'); return d; });
+    await box.dispatchEvent('dragenter', { dataTransfer: txt });
+    expect(await page.$('.drawer .ib-drop')).toBeNull();
     await page.screenshot({ path: `${shots}/inbox-compose.png` });
     await page.click('.drawer .ib-cbar button:has-text("Send")');
     await page.waitForSelector('.drawer', { state: 'detached' });
@@ -358,6 +377,7 @@ describe('Inbox', () => {
     expect(m.headers.To).toBe('ana@petalform.test, lee@northstudio.test');
     expect(m.headers.Subject).toBe('Launch timings');
     expect(m.raw).toContain('filename="timeline.pdf"');
+    expect(m.raw).toContain('filename="moodboard.png"'); expect(m.raw).toContain('filename="brief.txt"');
     expect(decode(m.raw)).toContain('<li>Samples by 10 Jan</li>');
     // the new thread opens
     await page.waitForSelector('.ib-read-head h2:has-text("Launch timings")');

@@ -112,7 +112,7 @@ Search uses Gmail's own search.
   - **From** is any of your Gmail "Send mail as" addresses. A reply goes from the address the email came to, so customers who wrote to hello@ hear back from hello@.
   - **To**, **Cc** and **Bcc** take people as chips: type part of a name to pick from your contacts, or type an address and press Enter or a comma.
   - The message has the same formatting toolbar as notes (bold, italic, bulleted and numbered lists; Ctrl/Cmd+B and I), and links become clickable.
-  - Attach files (up to 24 MB in all, Gmail's limit). A forward carries the original email's attachments too.
+  - Attach files with the paperclip, or drag them from your computer onto the email you're writing (new, reply or forward): the box shows **Drop to attach**, and a file dropped just outside it isn't opened over the app (up to 24 MB in all, Gmail's limit). A forward carries the original email's attachments too.
   - Your Gmail signature for that address is added. Replies quote the earlier email underneath and stay in the same Gmail thread, with the right Re: subject.
   - Everything is sent through Gmail, so it sits in your Sent mail, here and in Gmail. Ctrl/Cmd+Enter sends.
   - Unsent writing is kept on the device until you send or discard it, so closing the email by mistake loses nothing.

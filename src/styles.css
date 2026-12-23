@@ -3092,3 +3092,10 @@ table.t th { color: var(--ink-3); }
   .pl-today.cards .today-list li .t-main { flex: 1 1 calc(100% - 70px); }
   .pl-today.cards .today-list li > .join { margin-left: 58px; }
 }
+/* dragging files onto an email being written */
+.ib-compose { position: relative; }
+.ib-compose.dragging { border-color: var(--accent); }
+.ib-drop { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: inherit; pointer-events: none;
+  background: color-mix(in srgb, var(--powder-100) 88%, #fff); border: 2px dashed var(--accent); color: var(--accent); }
+.ib-drop svg { width: 22px; height: 22px; }
+.ib-drop b { font-size: 14px; color: var(--ink); }
