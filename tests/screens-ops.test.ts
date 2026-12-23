@@ -476,8 +476,14 @@ describe('Planner: one calendar for meetings, tasks, milestones and content', ()
     expect(desk[0].t).toBe('Send supplier invoice');
     const dt = desk.filter(r => r.at).map(r => +new Date(r.at!)); expect(dt).toEqual([...dt].sort((a, b) => a - b));
     // a task typed into Today is due today, not left without a date
+    // the hint says the day it will be saved for: today here, unless a date is typed
+    await page.fill('.pl-today .capture input', 'Call the printer tomorrow');
+    const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+    expect(await page.textContent('.pl-today .capture .hint')).toBe(tmr.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(tmr.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }));
     await page.fill('.pl-today .capture input', 'Call the printer');
+    expect(await page.textContent('.pl-today .capture .hint')).toBe('today');
     await page.press('.pl-today .capture input', 'Enter');
+    await page.waitForSelector('.toast:has-text("Added for today")');
     await page.waitForSelector('.pl-today .today-list li.task:has-text("Call the printer")');
     const typed = (await env.DB.prepare("SELECT data FROM records WHERE collection='tasks' AND json_extract(data,'$.title')='Call the printer'").first()) as any;
     const now = new Date(), todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -1288,6 +1294,7 @@ describe('On a phone', () => {
     expect(await p.textContent(`${today} .today-list li.task .t-kind`)).toMatch(/^Task · due \d\d:\d\d$/);
     // a task added here is due on the picked day
     await p.fill(`${today} .capture input`, 'Steam the samples');
+    expect(await p.textContent(`${today} .capture .hint`)).toBe(new Date(dk(12) + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(new Date(dk(12)).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }));
     await p.press(`${today} .capture input`, 'Enter');
     await p.waitForSelector(`${today} .today-list li.task:has-text("Steam the samples")`);
     const added = (await env.DB.prepare("SELECT data FROM records WHERE collection='tasks' AND json_extract(data,'$.title')='Steam the samples'").first()) as any;
@@ -1314,6 +1321,12 @@ describe('On a phone', () => {
   });
   it('Tasks: the day strip steps forward a week at a time, and a day shows just its tasks', async () => {
     await go('/planner/tasks', '.week-strip');
+    // the Tasks page's quick add belongs to no day: it says so, unless a date is typed
+    await p.fill('.tk-capture .capture input', 'Order more boxes');
+    expect(await p.textContent('.tk-capture .capture .hint')).toBe('no date');
+    await p.fill('.tk-capture .capture input', 'Order more boxes today');
+    expect(await p.textContent('.tk-capture .capture .hint')).toBe('today');
+    await p.fill('.tk-capture .capture input', '');
     expect(await p.textContent('.ws-range')).toBe('Next 7 days');
     await p.click('.ws-head [aria-label="Next week"]');
     await p.waitForSelector(`.ws-day[data-day="${dk(7)}"]`);

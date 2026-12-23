@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { api, fmtDate, useSession } from './lib';
+import { api, dayKey, fmtDate, useSession } from './lib';
 
 // "email Anne about samples fri 3pm #product !" → task due Friday 15:00, Product, high priority
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -34,17 +34,21 @@ export function QuickCapture({ onDone, autoFocus, placeholder = 'Add a task…',
   const [text, setText] = useState('');
   const p = useMemo(() => parseCapture(text, me.categories), [text, me.categories]);
   if (!can('planner', 'create')) return null;
+  // what's typed ("tomorrow", "fri 3pm") wins; otherwise the day this box belongs to (Today, a picked date)
+  const due: string | null = p.due || defaults?.due || null, timed = !!p.due && p.hasTime;
+  const onDay = due && (due.length <= 10 ? due : dayKey(new Date(due)));
+  const when = !due ? 'no date' : onDay === dayKey(new Date()) ? 'today' + (timed ? ' · ' + new Date(due).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '') : fmtDate(due, timed);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!p.title) return;
     try {
-      await api('/records/tasks', { body: { ...defaults, title: p.title, status: 'not started', due: p.due || defaults?.due || null, priority: p.priority || 'normal', category: p.category || (p.reminder ? 'reminder' : null) || defaults?.category || null, reminder: p.reminder, assignee: me.user.id } });
-      setText(''); toast(p.due ? `Added for ${fmtDate(p.due, p.hasTime)}` : 'Added to your tasks'); onDone?.();
+      await api('/records/tasks', { body: { ...defaults, title: p.title, status: 'not started', due, priority: p.priority || 'normal', category: p.category || (p.reminder ? 'reminder' : null) || defaults?.category || null, reminder: p.reminder, assignee: me.user.id } });
+      setText(''); toast(due ? `Added for ${when}` : 'Added to your tasks'); onDone?.();
     } catch (err: any) { toast(err.message); }
   };
   const cat = me.categories.find(c => c.id === p.category);
   return <form onSubmit={submit} className="capture">
     <input value={text} onChange={e => setText(e.target.value)} placeholder={placeholder} autoFocus={autoFocus} aria-label="Quick add a task" />
-    {text && <span className="hint">{p.due ? fmtDate(p.due, p.hasTime) : 'no date'}{cat ? ` · ${cat.label}` : ''}{p.priority ? ` · ${p.priority}` : ''}{p.reminder ? ' · reminder' : ''}</span>}
+    {text && <span className="hint">{when}{cat ? ` · ${cat.label}` : ''}{p.priority ? ` · ${p.priority}` : ''}{p.reminder ? ' · reminder' : ''}</span>}
     <button className="btn sm" disabled={!p.title}>Add</button>
   </form>;
 }
