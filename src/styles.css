@@ -3075,3 +3075,8 @@ table.t th { color: var(--ink-3); }
 .pl-today.cards li.done .t-title { text-decoration: line-through; color: var(--ink-3); }
 .pl-today.cards .today-tasks .tk-check { flex: none; }
 .pl-today.cards .late { flex: none; }
+/* on a phone: a home button beside the menu on every page but home */
+.topbar .home-btn { color: var(--ink); border: 1px solid var(--line); background: #fff; border-radius: 11px; }
+@media (max-width: 900px) { .topbar { gap: 8px; } .topbar .search-trigger { min-width: 0; } }
+@media (max-width: 900px) { .topbar .search-trigger { padding: 0 10px; gap: 6px; } .topbar .search-trigger svg { flex: none; } .topbar .search-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+@media (max-width: 900px) { .topbar > .spacer { display: none; } }

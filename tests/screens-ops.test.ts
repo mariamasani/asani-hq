@@ -1191,6 +1191,30 @@ describe('On a phone', () => {
     expect(name.height).toBeLessThan(50);                                             // a line or two, not a word a line
     expect(figs.y).toBeGreaterThan(name.y + name.height);                             // the figures sit underneath
   });
+  it('every page has a home button at the top, beside the menu; home itself does not', async () => {
+    for (const [path, ready] of [['/commerce/sales', '.rev-hero'], ['/planner/calendar', '.mini-grid'], [`/planner/projects/${pid}`, '.pj-hero'], ['/settings', 'h1']]) {
+      await go(path, ready);
+      const btn = p.locator('.topbar a[aria-label="Back to home"]');
+      expect(await btn.isVisible(), path).toBe(true);
+      const b = (await btn.boundingBox())!, menu = (await p.locator('.topbar [aria-label="Menu"]').boundingBox())!;
+      expect(Math.abs(b.y - menu.y), path).toBeLessThan(2);                          // in the top bar, in line with the menu
+      expect(b.x, path).toBeGreaterThan(menu.x); expect(b.x, path).toBeLessThan(menu.x + menu.width + 20);
+      expect(b.width, path).toBeGreaterThanOrEqual(32);                              // an easy tap
+      expect(await p.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(390);
+    }
+    await p.screenshot({ path: `${shots}/phone-home-btn.png` });
+    // the search box keeps its magnifier and its word in full
+    const st = await p.locator('.topbar .search-trigger').evaluate(x => { const b = x.getBoundingClientRect(), i = x.querySelector('svg')!.getBoundingClientRect(), t = x.querySelector('span')!;
+      return { iconIn: i.left >= b.left && i.right <= b.right, icon: i.width, full: t.scrollWidth <= t.clientWidth }; });
+    expect(st).toEqual({ iconIn: true, icon: expect.any(Number), full: true }); expect(st.icon).toBeGreaterThan(12);
+    await p.click('.topbar a[aria-label="Back to home"]');
+    await p.waitForURL(u => new URL(u).pathname === '/');
+    await p.waitForSelector('.hw-list');
+    expect(await p.$('.topbar a[aria-label="Back to home"]')).toBeNull();
+    // on a computer the sidebar is always there, so no extra button
+    await page.goto(base + '/planner/calendar'); await page.waitForSelector('.topbar');
+    expect(await page.isVisible('.topbar a[aria-label="Back to home"]')).toBe(false);
+  });
   it('Calendar: no big calendar; a date picked in the mini calendar fills the Today card, no pop-up', async () => {
     await go('/planner/calendar', '.pl-rail .mini-grid');
     expect(await p.isVisible('.pl-main')).toBe(false);

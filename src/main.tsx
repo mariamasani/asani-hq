@@ -239,6 +239,7 @@ function Shell({ children }: { children: ReactNode }) {
     <div className="main">
       <header className="topbar">
         <button className="icon-btn mob-only" onClick={() => setNav(true)} aria-label="Menu">{I.menu}</button>
+        {loc.pathname !== '/' && <Link to="/" className="icon-btn mob-only home-btn" aria-label="Back to home" title="Home">{I.home}</Link>}
         <button className="search-trigger" onClick={() => setSearch(true)}>{I.search}<span>Search</span><kbd>⌘K</kbd></button>
         <span className="spacer" />
         <NewMenu /><Bell /><ProfileMenu />
